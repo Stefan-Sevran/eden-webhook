@@ -17,7 +17,7 @@ function draft(reply, state = {}) {
 }
 
 function requestConfirmation(start) {
-  return draft(`I can do ${label(start)}, Cebu time. Shall I book the 30-minute test consultation? Reply Yes to book.`,
+  return draft(`I can do ${label(start)}, Philippine time. Shall I book the 30-minute test consultation? Reply Yes to book.`,
     { pending: start, requestId: randomUUID() });
 }
 
@@ -31,16 +31,16 @@ function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
     if (/^start a new test booking[.!\s]*$/i.test(text)) return alternatives({});
     const { pending, requestId, confirmed, offers = [], retry } = previous || {};
     if (confirmed) {
-      return draft(`Your test consultation is confirmed for ${label(confirmed)}, Cebu time.`, { confirmed });
+      return draft(`Your test consultation is confirmed for ${label(confirmed)}, Philippine time.`, { confirmed });
     }
     if (pending && (retry || confirmation.test(text))) {
       if (!confirmation.test(text) || !previousSent) {
-        return draft(`Reply Yes to check the reservation for ${label(pending)}, Cebu time.`, previous);
+        return draft(`Reply Yes to check the reservation for ${label(pending)}, Philippine time.`, previous);
       }
       try {
         const result = await calendar.book(pending, requestId, "facebook_messenger");
         if (result.status !== "CONFIRMED" || result.start !== pending) throw Error("Unconfirmed reservation");
-        return draft(`Confirmed! Your 30-minute test consultation is on ${label(pending)}, Cebu time.`,
+        return draft(`Confirmed! Your 30-minute test consultation is on ${label(pending)}, Philippine time.`,
           { confirmed: pending });
       } catch (error) {
         if (error.status !== 409) {
@@ -82,7 +82,7 @@ function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
       const intro = unavailable || (date && time) ? "That time isn’t available." : "";
       if (!offers.length) return draft(`${intro ? intro + " " : ""}I couldn’t find an open test consultation in the coming week.`);
       const options = offers.map((start, i) => `${i + 1}. ${label(start)}`).join("\n");
-      return draft(`${intro ? intro + " " : ""}Here are the available times in Cebu time:\n${options}\nWhich works for you? You can reply with the option number.`, { offers });
+      return draft(`${intro ? intro + " " : ""}Here are the available times in Philippine time:\n${options}\nWhich works for you? You can reply with the option number.`, { offers });
     } catch {
       return draft("I can’t check the test calendar right now. Please try again shortly.");
     }
