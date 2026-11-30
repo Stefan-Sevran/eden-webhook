@@ -16,9 +16,9 @@ function draft(reply, state = {}) {
   return { intent: "answer", reply, calendarPilot: state };
 }
 
-function requestConfirmation(start) {
-  return draft(`I can do ${label(start)}, Philippine time. Shall I book the 30-minute test consultation? Reply Yes to book.`,
-    { pending: start, requestId: randomUUID() });
+function requestConfirmation(start, { durationMinutes = 30, service = "Initial consultation" }) {
+  return draft(`I can do ${label(start)}, Philippine time. Shall I book the ${durationMinutes}-minute test appointment for ${service}? Reply Yes to book.`,
+    { pending: start, requestId: randomUUID(), durationMinutes, service });
 }
 
 function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
@@ -29,7 +29,7 @@ function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
 
   async function respond({ text, preference, previous, previousSent }) {
     if (/^start a new test booking[.!\s]*$/i.test(text)) return alternatives({});
-    const { pending, requestId, confirmed, offers = [], retry } = previous || {};
+    const { pending, requestId, confirmed, offers = [], retry, durationMinutes, service, offeredDate, lastOffer } = previous || {};
     if (confirmed) {
       return draft(`Your test consultation is confirmed for ${label(confirmed)}, Philippine time.`, { confirmed });
     }
@@ -38,51 +38,64 @@ function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
         return draft(`Reply Yes to check the reservation for ${label(pending)}, Philippine time.`, previous);
       }
       try {
-        const result = await calendar.book(pending, requestId, "facebook_messenger");
+        const expected = durationMinutes && service ? { durationMinutes, service } : undefined;
+        const result = await calendar.book(pending, requestId, "facebook_messenger", expected);
         if (result.status !== "CONFIRMED" || result.start !== pending) throw Error("Unconfirmed reservation");
-        return draft(`Confirmed! Your 30-minute test consultation is on ${label(pending)}, Philippine time.`,
+        const bookedMinutes = Math.round((Date.parse(result.end) - Date.parse(pending)) / 60000) || durationMinutes || 30;
+        return draft(`Confirmed! Your ${bookedMinutes}-minute test appointment for ${result.service || service || "Initial consultation"} is on ${label(pending)}, Philippine time.`,
           { confirmed: pending });
       } catch (error) {
         if (error.status !== 409) {
           return draft("I couldn’t confirm that reservation yet. Reply Yes to retry the same time.",
-            { pending, requestId, retry: true });
+            { pending, requestId, durationMinutes, service, retry: true });
         }
         return alternatives({ date: cebuDate.format(new Date(pending)), unavailable: true });
       }
     }
     if (decline.test(text)) return draft("Of course. No appointment has been requested. Message me when you’d like to check times.");
+    if (previousSent && /^(?:show )?more(?: times| options)?[.!\s]*$/i.test(text)) {
+      return alternatives({ date: offeredDate, after: lastOffer });
+    }
     const { date, time, invalid } = preference;
     if (invalid) return draft("Which single date works for you? You can send the date and time together.");
     const option = /^(?:(?:i(?:'ll|’ll| will) (?:take|choose) (?:the )?)|(?:option ))?(first|second|one|two|1|2)(?: option)?[.!\s]*$/i.exec(text)?.[1]?.toLowerCase();
     if (option && offers.length && previousSent) {
       const start = offers[/^(first|one|1)$/.test(option) ? 0 : 1];
-      if (start) return requestConfirmation(start);
-      return draft("Only the first option was offered. Would you like that time? Reply ‘first’ to choose it.", { offers });
+      if (start) return requestConfirmation(start, previous);
+      return draft("Only the first option was offered. Would you like that time? Reply ‘first’ to choose it.", previous);
     }
     if (!date && !time && !/\b(book|booking|available|availability|consultation|appointment|days|times|slots)\b/i.test(text)) {
-      return draft("Hi po, I can help you book a fictional initial consultation. What day would work for you?", { offers });
+      return draft("Hi po, I can help you book a fictional appointment. What day would work for you?", previous || {});
     }
     if (!date && time && offers.length && previousSent) {
       const matching = offers.filter(start => cebuTime.format(new Date(start)) === time);
-      if (matching.length === 1) return requestConfirmation(matching[0]);
-      if (matching.length > 1) return draft("That time is available on more than one day. Which date works for you?", { offers });
+      if (matching.length === 1) return requestConfirmation(matching[0], previous);
+      if (matching.length > 1) return draft("That time is available on more than one day. Which date works for you?", previous);
     }
     return alternatives({ date, time });
   }
 
-  async function alternatives({ date, time, unavailable = false }) {
+  async function alternatives({ date, time, unavailable = false, after }) {
     try {
-      let { slots } = await calendar.availability(date);
+      let availability = await calendar.availability(date);
       if (date && time && !unavailable) {
-        const start = slots.find(slot => cebuTime.format(new Date(slot)) === time);
-        if (start) return requestConfirmation(start);
+        const start = availability.slots.find(slot => cebuTime.format(new Date(slot)) === time);
+        if (start) return requestConfirmation(start, availability);
       }
-      if (!slots.length && date) ({ slots } = await calendar.availability());
-      const offers = slots.slice(0, 2);
+      if (!availability.slots.length && date && !after) {
+        availability = await calendar.availability();
+        date = undefined;
+      }
+      const { slots, durationMinutes, service } = availability;
+      const remaining = after ? slots.filter(start => start > after) : slots;
+      const offers = remaining.slice(0, 2);
       const intro = unavailable || (date && time) ? "That time isn’t available." : "";
+      if (!offers.length && after) return draft("There are no more times in this list. Which other day works for you?");
       if (!offers.length) return draft(`${intro ? intro + " " : ""}I couldn’t find an open test consultation in the coming week.`);
       const options = offers.map((start, i) => `${i + 1}. ${label(start)}`).join("\n");
-      return draft(`${intro ? intro + " " : ""}Here are the available times in Philippine time:\n${options}\nWhich works for you? You can reply with the option number.`, { offers });
+      const more = remaining.length > offers.length ? ' Reply “Show more times” for later options.' : "";
+      return draft(`${intro ? intro + " " : ""}Here are the available times in Philippine time:\n${options}\nWhich works for you? You can reply with the option number.${more}`,
+        { offers, offeredDate: date, lastOffer: offers.at(-1), durationMinutes, service });
     } catch {
       return draft("I can’t check the test calendar right now. Please try again shortly.");
     }
