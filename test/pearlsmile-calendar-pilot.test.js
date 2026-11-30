@@ -3,13 +3,14 @@ const { test } = require("node:test");
 const { createGooglePilotCalendar, createPearlSmileCalendarPilot, createPearlSmilePatientLinks } =
   require("../pearlsmile-calendar-pilot");
 
-function fixture() {
+function fixture(initialRules) {
   const claims = new Map();
   const events = new Map();
   const outcomes = new Map();
   const staffBookings = [];
   let writes = 0;
   let failLedger = false;
+  let rules = initialRules;
   const calendar = {
     enabled: true,
     busy: async () => [...staffBookings, ...Array.from(events.values(),
@@ -25,14 +26,19 @@ function fixture() {
   };
   const ledger = {
     enabled: true,
-    calendarPilotReservedSlots: async () => Array.from(claims.keys()),
+    calendarBookingRules: async () => rules,
+    calendarPilotReservedSlots: async () => Array.from(claims, ([start, claim]) => ({ start, end: claim.end })),
     calendarPilotClaim: async (_, start) => claims.get(start),
-    claimCalendarPilotSlot: async (_, start, requestId) => {
-      if (claims.has(start) || Array.from(claims.values()).includes(requestId)) return false;
-      claims.set(start, requestId);
+    claimCalendarPilotSlot: async (_, start, requestId, end, service) => {
+      if (Array.from(claims).some(([otherStart, claim]) =>
+        claim.requestId === requestId || (otherStart < end && claim.end > start))) return false;
+      claims.set(start, { requestId, end, service });
       return true;
     },
     renewCalendarPilotAttempt: async () => false,
+    releaseCalendarPilotAttempt: async (_, start, requestId) => {
+      if (claims.get(start)?.requestId === requestId) claims.delete(start);
+    },
     record: async event => {
       if (failLedger) {
         failLedger = false;
@@ -45,6 +51,7 @@ function fixture() {
     target: { accountId: "test-account", locationId: "test-location" },
     now: () => Date.parse("2026-11-26T01:00:00Z") });
   return { calendar, pilot, events, outcomes, staffBookings, writes: () => writes,
+    setRules: value => { rules = value; },
     failNextLedger: () => { failLedger = true; } };
 }
 
@@ -62,7 +69,9 @@ test("staff calendar events are excluded and a stale selection never confirms", 
 test("separate patients competing for a slot can only confirm one booking", async () => {
   const { pilot, outcomes, writes } = fixture();
   const { slots: [start] } = await pilot.availability();
-  const results = await Promise.allSettled([pilot.book(start, "first"), pilot.book(start, "second")]);
+  const results = await Promise.allSettled([
+    pilot.book(start, "first", "website_chat"), pilot.book(start, "second", "facebook_messenger")
+  ]);
   assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
   assert.equal(results.find(result => result.status === "rejected").reason.status, 409);
   assert.equal(writes(), 1);
@@ -72,12 +81,41 @@ test("separate patients competing for a slot can only confirm one booking", asyn
 
 test("availability can return a later Cebu date without mixing in earlier slots", async () => {
   const { pilot } = fixture();
-  assert.ok(!(await pilot.availability()).slots.some(start => start.startsWith("2026-11-30")));
+  assert.ok((await pilot.availability()).slots.some(start => start.startsWith("2026-11-30")));
   const { slots } = await pilot.availability("2026-11-30");
   assert.equal(slots.length, 4);
   assert.ok(slots.every(start => start.startsWith("2026-11-30")));
   assert.deepEqual((await pilot.availability("2026-11-28")).slots, []);
   await assert.rejects(pilot.availability(["2026-11-30"]), { status: 400 });
+});
+
+test("an empty calendar offers every slot within approved hours, notice, and the break", async () => {
+  const { pilot, staffBookings } = fixture({
+    service: "Dental exam", weekdays: [4], opensAt: "09:00", closesAt: "15:00",
+    breakStartsAt: "12:00", breakEndsAt: "13:00", durationMinutes: 45, minimumNoticeMinutes: 60
+  });
+  const startAt = time => "2026-11-26T" + time + ":00.000Z";
+  const { slots, service, durationMinutes } = await pilot.availability("2026-11-26");
+  assert.equal(service, "Dental exam");
+  assert.equal(durationMinutes, 45);
+  assert.deepEqual(slots, ["02:30", "03:15", "05:00", "05:45"].map(startAt));
+  staffBookings.push({ start: startAt("05:15"), end: startAt("05:30") });
+  assert.deepEqual((await pilot.availability("2026-11-26")).slots, ["02:30", "03:15", "05:45"].map(startAt));
+  await assert.rejects(pilot.book(startAt("04:00"), "during-break"), { status: 409 });
+  const result = await pilot.book(startAt("05:45"), "after-break");
+  assert.equal(result.end, startAt("06:30"));
+  assert.equal(result.service, "Dental exam");
+});
+
+test("changed booking terms require a new confirmation and historical retries keep their duration", async () => {
+  const { pilot, setRules, writes } = fixture();
+  const offer = await pilot.availability();
+  await pilot.book(offer.slots[0], "previous", "website_chat", offer);
+  setRules({ durationMinutes: 60 });
+  await assert.rejects(pilot.book(offer.slots[2], "stale", "facebook_messenger", offer), { status: 409 });
+  const retried = await pilot.book(offer.slots[0], "previous", "website_chat", offer);
+  assert.equal(retried.end, "2026-11-26T02:30:00.000Z");
+  assert.equal(writes(), 1);
 });
 
 test("web bookings block Messenger offers and the next reservation records the Messenger source", async () => {
