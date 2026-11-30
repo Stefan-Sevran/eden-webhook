@@ -60,7 +60,8 @@ function createPearlSmilePatientLinks({ secret, target, now = Date.now }) {
   return { enabled, create, read };
 }
 
-function createGooglePilotCalendar({ calendarId, clientId, clientSecret, refreshToken, fetchImpl = fetch }) {
+function createGooglePilotCalendar({ calendarId, clientId, clientSecret, refreshToken,
+  summary = "PearlSmile test · Initial consultation", fetchImpl = fetch }) {
   const enabled = [calendarId, clientId, clientSecret, refreshToken].every(Boolean);
   const path = "/calendars/" + encodeURIComponent(calendarId) + "/events";
   let token;
@@ -112,7 +113,7 @@ function createGooglePilotCalendar({ calendarId, clientId, clientSecret, refresh
 
   async function insert(id, requestId, startsAt, endsAt) {
     const response = await request(path + "?sendUpdates=none", {
-      id, summary: "PearlSmile test · Initial consultation",
+      id, summary,
       start: { dateTime: startsAt, timeZone: TIME_ZONE },
       end: { dateTime: endsAt, timeZone: TIME_ZONE },
       extendedProperties: { private: { edenPilotRequest: requestId } }
@@ -125,7 +126,8 @@ function createGooglePilotCalendar({ calendarId, clientId, clientSecret, refresh
   return { enabled, busy, read, insert };
 }
 
-function createPearlSmileCalendarPilot({ calendar, ledger, target, now = Date.now }) {
+function createPearlSmileCalendarPilot({ calendar, ledger, target,
+  summary = "PearlSmile Cebu test · Initial consultation", now = Date.now }) {
   const enabled = Boolean(calendar.enabled && ledger.enabled);
 
   async function availability(date) {
@@ -189,7 +191,7 @@ function createPearlSmileCalendarPilot({ calendar, ledger, target, now = Date.no
     await ledger.record({
       event_key: id, account_id: target.accountId, location_id: target.locationId, clinic_id: target.locationId,
       channel, kind: "booking.updated", status: "CONFIRMED",
-      summary: "PearlSmile Cebu test · Initial consultation",
+      summary,
       details: { bookingId: id, demo: true, service: SERVICE,
         appointmentAt: start, appointmentEndsAt: end, calendarEventId: id }
     });
