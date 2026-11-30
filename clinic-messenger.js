@@ -282,7 +282,8 @@ function metaErrorHint(message) {
   return "";
 }
 
-function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome, openaiKey, getStoredPageToken, commentPilot, readSetupTest, calendarPilot,
+function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome, openaiKey, getStoredPageToken, commentPilot, readSetupTest,
+  calendarPilots = new Map(),
   fetchImpl = fetch, now = Date.now, logger = console }) {
   const processors = new Map();
   const recentConversations = new Map();
@@ -665,6 +666,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         case_key: outcomeKey("clinic_messenger_case", eventKey)
       });
     }
+    const calendarPilot = calendarPilots.get(pageId);
     if (!turn && !testId && calendarPilot?.matches(pageId, route)) {
       const previous = await ledger.recentMessengerTurn(conversationKey);
       if (previous && Date.parse(previous.received_at) > received) return;
