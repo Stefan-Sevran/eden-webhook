@@ -14,6 +14,7 @@ const { createGooglePilotCalendar, createPearlSmileCalendarPilot, createPearlSmi
   require("./pearlsmile-calendar-pilot");
 const { createPearlSmileVoiceSession } = require("./pearlsmile-voice-session");
 const { createPearlSmileMessengerPilot } = require("./pearlsmile-messenger-pilot");
+const { validateBookingRules } = require("./calendar-booking-rules");
 const {
   outcomeKey, hasOpsAccess, parseAlertEmails, createOutcomeLedger
 } = require("./outcome-ledger");
@@ -125,11 +126,17 @@ const commentPilot = createCommentPilot({ config: commentPilotConfig, ledger: ou
   }
 });
 const messengerCalendarPilots = new Map();
+const clinicCalendarTests = new Map();
 if (process.env.RENDER_SERVICE_NAME === "eden-webhook-staging") {
   const pageId = process.env.PEARLSMILE_TEST_MESSENGER_PAGE_ID;
   messengerCalendarPilots.set(pageId, createPearlSmileMessengerPilot({
     pageId, target: pearlSmileCalendarTarget, calendar: pearlSmileCalendarPilot
   }));
+  if (pearlSmileCalendarPilot.enabled && isUuid(pearlSmileCalendarTarget.locationId)) {
+    clinicCalendarTests.set(pearlSmileCalendarTarget.locationId, {
+      target: pearlSmileCalendarTarget, calendar: pearlSmileCalendarPilot, calendarName: "PearlSmile test calendar"
+    });
+  }
 }
 const clinicMessenger = createClinicMessenger({
   pages: clinicMessengerPages, appId: process.env.META_APP_ID, appSecret: META_APP_SECRET,
@@ -192,6 +199,7 @@ if (stagingOAuthTarget && process.env.CLINIC_MESSENGER_ONBOARDING_TEST) {
       ledger: outcomeLedger, target, summary
     });
     browserMessengerPilots.set(target.locationId, target);
+    clinicCalendarTests.set(target.locationId, { target, calendar, calendarName: target.clinicName + " test calendar" });
     messengerCalendarPilots.set(target.pageId, createPearlSmileMessengerPilot({
       pageId: target.pageId, target, calendar
     }));
@@ -3549,18 +3557,46 @@ async function requirePearlSmilePilot(req, enabled, target = pearlSmilePilotTarg
   }
   return target;
 }
+async function requireClinicCalendarTest(req, locationId, administrator = false) {
+  const pilot = typeof locationId === "string" && clinicCalendarTests.get(locationId);
+  if (!pilot?.calendar.enabled) throw Object.assign(new Error("Booking settings are unavailable for this location."), { status: 403 });
+  const { accountId } = pilot.target;
+  const filter = new URLSearchParams({ select: "id", id: `eq.${locationId}`, account_id: `eq.${accountId}` });
+  const [location] = await clinicTenantApi.request(req.clinicToken, `clinic_locations?${filter}`);
+  if (!location || (administrator && !await messengerConnect.isAdmin(req, accountId))) {
+    throw Object.assign(new Error("You don’t have access to these booking settings."), { status: 403 });
+  }
+  return pilot;
+}
+app.get("/clinic/pilots/calendar/settings", requireClinicUser, clinicRoute(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const { calendar, calendarName } = await requireClinicCalendarTest(req, req.query.locationId, true);
+  return { rules: await calendar.readRules(), calendarName };
+}));
+app.put("/clinic/pilots/calendar/settings", requireClinicUser, clinicRoute(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const { target, calendarName } = await requireClinicCalendarTest(req, req.body?.locationId, true);
+  const rules = validateBookingRules(req.body?.rules ?? null);
+  await outcomeLedger.saveCalendarBookingRules(target.locationId, rules);
+  return { rules, calendarName };
+}));
+async function workspaceTestCalendar(req, locationId) {
+  if (locationId !== undefined) return (await requireClinicCalendarTest(req, locationId)).calendar;
+  await requirePearlSmilePilot(req, pearlSmileCalendarPilot.enabled, pearlSmileCalendarTarget);
+  return pearlSmileCalendarPilot;
+}
 app.get("/clinic/pilots/pearlsmile/calendar", requireClinicUser, clinicRoute(async (req, res) => {
   res.set("Cache-Control", "no-store");
-  await requirePearlSmilePilot(req, pearlSmileCalendarPilot.enabled, pearlSmileCalendarTarget);
-  return pearlSmileCalendarPilot.availability(req.query.date);
+  const calendar = await workspaceTestCalendar(req, req.query.locationId);
+  return calendar.availability(req.query.date);
 }));
 app.post("/clinic/pilots/pearlsmile/calendar", requireClinicUser, clinicRoute(async req => {
-  await requirePearlSmilePilot(req, pearlSmileCalendarPilot.enabled, pearlSmileCalendarTarget);
-  const { start, requestId } = req.body || {};
+  const { start, requestId, locationId, expected } = req.body || {};
+  const calendar = await workspaceTestCalendar(req, locationId);
   if (typeof start !== "string" || !isUuid(requestId)) {
     throw Object.assign(new Error("Choose a time to book."), { status: 400 });
   }
-  return pearlSmileCalendarPilot.book(start, requestId.toLowerCase());
+  return calendar.book(start, requestId.toLowerCase(), "website_chat", expected);
 }));
 app.post("/clinic/pilots/pearlsmile/patient-link", requireClinicUser, clinicRoute(async (req, res) => {
   res.set("Cache-Control", "no-store");
@@ -3585,9 +3621,9 @@ function pearlSmilePatientRequest(handler) {
 app.get("/pilots/pearlsmile/patient-calendar", pearlSmilePatientRequest(req =>
   pearlSmileCalendarPilot.availability(req.query.date)));
 app.post("/pilots/pearlsmile/patient-calendar", pearlSmilePatientRequest(async (req, requestId) => {
-  const { start } = req.body || {};
+  const { start, expected } = req.body || {};
   if (typeof start !== "string") throw Object.assign(new Error("Choose a time to book."), { status: 400 });
-  const { status, service, end, timeZone } = await pearlSmileCalendarPilot.book(start, requestId);
+  const { status, service, end, timeZone } = await pearlSmileCalendarPilot.book(start, requestId, "website_chat", expected);
   return { status, service, start, end, timeZone };
 }));
 const pearlSmileVoiceStarts = new Map();
