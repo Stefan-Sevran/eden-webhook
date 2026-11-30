@@ -22,12 +22,12 @@ function connectionError(status, message) {
   return Object.assign(new Error(message), { status });
 }
 
-function parseMessengerPilots(raw, reservedPageIds) {
+function parseMessengerPilots(raw, reservedPageIds, defaultTargets = [pilot]) {
   const additional = raw ? JSON.parse(raw) : [];
   if (!Array.isArray(additional)) throw Error("Expected a list of Messenger pilot locations");
   const pages = new Set(reservedPageIds);
   const locations = new Map();
-  for (const candidate of [pilot, ...additional]) {
+  for (const candidate of [...defaultTargets, ...additional]) {
     if (!candidate || !isUuid(candidate.accountId) || !isUuid(candidate.locationId) ||
         typeof candidate.pageId !== "string" || !pageNumber.test(candidate.pageId) ||
         typeof candidate.clinicName !== "string" || !candidate.clinicName.trim() || candidate.clinicName.length > 120 ||
@@ -48,7 +48,8 @@ function parseMessengerPilots(raw, reservedPageIds) {
 
 function createMessengerConnect({ appId, appSecret, configId, encryptionKey, ledger,
   clinicTenantApi, messenger, pilots = new Map([[pilot.locationId, pilot]]), guidedMessengerSetup = false,
-  configuredPilot, calendarTestLocationId, redirectUri = productionRedirectUri,
+  configuredPilot, calendarTestLocationIds = new Set(),
+  redirectUri = productionRedirectUri,
   fetchImpl = fetch, now = Date.now }) {
   const enabled = Boolean(/^\d{5,30}$/.test(appId || "") && appSecret &&
     /^\d{5,30}$/.test(configId || "") && /^[a-f0-9]{64}$/i.test(encryptionKey || "") &&
@@ -75,7 +76,7 @@ function createMessengerConnect({ appId, appSecret, configId, encryptionKey, led
     if ((!configured.length && !targets.length) || !await isAdmin(req, accountId)) return [];
     if (!guidedMessengerSetup || !targets.length) {
       return [...configured, ...targets.map(({ locationId, clinicName, pageUrl }) => ({
-        locationId, clinicName, pageUrl, ...(locationId === calendarTestLocationId && { calendarTest: true })
+        locationId, clinicName, pageUrl, ...(calendarTestLocationIds.has(locationId) && { calendarTest: true })
       }))];
     }
     const filter = new URLSearchParams({ select: "id,messenger_facts", account_id: "eq." + accountId });
