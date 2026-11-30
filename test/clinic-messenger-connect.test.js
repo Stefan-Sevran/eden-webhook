@@ -116,7 +116,9 @@ test("connects Glow with a server-side code exchange and stores a scoped encrypt
 
 test("the calendar test Page uses browser authorization and returns to the preview workspace", async () => {
   const redirectUri = "https://codex-ask-eden-preview.clinicnet-web.pages.dev/clinic/";
-  const { app, exchanges } = fixture(pilot, undefined, false, { redirectUri, calendarTestLocationId: pilot.locationId });
+  const { app, exchanges } = fixture(pilot, undefined, false, {
+    redirectUri, calendarTestLocationIds: new Set([pilot.locationId])
+  });
   const setups = await app.setups({ ...req, query: { accountId: pilot.accountId } });
   assert.equal(setups[0].calendarTest, true);
   assert.equal(setups[0].preconfigured, undefined);
@@ -155,10 +157,18 @@ test("the second workspace gets its own Page, and an OAuth return cannot switch 
   };
   const pilots = parseMessengerPilots(JSON.stringify([second]), ["1086617101195136"]);
   assert.throws(() => parseMessengerPilots(JSON.stringify([{ ...second, pageId: pilot.pageId }]), []), /duplicate/);
-  const { app, exchanges, pageToken, setRole } = fixture(second, pilots);
+  assert.throws(() => parseMessengerPilots(JSON.stringify([second]), [second.pageId], []), /duplicate/);
+  const stagingPilots = parseMessengerPilots(JSON.stringify([second]), [], [pilot]);
+  assert.deepEqual([...stagingPilots.keys()], [...pilots.keys()]);
+  const { app, exchanges, pageToken, setRole } = fixture(second, stagingPilots, false, {
+    calendarTestLocationIds: new Set(stagingPilots.keys())
+  });
   const secondReq = { ...req, body: { accountId: second.accountId, locationId: second.locationId } };
-  assert.deepEqual((await app.setups({ ...req, query: { accountId: second.accountId } })).map(row => row.locationId),
-    [second.locationId]);
+  const setups = await app.setups({ ...req, query: { accountId: second.accountId } });
+  assert.deepEqual(setups.map(({ locationId, calendarTest }) => ({ locationId, calendarTest })),
+    [{ locationId: second.locationId, calendarTest: true }]);
+  const secondRoute = { id: "second-route", account_id: second.accountId, location_id: second.locationId };
+  assert.equal(await app.pageToken(second.pageId, secondRoute), null);
   setRole("staff");
   assert.deepEqual(await app.setups({ ...req, query: { accountId: second.accountId } }), []);
   setRole("admin");
@@ -166,7 +176,7 @@ test("the second workspace gets its own Page, and an OAuth return cannot switch 
   await assert.rejects(app.finish({ ...req, body: { ...req.body, state, code: "test-code" } }), { status: 400 });
   assert.equal(exchanges.length, 0);
   await app.finish({ ...secondReq, body: { ...secondReq.body, state, code: "test-code" } });
-  const route = { id: "second-route", account_id: second.accountId, location_id: second.locationId };
+  const route = secondRoute;
   assert.equal(await app.pageToken(second.pageId, route), pageToken);
   assert.equal(await app.pageToken(pilot.pageId, route), null);
   await assert.rejects(app.pageToken(pilot.pageId, { ...route, account_id: pilot.accountId, location_id: pilot.locationId }),
