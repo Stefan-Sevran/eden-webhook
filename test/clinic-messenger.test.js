@@ -73,7 +73,8 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
     getPage: id => id === pageId ? page : null, now: () => clock.now });
   const make = () => createClinicMessenger({
     pages: new Map([[pageId, page]]), appId, appSecret: "app-secret", ledger, openaiKey: "ai-key", now: () => clock.now,
-    logger: { warn() {} }, recordOutcome, commentPilot, readSetupTest, calendarPilot,
+    logger: { warn() {} }, recordOutcome, commentPilot, readSetupTest,
+    calendarPilots: new Map([[pageId, calendarPilot]]),
     async fetchImpl(url, options) {
       if (url.includes("api.openai.com")) {
         const body = JSON.parse(options.body);
