@@ -129,30 +129,45 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     });
   }
 
+  async function calendarBookingRules(locationId) {
+    const params = new URLSearchParams({
+      select: "rules", location_id: `eq.${locationId}`, limit: "1"
+    });
+    const [row] = await database(`clinic_calendar_booking_rules?${params}`);
+    return row?.rules;
+  }
+
+  async function saveCalendarBookingRules(locationId, rules) {
+    await database("clinic_calendar_booking_rules", {
+      method: "POST",
+      headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+      body: JSON.stringify({ location_id: locationId, rules })
+    });
+  }
+
   async function calendarPilotReservedSlots(locationId, first, last) {
     const params = new URLSearchParams({
-      select: "slot_at", location_id: `eq.${locationId}`, slot_at: `gte.${first}`
+      select: "slot_at,ends_at", location_id: `eq.${locationId}`,
+      ends_at: `gt.${first}`, slot_at: `lt.${last}`
     });
-    params.append("slot_at", `lte.${last}`);
     const rows = await database(`pearlsmile_calendar_claims?${params}`);
-    return rows.map(row => new Date(row.slot_at).toISOString());
+    return rows.map(row => ({ start: row.slot_at, end: row.ends_at }));
   }
 
   async function calendarPilotClaim(locationId, start) {
     const params = new URLSearchParams({
-      select: "request_id", location_id: `eq.${locationId}`, slot_at: `eq.${start}`, limit: "1"
+      select: "request_id,ends_at,service", location_id: `eq.${locationId}`, slot_at: `eq.${start}`, limit: "1"
     });
     const rows = await database(`pearlsmile_calendar_claims?${params}`);
-    return rows[0]?.request_id || null;
+    const [row] = rows;
+    return row ? { requestId: row.request_id, end: new Date(row.ends_at).toISOString(), service: row.service } : null;
   }
 
-  async function claimCalendarPilotSlot(locationId, start, requestId) {
-    const rows = await database("pearlsmile_calendar_claims", {
-      method: "POST",
-      headers: { Prefer: "resolution=ignore-duplicates,return=representation" },
-      body: JSON.stringify({ location_id: locationId, slot_at: start, request_id: requestId })
+  async function claimCalendarPilotSlot(locationId, start, requestId, end, service) {
+    return database("rpc/claim_clinic_calendar_slot", {
+      method: "POST", body: JSON.stringify({ target_location: locationId, starts_at: start,
+        ends_at: end, booking_request: requestId, booking_service: service })
     });
-    return rows.length > 0;
   }
 
   async function renewCalendarPilotAttempt(locationId, start, requestId) {
@@ -166,7 +181,13 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
       headers: { Prefer: "return=representation" },
       body: JSON.stringify({ attempt_until: new Date(now + 90_000).toISOString() })
     });
-    return rows.length > 0;
+    return rows[0]?.attempt_until;
+  }
+
+  async function releaseCalendarPilotAttempt(locationId, start, requestId, attemptUntil) {
+    const params = new URLSearchParams({ location_id: `eq.${locationId}`, slot_at: `eq.${start}`,
+      request_id: `eq.${requestId}`, attempt_until: `eq.${attemptUntil}` });
+    await database(`pearlsmile_calendar_claims?${params}`, { method: "DELETE" });
   }
 
   async function recordDemoInquiry(accountId, locationId) {
@@ -448,7 +469,8 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
   }
 
   return { enabled, record, list, listBookings, tenantLocation, connectedLocation, activateWebsiteConnection, recordDemoInquiry,
-    calendarPilotReservedSlots, calendarPilotClaim, claimCalendarPilotSlot, renewCalendarPilotAttempt,
+    calendarBookingRules, saveCalendarBookingRules, calendarPilotReservedSlots, calendarPilotClaim,
+    claimCalendarPilotSlot, renewCalendarPilotAttempt, releaseCalendarPilotAttempt,
     provisionVoiceConnection, voiceLocation, activateVoiceConnection, dispatch,
     provisionMessengerConnection, messengerLocation, activateMessengerConnection: activateVoiceConnection, commentDraft,
     commentDraftForReview, transitionCommentDraft,
