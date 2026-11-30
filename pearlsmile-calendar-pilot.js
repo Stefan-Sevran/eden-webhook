@@ -1,33 +1,38 @@
 const { outcomeKey } = require("./outcome-ledger");
 const { createHmac, randomUUID, timingSafeEqual } = require("node:crypto");
+const { defaultBookingRules, validateBookingRules, toMinutes } = require("./calendar-booking-rules");
 
 const SERVICE = "Initial consultation";
 const TIME_ZONE = "Asia/Manila";
-const SLOT_MS = 30 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const MANILA_OFFSET = 8 * 60 * 60_000;
 
-function pilotSlots(now) {
+function pilotSlots(now, rules) {
   const local = new Date(now + MANILA_OFFSET);
   const midnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
   const slots = [];
   for (let day = 0; day < 7; day++) {
     const date = new Date(midnight + day * DAY_MS);
-    if ([0, 6].includes(date.getUTCDay())) continue;
-    for (let halfHour = 20; halfHour < 24; halfHour++) {
-      const start = date.getTime() + halfHour * SLOT_MS - MANILA_OFFSET;
-      if (start >= now + SLOT_MS) slots.push(new Date(start).toISOString());
+    if (!rules.weekdays.includes(date.getUTCDay())) continue;
+    const windows = rules.breakStartsAt
+      ? [[rules.opensAt, rules.breakStartsAt], [rules.breakEndsAt, rules.closesAt]]
+      : [[rules.opensAt, rules.closesAt]];
+    for (const [opens, closes] of windows) {
+      for (let minute = toMinutes(opens); minute + rules.durationMinutes <= toMinutes(closes); minute += rules.durationMinutes) {
+        const start = date.getTime() + minute * 60_000 - MANILA_OFFSET;
+        if (start > now && start >= now + rules.minimumNoticeMinutes * 60_000) slots.push(new Date(start).toISOString());
+      }
     }
   }
   return slots;
 }
 
-function endOf(start) {
-  return new Date(Date.parse(start) + SLOT_MS).toISOString();
+function endOf(start, durationMinutes) {
+  return new Date(Date.parse(start) + durationMinutes * 60_000).toISOString();
 }
 
-function isBusy(start, intervals) {
-  return intervals.some(interval => Date.parse(interval.start) < Date.parse(endOf(start)) &&
+function isBusy(start, end, intervals) {
+  return intervals.some(interval => Date.parse(interval.start) < Date.parse(end) &&
     Date.parse(interval.end) > Date.parse(start));
 }
 
@@ -111,9 +116,9 @@ function createGooglePilotCalendar({ calendarId, clientId, clientSecret, refresh
     return response.json();
   }
 
-  async function insert(id, requestId, startsAt, endsAt) {
+  async function insert(id, requestId, startsAt, endsAt, service = SERVICE) {
     const response = await request(path + "?sendUpdates=none", {
-      id, summary,
+      id, summary: summary.replace(/Initial consultation$/, () => service),
       start: { dateTime: startsAt, timeZone: TIME_ZONE },
       end: { dateTime: endsAt, timeZone: TIME_ZONE },
       extendedProperties: { private: { edenPilotRequest: requestId } }
@@ -129,56 +134,72 @@ function createGooglePilotCalendar({ calendarId, clientId, clientSecret, refresh
 function createPearlSmileCalendarPilot({ calendar, ledger, target,
   summary = "PearlSmile Cebu test · Initial consultation", now = Date.now }) {
   const enabled = Boolean(calendar.enabled && ledger.enabled);
+  const readRules = async () => validateBookingRules(await ledger.calendarBookingRules(target.locationId) ?? defaultBookingRules);
 
   async function availability(date) {
     if (date !== undefined && (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date))) {
       throw bookingError(400, "Choose a valid consultation date.");
     }
-    const slots = pilotSlots(now()).filter(start => !date ||
+    const rules = await readRules();
+    const { service, durationMinutes } = rules;
+    const slots = pilotSlots(now(), rules).filter(start => !date ||
       new Date(Date.parse(start) + MANILA_OFFSET).toISOString().startsWith(date));
-    if (!slots.length) return { service: SERVICE, timeZone: TIME_ZONE, slots: [] };
+    if (!slots.length) return { service, durationMinutes, timeZone: TIME_ZONE, slots: [] };
+    const end = endOf(slots.at(-1), durationMinutes);
     const [busy, reserved] = await Promise.all([
-      calendar.busy(slots[0], endOf(slots.at(-1))),
-      ledger.calendarPilotReservedSlots(target.locationId, slots[0], slots.at(-1))
+      calendar.busy(slots[0], end),
+      ledger.calendarPilotReservedSlots(target.locationId, slots[0], end)
     ]);
-    const claimed = new Set(reserved);
-    return { service: SERVICE, timeZone: TIME_ZONE,
-      slots: slots.filter(slot => !claimed.has(slot) && !isBusy(slot, busy)).slice(0, 6) };
+    const blocked = [...busy, ...reserved];
+    return { service, durationMinutes, timeZone: TIME_ZONE,
+      slots: slots.filter(slot => !isBusy(slot, endOf(slot, durationMinutes), blocked)) };
   }
 
-  async function book(start, requestId, channel = "website_chat") {
+  async function book(start, requestId, channel = "website_chat", expected) {
     const timestamp = Date.parse(start);
     if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString() !== start) {
       throw bookingError(409, "Choose a fresh consultation time.");
     }
-    const bookable = pilotSlots(now()).includes(start);
-    const end = endOf(start);
+    const rules = await readRules();
+    const eligible = current => pilotSlots(now(), current).includes(start) &&
+      (!expected || (expected.service === current.service && expected.durationMinutes === current.durationMinutes));
+    const bookable = eligible(rules);
+    const proposedEnd = endOf(start, rules.durationMinutes);
     const id = outcomeKey("pearlsmile-calendar-v1", target.locationId, start);
 
     // Preserve the same claim and event identity through retries, including an
     // ambiguous Calendar response or a failure writing to the activity ledger.
     const existing = await ledger.calendarPilotClaim(target.locationId, start);
     if (!existing && !bookable) throw bookingError(409, "Choose a fresh consultation time.");
-    if (!existing && isBusy(start, await calendar.busy(start, end))) {
+    if (!existing && isBusy(start, proposedEnd, await calendar.busy(start, proposedEnd))) {
       throw bookingError(409, "That time is taken. Choose another slot.");
     }
-    const claimed = !existing && await ledger.claimCalendarPilotSlot(target.locationId, start, requestId);
-    const owner = claimed ? requestId : existing || await ledger.calendarPilotClaim(target.locationId, start);
-    if (owner !== requestId) throw bookingError(409, "That time is taken. Choose another slot.");
+    const newAttempt = !existing && await ledger.claimCalendarPilotSlot(target.locationId, start, requestId, proposedEnd, rules.service);
+    const claim = newAttempt ? { requestId, end: proposedEnd, service: rules.service }
+      : existing || await ledger.calendarPilotClaim(target.locationId, start);
+    if (claim?.requestId !== requestId) throw bookingError(409, "That time is taken. Choose another slot.");
+    const { end, service } = claim;
 
     let event = await calendar.read(id);
     if (!event) {
-      if (!bookable) throw bookingError(409, "Choose a fresh consultation time.");
-      if (!claimed && !await ledger.renewCalendarPilotAttempt(target.locationId, start, requestId)) {
+      const attempt = newAttempt || await ledger.renewCalendarPilotAttempt(target.locationId, start, requestId);
+      if (!attempt) {
         throw bookingError(503, "Still checking that reservation. Try the same time again shortly.");
       }
-      if (isBusy(start, await calendar.busy(start, end))) {
+      if (isBusy(start, end, await calendar.busy(start, end))) {
         // Another attempt with this same request may have just completed.
         event = await calendar.read(id);
-        if (!event) throw bookingError(409, "That time is taken. Choose another slot.");
+        if (!event) {
+          await ledger.releaseCalendarPilotAttempt(target.locationId, start, requestId, attempt);
+          throw bookingError(409, "That time is taken. Choose another slot.");
+        }
       } else {
-        if (!pilotSlots(now()).includes(start)) throw bookingError(409, "Choose a fresh consultation time.");
-        event = await calendar.insert(id, requestId, start, end);
+        const latest = await readRules();
+        if (!eligible(latest) || end !== endOf(start, latest.durationMinutes) || service !== latest.service) {
+          await ledger.releaseCalendarPilotAttempt(target.locationId, start, requestId, attempt);
+          throw bookingError(409, "Choose a fresh consultation time.");
+        }
+        event = await calendar.insert(id, requestId, start, end, service);
       }
     }
     if (event?.id !== id || event.status !== "confirmed" ||
@@ -191,15 +212,15 @@ function createPearlSmileCalendarPilot({ calendar, ledger, target,
     await ledger.record({
       event_key: id, account_id: target.accountId, location_id: target.locationId, clinic_id: target.locationId,
       channel, kind: "booking.updated", status: "CONFIRMED",
-      summary,
-      details: { bookingId: id, demo: true, service: SERVICE,
+      summary: summary.replace(/Initial consultation$/, () => service),
+      details: { bookingId: id, demo: true, service,
         appointmentAt: start, appointmentEndsAt: end, calendarEventId: id }
     });
-    return { status: "CONFIRMED", service: SERVICE, start, end, timeZone: TIME_ZONE,
+    return { status: "CONFIRMED", service, start, end, timeZone: TIME_ZONE,
       accountId: target.accountId, locationId: target.locationId };
   }
 
-  return { enabled, availability, book };
+  return { enabled, availability, book, readRules };
 }
 
 module.exports = { createGooglePilotCalendar, createPearlSmileCalendarPilot, createPearlSmilePatientLinks };
