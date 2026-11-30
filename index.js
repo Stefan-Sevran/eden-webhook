@@ -90,14 +90,17 @@ const pearlSmilePatientLinks = createPearlSmilePatientLinks({
     ? process.env.PEARLSMILE_PATIENT_PILOT_KEY : undefined,
   target: pearlSmileCalendarTarget
 });
+const testGoogleCalendarCredentials = {
+  clientId: process.env.PEARLSMILE_TEST_GOOGLE_CLIENT_ID,
+  clientSecret: process.env.PEARLSMILE_TEST_GOOGLE_CLIENT_SECRET,
+  refreshToken: process.env.PEARLSMILE_TEST_GOOGLE_REFRESH_TOKEN
+};
+const pearlSmileCalendarId = process.env.PEARLSMILE_TEST_GOOGLE_CALENDAR_ID;
 const pearlSmileCalendarPilot = createPearlSmileCalendarPilot({
   target: pearlSmileCalendarTarget,
   ledger: outcomeLedger,
   calendar: createGooglePilotCalendar({
-    calendarId: process.env.PEARLSMILE_TEST_GOOGLE_CALENDAR_ID,
-    clientId: process.env.PEARLSMILE_TEST_GOOGLE_CLIENT_ID,
-    clientSecret: process.env.PEARLSMILE_TEST_GOOGLE_CLIENT_SECRET,
-    refreshToken: process.env.PEARLSMILE_TEST_GOOGLE_REFRESH_TOKEN
+    ...testGoogleCalendarCredentials, calendarId: pearlSmileCalendarId
   })
 });
 let clinicMessengerPages = new Map();
@@ -117,17 +120,21 @@ const commentPilot = createCommentPilot({ config: commentPilotConfig, ledger: ou
   isAdmin: (req, accountId) => messengerConnect.isAdmin(req, accountId),
   commentGraph: (...args) => clinicMessenger.commentGraph(...args),
   getPage: pageId => {
-    const browserPage = messengerConnect.enabled && [...messengerPilots.values()].find(page => page.pageId === pageId);
+    const browserPage = messengerConnect.enabled && [...browserMessengerPilots.values()].find(page => page.pageId === pageId);
     return browserPage || clinicMessengerPages.get(pageId);
   }
 });
+const messengerCalendarPilots = new Map();
+if (process.env.RENDER_SERVICE_NAME === "eden-webhook-staging") {
+  const pageId = process.env.PEARLSMILE_TEST_MESSENGER_PAGE_ID;
+  messengerCalendarPilots.set(pageId, createPearlSmileMessengerPilot({
+    pageId, target: pearlSmileCalendarTarget, calendar: pearlSmileCalendarPilot
+  }));
+}
 const clinicMessenger = createClinicMessenger({
   pages: clinicMessengerPages, appId: process.env.META_APP_ID, appSecret: META_APP_SECRET,
   ledger: outcomeLedger, recordOutcome: recordClinicOutcome, openaiKey: OPENAI_API_KEY, commentPilot,
-  calendarPilot: process.env.RENDER_SERVICE_NAME === "eden-webhook-staging" ? createPearlSmileMessengerPilot({
-    pageId: process.env.PEARLSMILE_TEST_MESSENGER_PAGE_ID,
-    target: pearlSmileCalendarTarget, calendar: pearlSmileCalendarPilot
-  }) : undefined,
+  calendarPilots: messengerCalendarPilots,
   getStoredPageToken: (pageId, route) => messengerConnect.pageToken(pageId, route),
   readSetupTest: (...args) => messengerConnect.readSetupTest(...args)
 });
@@ -165,20 +172,46 @@ const configuredMessengerPilot = !stagingOAuthTarget && stagingCalendarMessenger
   configuredMessengerPage.accountId === pearlSmileCalendarTarget.accountId &&
   configuredMessengerPage.locationId === pearlSmileCalendarTarget.locationId
     ? { ...configuredMessengerPage, pageId: configuredMessengerPageId } : undefined;
+const browserMessengerPilots = stagingOAuthTarget
+  ? new Map([[stagingOAuthTarget.locationId, stagingOAuthTarget]]) : messengerPilots;
+if (stagingOAuthTarget && process.env.CLINIC_MESSENGER_ONBOARDING_TEST) {
+  try {
+    const { calendarId, ...requested } = JSON.parse(process.env.CLINIC_MESSENGER_ONBOARDING_TEST);
+    if (typeof calendarId !== "string" || !calendarId.endsWith("@group.calendar.google.com") ||
+        calendarId.toLowerCase() === pearlSmileCalendarId.toLowerCase() ||
+        requested.accountId === stagingOAuthTarget.accountId || requested.locationId === stagingOAuthTarget.locationId) {
+      throw Error("The onboarding test requires a separate clinic location and secondary test calendar");
+    }
+    const targets = parseMessengerPilots(JSON.stringify([{ ...requested,
+      facts: "Staging onboarding test. Fictional initial consultations only." }]),
+    [META_PAGE_ID, configuredMessengerPageId, messengerConnectPilot.pageId, ...clinicMessengerPages.keys()], []);
+    const target = targets.get(requested.locationId);
+    const summary = target.clinicName + " test · Initial consultation";
+    const calendar = createPearlSmileCalendarPilot({
+      calendar: createGooglePilotCalendar({ ...testGoogleCalendarCredentials, calendarId, summary }),
+      ledger: outcomeLedger, target, summary
+    });
+    browserMessengerPilots.set(target.locationId, target);
+    messengerCalendarPilots.set(target.pageId, createPearlSmileMessengerPilot({
+      pageId: target.pageId, target, calendar
+    }));
+  } catch {
+    console.error("Messenger onboarding test configuration is invalid");
+  }
+}
 const messengerConnect = createMessengerConnect({
   appId: process.env.META_APP_ID, appSecret: META_APP_SECRET,
   configId: stagingOAuthTarget ? stagingLoginConfigId : process.env.META_MESSENGER_LOGIN_CONFIG_ID,
   encryptionKey: process.env.CLINIC_MESSENGER_TOKEN_KEY,
   ledger: outcomeLedger, clinicTenantApi, messenger: clinicMessenger,
-  pilots: stagingOAuthTarget ? new Map([[stagingOAuthTarget.locationId, stagingOAuthTarget]]) : messengerPilots,
+  pilots: browserMessengerPilots,
   guidedMessengerSetup: !stagingOAuthTarget && guidedMessengerSetup,
-  calendarTestLocationId: stagingOAuthTarget?.locationId,
+  calendarTestLocationIds: stagingOAuthTarget ? new Set(browserMessengerPilots.keys()) : undefined,
   redirectUri: stagingOAuthTarget ? "https://codex-ask-eden-preview.clinicnet-web.pages.dev/clinic/" : undefined,
   configuredPilot: configuredMessengerPilot
 });
 if (messengerConnect.enabled) {
-  if (stagingOAuthTarget) clinicMessenger.registerPage(stagingOAuthTarget.pageId, stagingOAuthTarget);
-  else for (const target of messengerPilots.values()) clinicMessenger.registerPage(target.pageId, target);
+  for (const target of browserMessengerPilots.values()) clinicMessenger.registerPage(target.pageId, target);
 }
 
 async function recordClinicOutcome(event) {
