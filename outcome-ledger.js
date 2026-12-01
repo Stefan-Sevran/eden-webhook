@@ -29,7 +29,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
   const enabled = Boolean(url && key);
   const base = enabled ? `${url.replace(/\/$/, "")}/rest/v1` : "";
 
-  async function database(path, options = {}) {
+  async function database(path, options = {}, calendarConflicts = false) {
     const response = await fetchImpl(`${base}/${path}`, {
       ...options,
       headers: {
@@ -39,6 +39,15 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
       }
     });
     if (!response.ok) {
+      if (calendarConflicts) {
+        const failure = await response.json().catch(() => ({}));
+        if (["23P01", "40001"].includes(failure.code)) {
+          throw Object.assign(new Error("Calendar entry overlaps or changed"), { status: 409 });
+        }
+        if (["22007", "22008", "22023", "23502", "23514"].includes(failure.code)) {
+          throw Object.assign(new Error("Invalid booking or time block"), { status: 400 });
+        }
+      }
       throw new Error(`Outcome database HTTP ${response.status}`);
     }
     if (response.status === 204) return null;
@@ -142,6 +151,12 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
       method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
       body: JSON.stringify({ location_id: locationId, ...connection })
     });
+  }
+
+  function nativeCalendar(action, fields) {
+    return database("rpc/" + action + "_clinic_native_calendar", {
+      method: "POST", body: JSON.stringify(fields)
+    }, true);
   }
 
   async function calendarBookingRules(locationId) {
@@ -485,6 +500,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
 
   return { enabled, record, list, listBookings, tenantLocation, connectedLocation, activateWebsiteConnection, recordDemoInquiry,
     clinicGoogleCalendar, saveClinicGoogleCalendar,
+    nativeCalendar,
     calendarBookingRules, saveCalendarBookingRules, calendarPilotReservedSlots, calendarPilotClaim,
     claimCalendarPilotSlot, renewCalendarPilotAttempt, releaseCalendarPilotAttempt,
     provisionVoiceConnection, voiceLocation, activateVoiceConnection, dispatch,
