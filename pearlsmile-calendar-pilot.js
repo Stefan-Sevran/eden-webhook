@@ -155,7 +155,7 @@ function createPearlSmileCalendarPilot({ calendar, ledger, target,
       slots: slots.filter(slot => !isBusy(slot, endOf(slot, durationMinutes), blocked)) };
   }
 
-  async function book(start, requestId, channel = "website_chat", expected) {
+  async function book(start, requestId, channel = "website_chat", expected, patientName) {
     const timestamp = Date.parse(start);
     if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString() !== start) {
       throw bookingError(409, "Choose a fresh consultation time.");
@@ -214,6 +214,7 @@ function createPearlSmileCalendarPilot({ calendar, ledger, target,
       channel, kind: "booking.updated", status: "CONFIRMED",
       summary: summary.replace(/Initial consultation$/, () => service),
       details: { bookingId: id, demo: true, service,
+        ...(channel === "staff_booking" && patientName && { patientName }),
         appointmentAt: start, appointmentEndsAt: end, calendarEventId: id }
     });
     return { status: "CONFIRMED", service, start, end, timeZone: TIME_ZONE,
