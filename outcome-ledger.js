@@ -103,7 +103,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
   async function tenantLocation(accountId, locationId) {
     if (!enabled) throw new Error("Outcome ledger is not configured");
     const locationParams = new URLSearchParams({
-      select: "id,account_id,name,alert_email",
+      select: "id,account_id,name,alert_email,timezone",
       id: `eq.${locationId}`, account_id: `eq.${accountId}`, limit: "1"
     });
     const locations = await database(`clinic_locations?${locationParams}`);
@@ -153,6 +153,47 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     });
   }
 
+  async function edenScheduleActive(locationId) {
+    const params = new URLSearchParams({ select: "location_id", location_id: `eq.${locationId}` });
+    return (await database("clinic_eden_schedule?" + params)).length > 0;
+  }
+
+  function activateEdenSchedule(locationId) {
+    return database("rpc/activate_clinic_eden_schedule", {
+      method: "POST", body: JSON.stringify({ p_location: locationId })
+    }, true);
+  }
+
+  async function edenBusy(locationId, start, end) {
+    const params = new URLSearchParams({
+      select: "starts_at,ends_at", location_id: `eq.${locationId}`,
+      cancelled: "is.false", starts_at: `lt.${end}`, ends_at: `gt.${start}`
+    });
+    // The API row limit must never turn a truncated calendar into false availability.
+    const intervals = [];
+    for (;;) {
+      params.set("order", "starts_at.asc,id.asc");
+      params.set("limit", "100");
+      params.set("offset", String(intervals.length));
+      const page = await database("clinic_native_calendar_entries?" + params);
+      intervals.push(...page.map(row => ({ start: row.starts_at, end: row.ends_at })));
+      if (page.length < 100) return intervals;
+    }
+  }
+
+  async function edenAppointment(locationId, requestId) {
+    const params = new URLSearchParams({
+      select: "id,starts_at,ends_at,service,cancelled,revision", location_id: `eq.${locationId}`, id: `eq.${requestId}`
+    });
+    return (await database("clinic_native_calendar_entries?" + params))[0];
+  }
+
+  function bookEdenSchedule(fields) {
+    return database("rpc/book_clinic_eden_schedule", {
+      method: "POST", body: JSON.stringify(fields)
+    }, true);
+  }
+
   function nativeCalendar(action, fields) {
     return database("rpc/" + action + "_clinic_native_calendar", {
       method: "POST", body: JSON.stringify(fields)
@@ -197,7 +238,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     return database("rpc/claim_clinic_calendar_slot", {
       method: "POST", body: JSON.stringify({ target_location: locationId, starts_at: start,
         ends_at: end, booking_request: requestId, booking_service: service })
-    });
+    }, true);
   }
 
   async function renewCalendarPilotAttempt(locationId, start, requestId) {
@@ -210,7 +251,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
       method: "PATCH",
       headers: { Prefer: "return=representation" },
       body: JSON.stringify({ attempt_until: new Date(now + 90_000).toISOString() })
-    });
+    }, true);
     return rows[0]?.attempt_until;
   }
 
@@ -500,7 +541,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
 
   return { enabled, record, list, listBookings, tenantLocation, connectedLocation, activateWebsiteConnection, recordDemoInquiry,
     clinicGoogleCalendar, saveClinicGoogleCalendar,
-    nativeCalendar,
+    nativeCalendar, edenScheduleActive, activateEdenSchedule, edenBusy, edenAppointment, bookEdenSchedule,
     calendarBookingRules, saveCalendarBookingRules, calendarPilotReservedSlots, calendarPilotClaim,
     claimCalendarPilotSlot, renewCalendarPilotAttempt, releaseCalendarPilotAttempt,
     provisionVoiceConnection, voiceLocation, activateVoiceConnection, dispatch,
