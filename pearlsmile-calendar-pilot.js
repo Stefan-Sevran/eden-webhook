@@ -224,4 +224,49 @@ function createPearlSmileCalendarPilot({ calendar, ledger, target,
   return { enabled, availability, book, readRules };
 }
 
-module.exports = { createGooglePilotCalendar, createPearlSmileCalendarPilot, createPearlSmilePatientLinks };
+function createSwitchableCalendar({ google, ledger, target, now = Date.now }) {
+  const { accountId, locationId } = target;
+  const isEden = () => ledger.edenScheduleActive(locationId);
+
+  async function availability(date) {
+    if (!await isEden()) return { ...await google.availability(date), source: "google" };
+    if (date !== undefined && (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date))) {
+      throw bookingError(400, "Choose a valid appointment date.");
+    }
+    const rules = await google.readRules();
+    const { service, durationMinutes } = rules;
+    const candidates = pilotSlots(now(), rules).filter(start => !date ||
+      new Date(Date.parse(start) + MANILA_OFFSET).toISOString().startsWith(date));
+    const busy = candidates.length
+      ? await ledger.edenBusy(locationId, candidates[0], endOf(candidates.at(-1), durationMinutes))
+      : [];
+    return { source: "eden", service, durationMinutes, timeZone: TIME_ZONE,
+      slots: candidates.filter(start => !isBusy(start, endOf(start, durationMinutes), busy)) };
+  }
+
+  async function book(start, requestId, channel = "website_chat", expected, patientName) {
+    const source = await isEden() ? "eden" : "google";
+    if ((expected?.source ?? "google") !== source) throw bookingError(409, "Check availability again for the current calendar.");
+    if (source === "google") return google.book(start, requestId, channel, expected, patientName);
+    const { service, durationMinutes } = expected;
+    if (!Number.isInteger(durationMinutes) || typeof service !== "string" || !Number.isFinite(Date.parse(start)) ||
+        new Date(start).toISOString() !== start) throw bookingError(409, "Choose a fresh appointment time.");
+    const previous = await ledger.edenAppointment(locationId, requestId);
+    if (!previous) {
+      const rules = await google.readRules();
+      if (rules.service !== service || rules.durationMinutes !== durationMinutes || !pilotSlots(now(), rules).includes(start)) {
+        throw bookingError(409, "Choose a fresh appointment time.");
+      }
+    }
+    const entry = await ledger.bookEdenSchedule({
+      p_location: locationId, p_id: requestId, p_channel: channel,
+      p_title: patientName || "Test Patient", p_service: service, p_start: start, p_minutes: durationMinutes
+    });
+    return { status: "CONFIRMED", start: new Date(entry.starts_at).toISOString(),
+      end: new Date(entry.ends_at).toISOString(), service: entry.service, timeZone: TIME_ZONE, accountId, locationId };
+  }
+
+  return { enabled: google.enabled, availability, book, readRules: google.readRules, isEden };
+}
+
+module.exports = { createGooglePilotCalendar, createPearlSmileCalendarPilot, createPearlSmilePatientLinks, createSwitchableCalendar };
