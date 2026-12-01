@@ -129,6 +129,21 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     });
   }
 
+  async function clinicGoogleCalendar(locationId) {
+    const params = new URLSearchParams({
+      location_id: `eq.${locationId}`, select: "calendar_name,time_zone"
+    });
+    const [calendar] = await database("clinic_google_calendars?" + params);
+    return calendar;
+  }
+
+  async function saveClinicGoogleCalendar(locationId, connection) {
+    await database("clinic_google_calendars?on_conflict=location_id", {
+      method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify({ location_id: locationId, ...connection })
+    });
+  }
+
   async function calendarBookingRules(locationId) {
     const params = new URLSearchParams({
       select: "rules", location_id: `eq.${locationId}`, limit: "1"
@@ -469,6 +484,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
   }
 
   return { enabled, record, list, listBookings, tenantLocation, connectedLocation, activateWebsiteConnection, recordDemoInquiry,
+    clinicGoogleCalendar, saveClinicGoogleCalendar,
     calendarBookingRules, saveCalendarBookingRules, calendarPilotReservedSlots, calendarPilotClaim,
     claimCalendarPilotSlot, renewCalendarPilotAttempt, releaseCalendarPilotAttempt,
     provisionVoiceConnection, voiceLocation, activateVoiceConnection, dispatch,
