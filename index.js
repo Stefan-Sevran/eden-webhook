@@ -10,7 +10,7 @@ const { E164, AGENT_ID, voiceIdentity } = require("./voice-routing");
 const { createClinicTenantApi, isUuid } = require("./clinic-tenant");
 const { sendSupportTestReply } = require("./support-email-test-reply");
 const { createSupportEmailPreview } = require("./support-email-inbound");
-const { createGooglePilotCalendar, createPearlSmileCalendarPilot, createPearlSmilePatientLinks } =
+const { createGooglePilotCalendar, createPearlSmileCalendarPilot, createPearlSmilePatientLinks, createSwitchableCalendar } =
   require("./pearlsmile-calendar-pilot");
 const { createPearlSmileVoiceSession } = require("./pearlsmile-voice-session");
 const { createPearlSmileMessengerPilot } = require("./pearlsmile-messenger-pilot");
@@ -195,10 +195,11 @@ if (stagingOAuthTarget && process.env.CLINIC_MESSENGER_ONBOARDING_TEST) {
     [META_PAGE_ID, configuredMessengerPageId, messengerConnectPilot.pageId, ...clinicMessengerPages.keys()], []);
     const target = targets.get(requested.locationId);
     const summary = target.clinicName + " test · Initial consultation";
-    const calendar = createPearlSmileCalendarPilot({
+    const google = createPearlSmileCalendarPilot({
       calendar: createGooglePilotCalendar({ ...testGoogleCalendarCredentials, calendarId, summary }),
       ledger: outcomeLedger, target, summary
     });
+    const calendar = createSwitchableCalendar({ google, ledger: outcomeLedger, target });
     browserMessengerPilots.set(target.locationId, target);
     clinicCalendarTests.set(target.locationId, { target, calendar, calendarName: target.clinicName + " test calendar" });
     messengerCalendarPilots.set(target.pageId, createPearlSmileMessengerPilot({
@@ -3631,7 +3632,22 @@ app.post("/clinic/pilots/native-calendar", requireClinicUser, clinicRoute(async 
 app.get("/clinic/pilots/calendar/settings", requireClinicUser, clinicRoute(async (req, res) => {
   res.set("Cache-Control", "no-store");
   const { calendar, calendarName } = await requireClinicCalendarTest(req, req.query.locationId, true);
-  return { rules: await calendar.readRules(), calendarName };
+  const source = await calendar.isEden?.() ? "eden" : "google";
+  return { rules: await calendar.readRules(), calendarName: source === "eden" ? "Eden Calendar" : calendarName,
+    source, canChooseEden: Boolean(calendar.isEden) };
+}));
+app.post("/clinic/pilots/calendar/use-eden", requireClinicUser, clinicRoute(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const { target, calendar } = await requireClinicCalendarTest(req, req.body?.locationId, true);
+  if (!calendar.isEden || req.body?.acknowledgeExistingBookings !== true) {
+    throw Object.assign(new Error("Confirm the schedule change first"), { status: 400 });
+  }
+  const location = await outcomeLedger.tenantLocation(target.accountId, target.locationId);
+  if (location?.timezone !== "Asia/Manila") {
+    throw Object.assign(new Error("This staging schedule requires Philippine time"), { status: 400 });
+  }
+  await outcomeLedger.activateEdenSchedule(target.locationId);
+  return { source: "eden" };
 }));
 app.put("/clinic/pilots/calendar/settings", requireClinicUser, clinicRoute(async (req, res) => {
   res.set("Cache-Control", "no-store");
