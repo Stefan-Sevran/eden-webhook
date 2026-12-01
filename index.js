@@ -15,6 +15,7 @@ const { createGooglePilotCalendar, createPearlSmileCalendarPilot, createPearlSmi
 const { createPearlSmileVoiceSession } = require("./pearlsmile-voice-session");
 const { createPearlSmileMessengerPilot } = require("./pearlsmile-messenger-pilot");
 const { validateBookingRules } = require("./calendar-booking-rules");
+const { createClinicGoogleCalendar } = require("./clinic-google-calendar");
 const {
   outcomeKey, hasOpsAccess, parseAlertEmails, createOutcomeLedger
 } = require("./outcome-ledger");
@@ -3568,6 +3569,35 @@ async function requireClinicCalendarTest(req, locationId, administrator = false)
   }
   return pilot;
 }
+const googleCalendarSetup = createClinicGoogleCalendar({
+  clientId: process.env.RENDER_SERVICE_NAME === "eden-webhook-staging" ? process.env.CLINIC_GOOGLE_OAUTH_CLIENT_ID : undefined,
+  clientSecret: process.env.CLINIC_GOOGLE_OAUTH_CLIENT_SECRET,
+  encryptionKey: process.env.CLINIC_GOOGLE_CALENDAR_TOKEN_KEY,
+  ledger: outcomeLedger
+});
+
+app.get("/clinic/pilots/calendar/google", requireClinicUser, clinicRoute(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const { target } = await requireClinicCalendarTest(req, req.query.locationId, true);
+  if (!googleCalendarSetup.enabled) return { enabled: false };
+  const saved = await outcomeLedger.clinicGoogleCalendar(target.locationId);
+  return { enabled: true, calendar: saved ? { name: saved.calendar_name, timeZone: saved.time_zone } : null };
+}));
+
+for (const action of ["start", "finish", "select"]) {
+  app.post("/clinic/pilots/calendar/google/" + action, requireClinicUser, clinicRoute(async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const { locationId, state, code, selection, calendarId } = req.body || {};
+    const { target } = await requireClinicCalendarTest(req, locationId, true);
+    if (!googleCalendarSetup.enabled) throw Object.assign(new Error("Google sign-in is unavailable"), { status: 503 });
+    const owner = req.clinicUserId;
+    const location = target.locationId;
+    if (action === "start") return googleCalendarSetup.start(owner, location);
+    if (action === "finish") return googleCalendarSetup.finish(owner, location, state, code);
+    return googleCalendarSetup.select(owner, location, selection, calendarId);
+  }));
+}
+
 app.get("/clinic/pilots/calendar/settings", requireClinicUser, clinicRoute(async (req, res) => {
   res.set("Cache-Control", "no-store");
   const { calendar, calendarName } = await requireClinicCalendarTest(req, req.query.locationId, true);
