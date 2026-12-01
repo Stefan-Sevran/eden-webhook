@@ -8,7 +8,7 @@ const cebuDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Manila", dat
 const cebuTime = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Asia/Manila", hourCycle: "h23", hour: "2-digit", minute: "2-digit"
 });
-const confirmation = /^(?:(?:yes|yeah|yeh|yep|yup|yes po|oo(?: po)?)(?:[, ]+(?:please|book it|confirm|please do|thank you(?: po)?|thanks(?: po)?))?|confirm(?: booking)?|please do|book it|go ahead)[.!\s]*$/i;
+const confirmation = /^(?:(?:yes|yeah|yeh|yep|yup|yes po|oo(?: po)?)(?:[, ]+(?:please|book it|confirm|please do|thank you(?: po)?|thanks(?: po)?|sure))?|confirm(?: booking)?|please do|book it|go ahead)[.!\s]*$/i;
 const decline = /^(?:no(?:,? thanks)?|cancel|start over|not now)[.!\s]*$/i;
 const showTimes = /\b(?:available|availability|(?:show|list)\b.*\b(?:times|slots|options)|what (?:times|slots|days))\b/i;
 const label = start => cebuClock.format(new Date(start));
