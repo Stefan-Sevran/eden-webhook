@@ -3588,7 +3588,8 @@ async function workspaceTestCalendar(req, locationId) {
 app.get("/clinic/pilots/pearlsmile/calendar", requireClinicUser, clinicRoute(async (req, res) => {
   res.set("Cache-Control", "no-store");
   const calendar = await workspaceTestCalendar(req, req.query.locationId);
-  return calendar.availability(req.query.date);
+  const availability = await calendar.availability(req.query.date);
+  return req.query.locationId ? { ...availability, staffBookingAvailable: true } : availability;
 }));
 app.post("/clinic/pilots/pearlsmile/calendar", requireClinicUser, clinicRoute(async req => {
   const { start, requestId, locationId, expected } = req.body || {};
@@ -3597,6 +3598,16 @@ app.post("/clinic/pilots/pearlsmile/calendar", requireClinicUser, clinicRoute(as
     throw Object.assign(new Error("Choose a time to book."), { status: 400 });
   }
   return calendar.book(start, requestId.toLowerCase(), "website_chat", expected);
+}));
+app.post("/clinic/pilots/calendar/staff-booking", requireClinicUser, clinicRoute(async req => {
+  const { start, requestId, locationId, expected, patientName } = req.body || {};
+  const name = typeof patientName === "string" ? patientName.trim() : "";
+  if (typeof start !== "string" || !isUuid(requestId) || !name || name.length > 80 ||
+      typeof expected?.service !== "string" || !Number.isInteger(expected.durationMinutes)) {
+    throw Object.assign(new Error("Invalid fictional staff booking."), { status: 400 });
+  }
+  const { calendar } = await requireClinicCalendarTest(req, locationId);
+  return calendar.book(start, requestId.toLowerCase(), "staff_booking", expected, name);
 }));
 app.post("/clinic/pilots/pearlsmile/patient-link", requireClinicUser, clinicRoute(async (req, res) => {
   res.set("Cache-Control", "no-store");
