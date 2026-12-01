@@ -17,9 +17,9 @@ function draft(reply, state = {}) {
   return { intent: "answer", reply, calendarPilot: state };
 }
 
-function requestConfirmation(start, { durationMinutes = 30, service = "Initial consultation" }) {
+function requestConfirmation(start, { durationMinutes = 30, service = "Initial consultation", source }) {
   return draft(`I can do ${label(start)}, Philippine time. Shall I book your ${durationMinutes}-minute test appointment for ${service}? Reply Yes to book.`,
-    { pending: start, requestId: randomUUID(), durationMinutes, service });
+    { pending: start, requestId: randomUUID(), durationMinutes, service, source });
 }
 
 function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
@@ -32,7 +32,7 @@ function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
     if (/^start a new test booking[.!\s]*$/i.test(text)) {
       return draft("What day and time works for you? If you’re flexible, reply “Show available times.”");
     }
-    const { pending, requestId, confirmed, offers = [], retry, durationMinutes, service, offeredDate, lastOffer } = previous || {};
+    const { pending, requestId, confirmed, offers = [], retry, durationMinutes, service, source, offeredDate, lastOffer } = previous || {};
     if (confirmed) {
       return draft(`Your test consultation is confirmed for ${label(confirmed)}, Philippine time.`, { confirmed });
     }
@@ -41,7 +41,7 @@ function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
         return draft(`Reply Yes to check the reservation for ${label(pending)}, Philippine time.`, previous);
       }
       try {
-        const expected = durationMinutes && service ? { durationMinutes, service } : undefined;
+        const expected = durationMinutes && service ? { durationMinutes, service, ...(source && { source }) } : undefined;
         const result = await calendar.book(pending, requestId, "facebook_messenger", expected);
         if (result.status !== "CONFIRMED" || result.start !== pending) throw Error("Unconfirmed reservation");
         const bookedMinutes = Math.round((Date.parse(result.end) - Date.parse(pending)) / 60000) || durationMinutes || 30;
@@ -50,7 +50,7 @@ function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
       } catch (error) {
         if (error.status !== 409) {
           return draft("I couldn’t confirm that reservation yet. Reply Yes to retry the same time.",
-            { pending, requestId, durationMinutes, service, retry: true });
+            { pending, requestId, durationMinutes, service, source, retry: true });
         }
         return alternatives({ date: cebuDate.format(new Date(pending)), unavailable: true });
       }
@@ -95,7 +95,7 @@ function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
         availability = await calendar.availability();
         date = undefined;
       }
-      const { slots, durationMinutes, service } = availability;
+      const { slots, durationMinutes, service, source } = availability;
       const remaining = after ? slots.filter(start => start > after) : slots;
       const offers = remaining.slice(0, 2);
       const intro = unavailable || requestedTime ? "That time isn’t available." : "";
@@ -104,7 +104,7 @@ function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
       const options = offers.map((start, i) => `${i + 1}. ${label(start)}`).join("\n");
       const more = remaining.length > offers.length ? ' Reply “Show more times” for later options.' : "";
       return draft(`${intro ? intro + " " : ""}Here are the available times in Philippine time:\n${options}\nWhich works for you? You can reply with the option number.${more}`,
-        { offers, offeredDate: date, lastOffer: offers.at(-1), durationMinutes, service });
+        { offers, offeredDate: date, lastOffer: offers.at(-1), durationMinutes, service, source });
     } catch {
       return draft("I can’t check the test calendar right now. Please try again shortly.");
     }
