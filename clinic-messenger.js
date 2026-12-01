@@ -457,7 +457,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     return { intent: "booking", reply: localized, ...request };
   }
 
-  async function draftReply(page, previous, history, text, facts, timeZone, received, submitted) {
+  async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false) {
     const pendingClock = previous?.pendingAction === "clarify_booking_clock" && previous.clockToConfirm;
     if (previous?.bookingActive && !previous.requestedClock && previous.requestedDay) {
       const uncertainClock = clarifyingClock(text);
@@ -534,8 +534,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           model: "gpt-4o-mini", store: false, response_format: { type: "json_object" },
           max_tokens: 500,
           messages: [
-            { role: "system", content: `You are the AI receptionist for ${page.clinicName}. Use only the approved facts below. Never diagnose, prescribe, promise a slot, or say an appointment is confirmed. For urgent concerns direct the visitor to local emergency services and hand off. Hand off clinical questions, explicit requests for a person, and changes to existing appointments. A visitor saying they are nervous is a cue for reassurance. Do not gather or repeat medical history.
+            { role: "system", content: `You are the AI receptionist for ${page.clinicName}. ${calendarGuidance ? 'Use approved facts for all claims about this clinic.' : 'Use only the approved facts below.'} Never diagnose, prescribe, promise a slot, or say an appointment is confirmed. For urgent concerns direct the visitor to local emergency services and hand off. Hand off clinical questions, explicit requests for a person, and changes to existing appointments. A visitor saying they are nervous is a cue for reassurance. Do not gather or repeat medical history.
 ${conversationalStyle}
+${calendarGuidance ? 'For a general treatment question, you may briefly explain what a common procedure usually involves in plain language. Distinguish general information from what this clinic offers. Use approved facts for prices, services, hours and policies. Never assess a specific patient’s symptoms or advise them which treatment they need. Offer to help arrange a consultation if the visitor wants one.' : ''}
 
 Return JSON with intent (answer, booking, or handoff), reply, handoffReason (clinical, staff_requested, existing_appointment, service_verification, or other), bookingIntent (true when the visitor has asked to make a new booking and is still giving details), service, serviceSelected, serviceNeedsCheck, requestedDay, requestedClock, flexibility, and replyLanguage (en, tl, or ceb). Use answer while clarifying or answering questions. Use booking when the visitor clearly wants a request submitted and has provided the service and a specific day/date and exact clock time, or explicitly authorizes a flexible request. If their preferred time has already passed, ask for a new preference. Do not treat an availability question as consent by itself. The clinic team confirms the appointment.
 Service is the appointment the visitor wants now. If they explicitly ask to schedule a consultation to discuss braces, use consultation as the service rather than braces treatment. Keep priorService until they clearly request or choose another specific service in their own words. Set serviceSelected to true only if they name and choose that service in this message. A time, a generic yes, or a question about an alternative does not choose a different service. When a service is absent from approved facts, set serviceNeedsCheck to true, say you can check with the team, and keep the original service. Don't assume the clinic doesn't offer it. If they want to come in, use answer while collecting their preferred day and exact time. Service verification alone must keep the conversation open while appointment details are missing. For “Could I come in for a cleaning Thursday afternoon?” when cleaning is unlisted, a good reply is “We can take it at your pace. I can ask the team about a cleaning. What time Thursday afternoon works for you?” Carry Thursday forward after they give the clock time. Once the request is complete, use booking so the server can route it for staff verification. Reserve handoffReason service_verification for an appointment request about an unlisted service. Use the other handoff reasons for clinical questions, requests for a person, or other issues. Offer alternatives only when asked and keep any alternative out of the service field until they choose it.
@@ -671,15 +672,21 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const previous = await ledger.recentMessengerTurn(conversationKey);
       if (previous && Date.parse(previous.received_at) > received) return;
       const active = previous && Date.parse(previous.received_at) > received - day;
+      const history = (recentConversations.get(conversationKey) || [])
+        .filter(exchange => exchange.received > received - day);
+      if (!hasAttachment) customerMessage = text;
       const draft = hasAttachment ? { intent: "answer", reply: "Please send the day and time as text for this booking test.",
         calendarPilot: active ? previous.draft.calendarPilot || {} : {} } : await calendarPilot.respond({
         text, preference: pilotCalendarPreference(text, received),
         previous: active ? previous.draft.calendarPilot : null,
-        previousSent: active && previous.state === "sent"
+        previousSent: active && previous.state === "sent",
+        receptionist: openaiKey ? () => draftReply(page, undefined, history, text, route.location.messenger_facts,
+          route.location.timezone, received, undefined, true) : undefined
       });
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey,
-        received_at: new Date(received).toISOString(), draft, case_key: null
+        received_at: new Date(received).toISOString(), draft,
+        case_key: draft.intent === "answer" ? null : outcomeKey("clinic_messenger_case", eventKey)
       });
     }
     if (!turn) {
@@ -746,13 +753,14 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           intent === "booking" ? "Messenger booking request" : "Messenger conversation needs staff",
         details: {
           pageId, ...(testId ? { demo: true, messengerSetupTestId: testId } : { senderId }),
+          ...(isCalendarPilot && { demo: true }),
           service: turn.draft.service, requestedTime: turn.draft.requestedTime,
           ...(requestAction ? { messengerRequestAction: requestAction } : {}),
           ...(related ? { relatedRequestKey: targetCaseKey } : {}),
           ...(commentSource ? { commentPilotPostId: commentSource.postId, commentPilotCode: commentSource.code } : {}),
           ...(intent === "booking" ? { bookingId: key } : {})
         },
-        notify_to: testId ? null : route.location.alert_email
+        notify_to: testId || isCalendarPilot ? null : route.location.alert_email
       });
     };
     const finishSent = async () => {
