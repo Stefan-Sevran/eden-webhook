@@ -34,6 +34,14 @@ function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
     }
     const { pending, requestId, confirmed, offers = [], retry, durationMinutes, service, source, offeredDate, lastOffer } = previous || {};
     if (confirmed) {
+      const { date, time, invalid } = preference;
+      if (/\b(?:move|reschedule|change|cancel|switch|instead)\b/i.test(text)) {
+        return draft(`Your appointment is still booked for ${label(confirmed)}, Philippine time. Ask the clinic team to change it.`, { confirmed });
+      }
+      if (!invalid && date && time && /\b(?:book|schedule|reserve)\b/i.test(text) &&
+          (date !== cebuDate.format(new Date(confirmed)) || time !== cebuTime.format(new Date(confirmed)))) {
+        return alternatives({ date, time });
+      }
       return draft(`Your test consultation is confirmed for ${label(confirmed)}, Philippine time.`, { confirmed });
     }
     if (pending && (retry || confirmation.test(text))) {
