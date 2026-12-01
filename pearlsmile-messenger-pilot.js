@@ -8,9 +8,12 @@ const cebuDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Manila", dat
 const cebuTime = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Asia/Manila", hourCycle: "h23", hour: "2-digit", minute: "2-digit"
 });
-const confirmation = /^(?:(?:yes|yeah|yeh|yep|yup|yes po|oo(?: po)?)(?:[, ]+(?:please|book it|confirm|please do|thank you(?: po)?|thanks(?: po)?|sure))?|confirm(?: booking)?|please do|book it|go ahead)[.!\s]*$/i;
+const confirmation = /^(?:(?:yes|yeah|yeh|yep|yup|yes po|oo(?: po)?)(?:[, ]+(?:please|book it|confirm|please do|thank you(?: po)?|thanks(?: po)?|sure))?|confirm(?: booking)?|please do|book it|go ahead|sounds good|(?:ok(?:ay)?[, ]+)?let['’]?s (?:go|do it)|(?:that )?works for me)[.!\s]*$/i;
 const decline = /^(?:no(?:,? thanks)?|cancel|start over|not now)[.!\s]*$/i;
 const showTimes = /\b(?:available|availability|(?:show|list)\b.*\b(?:times|slots|options)|what (?:times|slots|days))\b/i;
+const clinicQuestion = /\b(?:how much|what(?:’s|'s| is| are)|where|address|opening hours|office hours|what time do you (?:open|close)|cost|price|fees?|insurance|parking|pain|hurt|nervous|scared|afraid|treatment|symptoms?|swelling|bleeding|infection|emergency|staff|human|receptionist|talk to|speak to|extraction|cleaning|implants?|whitening|root canal|fillings?|checkup|braces)\b/i;
+const needsStaff = /\b(?:swelling|bleeding|infection|emergency|severe pain|talk to|speak to)\b/i;
+const schedulingQuestion = /\b(?:what (?:times|slots|days)|what(?:’s|'s| is) available)\b/i;
 const label = start => cebuClock.format(new Date(start));
 
 function draft(reply, state = {}) {
@@ -28,11 +31,17 @@ function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
       route.account_id === target.accountId && route.location_id === target.locationId);
   }
 
-  async function respond({ text, preference, previous, previousSent }) {
+  async function respond({ text, preference, previous, previousSent, receptionist }) {
     if (/^start a new test booking[.!\s]*$/i.test(text)) {
       return draft("What day and time works for you? If you’re flexible, reply “Show available times.”");
     }
     const { pending, requestId, confirmed, offers = [], retry, durationMinutes, service, source, offeredDate, lastOffer } = previous || {};
+    const consent = confirmation.test(text);
+    const guidance = receptionist && !consent && (needsStaff.test(text) || (!schedulingQuestion.test(text) && clinicQuestion.test(text)));
+    if (guidance) {
+      const answer = await receptionist();
+      return { ...answer, calendarPilot: { ...previous, awaitingConsent: false } };
+    }
     if (confirmed) {
       const { date, time, invalid } = preference;
       if (/\b(?:move|reschedule|change|cancel|switch|instead)\b/i.test(text)) {
@@ -44,9 +53,10 @@ function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
       }
       return draft(`Your test consultation is confirmed for ${label(confirmed)}, Philippine time.`, { confirmed });
     }
-    if (pending && (retry || confirmation.test(text))) {
-      if (!confirmation.test(text) || !previousSent) {
-        return draft(`Reply Yes to check the reservation for ${label(pending)}, Philippine time.`, previous);
+    if (pending && (retry || consent)) {
+      if (!consent || !previousSent || previous.awaitingConsent === false) {
+        return draft(`Would you like me to book ${label(pending)}, Philippine time? Reply Yes to confirm.`,
+          { ...previous, awaitingConsent: true });
       }
       try {
         const expected = durationMinutes && service ? { durationMinutes, service, ...(source && { source }) } : undefined;
@@ -80,9 +90,13 @@ function createPearlSmileMessengerPilot({ pageId, target, calendar }) {
       if (matching.length === 1) return requestConfirmation(matching[0], previous);
       if (matching.length > 1) return draft("That time is available on more than one day. Which date works for you?", previous);
     }
+    if (!date && time && offeredDate && previousSent && !pending) {
+      return alternatives({ date: offeredDate, time });
+    }
     if (!date && !showTimes.test(text)) {
       if (pending) {
-        return draft(`Would you like me to book ${label(pending)}, Philippine time? Reply Yes to confirm, or tell me another day and time.`, previous);
+        return draft(`Would you like me to book ${label(pending)}, Philippine time? Reply Yes to confirm, or tell me another day and time.`,
+          { ...previous, awaitingConsent: true });
       }
       return draft(time
         ? "What day would you like me to check for that time?"
