@@ -3598,6 +3598,36 @@ for (const action of ["start", "finish", "select"]) {
   }));
 }
 
+app.get("/clinic/pilots/native-calendar", requireClinicUser, clinicRoute(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const { target } = await requireClinicCalendarTest(req, req.query.locationId);
+  if (typeof req.query.week !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(req.query.week)) {
+    throw Object.assign(new Error("Choose a calendar week"), { status: 400 });
+  }
+  return outcomeLedger.nativeCalendar("read", { p_location: target.locationId, p_week: req.query.week });
+}));
+
+app.post("/clinic/pilots/native-calendar", requireClinicUser, clinicRoute(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const { locationId, id, action, revision, kind, title, service, localStart, minutes } = req.body || {};
+  const { target } = await requireClinicCalendarTest(req, locationId);
+  const text = (value, limit) => typeof value === "string" && value.trim().length > 0 && value.trim().length <= limit;
+  if (!isUuid(id) || !["add", "move", "cancel"].includes(action) ||
+    (action !== "add" && (!Number.isSafeInteger(revision) || revision < 1)) ||
+    (action === "add" && (!["appointment", "block"].includes(kind) || !text(title, 120) ||
+      (kind === "appointment" && !text(service, 100)))) ||
+    (action !== "cancel" && (typeof localStart !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(localStart) ||
+      !Number.isInteger(minutes) || minutes < 5 || minutes > 1440))) {
+    throw Object.assign(new Error("Enter valid appointment details"), { status: 400 });
+  }
+  return outcomeLedger.nativeCalendar("save", {
+    p_location: target.locationId, p_id: id, p_action: action, p_revision: revision ?? null,
+    p_kind: action === "add" ? kind : null, p_title: action === "add" ? title.trim() : null,
+    p_service: action === "add" && kind === "appointment" ? service.trim() : null,
+    p_local_start: action === "cancel" ? null : localStart, p_minutes: action === "cancel" ? null : minutes
+  });
+}));
+
 app.get("/clinic/pilots/calendar/settings", requireClinicUser, clinicRoute(async (req, res) => {
   res.set("Cache-Control", "no-store");
   const { calendar, calendarName } = await requireClinicCalendarTest(req, req.query.locationId, true);
