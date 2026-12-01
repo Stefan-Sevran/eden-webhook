@@ -79,6 +79,22 @@ test("separate patients competing for a slot can only confirm one booking", asyn
   assert.equal(Array.from(outcomes.values())[0].details.appointmentAt, start);
 });
 
+test("a staff test booking shares the calendar lock and keeps one named Daily Action entry on retry", async () => {
+  const { pilot, outcomes, writes } = fixture();
+  const { slots: [start], service, durationMinutes } = await pilot.availability();
+  const expected = { service, durationMinutes };
+  await pilot.book(start, "staff", "staff_booking", expected, "Test Patient");
+  await assert.rejects(pilot.book(start, "web", "website_chat", expected), { status: 409 });
+  await assert.rejects(pilot.book(start, "messenger", "facebook_messenger", expected), { status: 409 });
+  await pilot.book(start, "staff", "staff_booking", expected, "Test Patient");
+  assert.equal(writes(), 1);
+  assert.equal(outcomes.size, 1);
+  const [booking] = outcomes.values();
+  assert.equal(booking.channel, "staff_booking");
+  assert.equal(booking.details.patientName, "Test Patient");
+  assert.equal(booking.details.demo, true);
+});
+
 test("availability can return a later Cebu date without mixing in earlier slots", async () => {
   const { pilot } = fixture();
   assert.ok((await pilot.availability()).slots.some(start => start.startsWith("2026-11-30")));
