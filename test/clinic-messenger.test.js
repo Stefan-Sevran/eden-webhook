@@ -142,6 +142,37 @@ test("a Messenger calendar pilot offers alternatives to a busy slot and books on
   assert.equal(f.modelInputs.length, 0);
 });
 
+test("the calendar pilot answers clinic questions in context and confirms only after a fresh prompt", async () => {
+  const start = "2026-11-09T03:00:00.000Z";
+  let writes = 0;
+  const calendar = {
+    enabled: true,
+    async availability(date) { assert.equal(date, "2026-11-09"); return { slots:[start] }; },
+    async book() { writes++; return { status:"CONFIRMED", start }; }
+  };
+  const pilot = createPearlSmileMessengerPilot({ pageId, target:{ accountId, locationId }, calendar });
+  const f = fixture(null, null, input => input.message === "Could I speak to a person?"
+    ? { intent:"handoff", reply:"I’ll ask the clinic team to help." }
+    : { intent:"answer", reply:"We’re at the Oak Street clinic." }, pilot);
+  const messenger = f.make();
+  await messenger.processPayload(payload("new-slot", "Can I book Monday at 11 AM?"));
+  await messenger.processPayload(payload("ask-address", "Where are you located?"));
+  assert.match(f.sends.at(-1).message.text, /Oak Street/);
+  assert.ok(f.modelInputs.at(-1).messages.some(message => message.role === "assistant" && message.content.includes("Shall I book")));
+  await messenger.processPayload(payload("ack-address", "Sounds good"));
+  assert.equal(writes, 0);
+  assert.match(f.sends.at(-1).message.text, /Would you like me to book/);
+  await messenger.processPayload(payload("accept-slot", "Ok let's go"));
+  await messenger.processPayload(payload("accept-slot", "Ok let's go"));
+  assert.equal(writes, 1);
+  assert.match(f.sends.at(-1).message.text, /Confirmed!/);
+  await messenger.processPayload(payload("request-staff", "Could I speak to a person?"));
+  assert.equal(f.cases.size, 1);
+  const [handoff] = f.cases.values();
+  assert.equal(handoff.details.demo, true);
+  assert.equal(handoff.notify_to, null);
+});
+
 test("Messenger uses the confirmed facts and respects the clinic's appointment handling", async () => {
   const f = fixture();
   f.route.location.messenger_facts = { services: "Dental exam", hours: "10–4", bookingMode: "information" };
