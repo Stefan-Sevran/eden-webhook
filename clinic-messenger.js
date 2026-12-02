@@ -282,7 +282,7 @@ function metaErrorHint(message) {
   return "";
 }
 
-function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome, openaiKey, getStoredPageToken, commentPilot, readSetupTest,
+function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome, openaiKey, getStoredPageToken, commentPilot, readSetupTest, resolveSelfServicePage, markSelfServiceTest, setupWorkspaceUrl = "https://clinicnet.live/clinic/",
   calendarPilots = new Map(),
   fetchImpl = fetch, now = Date.now, logger = console }) {
   const processors = new Map();
@@ -333,12 +333,37 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     return graph(path, { pageToken }, message ? { message } : undefined);
   }
 
+  async function listManagedPages(userToken) {
+    const pages = new Map();
+    let after;
+    for (let batch = 0; batch < 10; batch++) {
+      const params = new URLSearchParams({ fields: "id,name,tasks", limit: "100" });
+      if (after) params.set("after", after);
+      const result = await graph("me/accounts?" + params, { pageToken: userToken });
+      if (!Array.isArray(result.data)) throw Error("Unexpected Facebook Page list");
+      for (const page of result.data) {
+        if (typeof page.id === "string" && pageNumber.test(page.id) && typeof page.name === "string" &&
+            Array.isArray(page.tasks) && page.tasks.some(task => task === "MESSAGING" || task === "MANAGE")) {
+          pages.set(page.id, { id: page.id, name: page.name.slice(0, 120) });
+        }
+      }
+      after = result.paging?.next && result.paging?.cursors?.after;
+      if (typeof after !== "string" || !after || after.length > 2048) break;
+    }
+    return [...pages.values()];
+  }
+
+  async function verifyPageIdentity(pageId, page) {
+    const identity = await graph("me?fields=id", page);
+    return String(identity.id) === pageId;
+  }
+
   async function verifyPage(pageId, page, { subscribe = false } = {}) {
     if (!pageNumber.test(appId || "")) throw Error("META_APP_ID is missing");
-    const identity = await graph("me?fields=id", page).catch(error => {
+    const verified = await verifyPageIdentity(pageId, page).catch(error => {
       throw Error("Page token identity check: " + error.message);
     });
-    if (String(identity.id) !== pageId) return false;
+    if (!verified) return false;
     const readSubscription = async () => {
       const subscriptions = await graph(pageId + "/subscribed_apps", page).catch(error => {
         throw Error("Page webhook subscription check: " + error.message);
@@ -645,12 +670,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         received <= now() - day || received > now() + 60000) return;
     const route = await ledger.messengerLocation(pageId, page);
     if (!route) return;
-    const pageToken = (await getStoredPageToken?.(pageId, route)) || page.pageToken;
+    const pageToken = (await getStoredPageToken?.(pageId, page.selfService ? { ...route, selfService: true } : route)) || page.pageToken;
     if (!pageToken) return;
 
-    const isSetupMessage = route.location.messenger_facts && text.trim().startsWith("EDEN SETUP TEST ");
+    const isSetupMessage = (page.selfService || route.location.messenger_facts) && text.trim().startsWith("EDEN SETUP TEST ");
     const testId = isSetupMessage && !hasAttachment && readSetupTest?.(text.trim(), pageId, page, received);
-    if (isSetupMessage && !testId) return;
+    if ((isSetupMessage && !testId) || (page.selfService && route.status !== "connected" && !testId)) return;
     const conversationKey = testId
       ? outcomeKey("clinic_messenger_setup_test", route.account_id, route.location_id, pageId, testId)
       : outcomeKey("clinic_messenger_thread", route.account_id, route.location_id, pageId, senderId);
@@ -658,7 +683,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     let turn = await ledger.messengerTurn(eventKey);
     let customerMessage = "";
     if (!turn && testId) {
-      const setupUrl = new URL("https://clinicnet.live/clinic/");
+      const setupUrl = new URL(setupWorkspaceUrl);
       setupUrl.search = new URLSearchParams({ messengerTest: testId, account: route.account_id, location: route.location_id });
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
@@ -739,7 +764,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const commentSource = turn.draft.commentSource;
     if (commentSource?.received === received) await commentPilot?.recordStarted(route, conversationKey, commentSource);
     const isCalendarPilot = Boolean(turn.draft.calendarPilot);
-    const canActivate = route.status === "verifying" && Boolean(turn.case_key || isCalendarPilot);
+    const canActivate = !page.selfService && route.status === "verifying" && Boolean(turn.case_key || isCalendarPilot);
     const saveCase = async (key, intent) => {
       const { requestAction, targetCaseKey } = turn.draft;
       const related = requestAction && targetCaseKey;
@@ -764,7 +789,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       });
     };
     const finishSent = async () => {
-      if (testId) await saveCase(turn.case_key, "booking");
+      if (testId) {
+        await saveCase(turn.case_key, "booking");
+        if (page.selfService) await markSelfServiceTest(route, page);
+      }
       if (canActivate) await ledger.activateMessengerConnection(route);
     };
     if (turn.state === "sent") return finishSent();
@@ -818,16 +846,24 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const entries = new Map();
     for (const entry of payload.entry) {
       const pageId = String(entry?.id);
-      if (!processors.has(pageId)) continue;
+      if (!processors.has(pageId) && (!resolveSelfServicePage || !pageNumber.test(pageId))) continue;
       if (!entries.has(pageId)) entries.set(pageId, []);
       entries.get(pageId).push(entry);
     }
-    const results = await Promise.allSettled([...entries].map(([id, entry]) =>
-      processors.get(id).processPayload({ object: "page", entry })));
+    const results = await Promise.allSettled([...entries].map(async ([id, entry]) => {
+      const existing = processors.get(id);
+      if (existing) return existing.processPayload({ object: "page", entry });
+      const page = await resolveSelfServicePage(id);
+      if (!page) return;
+      const processor = createMessengerProcessor({
+        pageId: id, now, logger, includeAttachments: true, handleText: event => handleText(page, event)
+      });
+      return processor.processPayload({ object: "page", entry });
+    }));
     if (results.some(result => result.status === "rejected")) throw Error("Clinic Messenger processing failed");
   }
 
-  return { processPayload, verifyPage, getPageToken, registerPage, commentGraph };
+  return { processPayload, verifyPage, verifyPageIdentity, listManagedPages, getPageToken, registerPage, commentGraph };
 }
 
 module.exports = { createClinicMessenger, parseClinicPages, pageNumber };

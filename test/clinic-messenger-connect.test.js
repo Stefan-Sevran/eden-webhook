@@ -197,3 +197,116 @@ test("rejects a foreign location, ordinary staff, and invalid or expired authori
   await assert.rejects(app.finish(callback), { status: 400 });
   assert.equal(exchanges.length, 0);
 });
+
+test("a new clinic can reserve an authorized Page, pass a private test, and explicitly turn on replies", async () => {
+  const userToken = "verified_meta_user_token_test_only";
+  const pageToken = "verified_meta_page_token_test_only";
+  const appId = "980837197825196";
+  const pageId = "92744512311", deniedPage = "92744512312", reservedPage = "92744512313";
+  const accountId = "4355cc9d-4146-4e8b-9af2-080d4a790fb1";
+  const locationId = "895b236c-b35a-458b-a7ee-12895d95c92f";
+  const ownerId = "ddbcdb78-223b-4eca-a514-8787638db337";
+  const req = { clinicUserId: ownerId, clinicToken: "session", body: { accountId, locationId },
+    query: { accountId } };
+  const facts = { services: "Exams", hours: "Weekdays", address: "Main Street", bookingRules: "Staff confirm availability" };
+  const clock = Date.parse("2026-11-20T08:00:00Z");
+  let role = "owner", choice, route, savedFacts, credential, conflict = true, subscriptions = 0;
+  const api = createMessengerConnect({
+    appId, appSecret: "mock-secret", configId: "1234567", encryptionKey: "17".repeat(32),
+    selfService: true, reservedPageIds: [reservedPage], pilots: new Map(), now: () => clock,
+    clinicTenantApi: { enabled: true, async request(_, path) {
+      if (path.startsWith("clinic_locations?")) {
+        const filters = new URLSearchParams(path.split("?")[1]);
+        return filters.get("account_id") === "eq." + accountId &&
+          (!filters.has("id") || filters.get("id") === "eq." + locationId)
+          ? [{ id: locationId, name: "Test Clinic", messenger_facts: savedFacts }] : [];
+      }
+      return [{ role }];
+    } },
+    ledger: {
+      enabled: true,
+      async saveMessengerPageChoice(value) {
+        assert.doesNotMatch(value.ciphertext, new RegExp(userToken));
+        choice = value;
+      },
+      async messengerPageChoice(target, owner, id, remove) {
+        if (choice?.choice_id !== id || choice.owner_id !== owner || choice.location_id !== target.locationId) return;
+        if (remove) choice = null;
+        else return choice;
+      },
+      async reserveMessengerPage(target, encrypted, setupId) {
+        if (conflict) return null;
+        assert.deepEqual(target, { accountId, locationId, selfService: true, pageId });
+        assert.doesNotMatch(encrypted, new RegExp(pageToken));
+        credential = encrypted;
+        route = { id: "route", external_id: pageId, account_id: accountId, location_id: locationId, status: "verifying",
+          clinic_messenger_self_service: { setup_id: setupId, webhook_verified: false, test_passed: false } };
+        return route.id;
+      },
+      async updateMessengerSetup(id, setup, changes) {
+        assert.equal(id, route.id);
+        if (setup !== route.clinic_messenger_self_service.setup_id) return false;
+        Object.assign(route.clinic_messenger_self_service, changes);
+        return true;
+      },
+      async messengerSelfServiceRoutes() { return route ? [route] : []; },
+      async messengerLocation() { return route && { ...route, location: { messenger_facts: savedFacts } }; },
+      async messengerCredential() { return credential; },
+      async saveMessengerFacts(_, value) { return savedFacts = value; },
+      async activateMessengerSelfService() {
+        if (!route.clinic_messenger_self_service.test_passed) return false;
+        route.status = "connected";
+        return true;
+      }
+    },
+    messenger: {
+      async listManagedPages(token) {
+        assert.equal(token, userToken);
+        return [pageId, deniedPage, reservedPage].map(id => ({ id, name: "Test " + id }));
+      },
+      async getPageToken(id) { assert.equal(id, pageId); return pageToken; },
+      async verifyPageIdentity(id, value) { return id === pageId && value.pageToken === pageToken; },
+      async verifyPage(id, value, opts) {
+        assert.equal(id, route.external_id);
+        assert.equal(value.pageToken, pageToken);
+        assert.equal(opts.subscribe, true);
+        subscriptions++;
+        return true;
+      }
+    },
+    async fetchImpl(url) {
+      if (url.pathname.endsWith("debug_token")) return Response.json({ data: {
+        app_id: appId, is_valid: true, scopes: ["pages_messaging", "pages_manage_metadata"],
+        granular_scopes: [{ scope: "pages_messaging", target_ids: [pageId, reservedPage] }]
+      } });
+      return Response.json({ access_token: userToken });
+    }
+  });
+  role = "staff";
+  await assert.rejects(api.start(req), { status: 403 });
+  role = "owner";
+  const { state } = await api.start(req);
+  await assert.rejects(api.finish({ ...req, body: { ...req.body, state, code: "code", locationId: accountId } }),
+    { status: 403 });
+  const choices = await api.finish({ ...req, body: { ...req.body, state, code: "code" } });
+  assert.deepEqual(choices.pages, [{ id: pageId, name: "Test " + pageId }]);
+  const pick = { ...req, body: { ...req.body, choiceId: choices.choiceId, pageId } };
+  await assert.rejects(api.choosePage({ ...pick, clinicUserId: accountId }), { status: 409 });
+  await assert.rejects(api.choosePage({ ...pick, body: { ...pick.body, pageId: deniedPage } }), { status: 403 });
+  await assert.rejects(api.choosePage(pick), { status: 409 });
+  assert.equal(subscriptions, 0);
+  conflict = false;
+  assert.deepEqual(await api.choosePage(pick), { status: "verifying" });
+  assert.equal(subscriptions, 1);
+  assert.equal(choice, null);
+  const page = await api.resolveSelfServicePage(pageId);
+  assert.equal(await api.pageToken(pageId, { ...route, selfService: true }), pageToken);
+  await api.saveFacts({ ...req, body: { ...req.body, facts } });
+  await assert.rejects(api.activate(req), { status: 409 });
+  const setup = await api.startTest(req);
+  assert.equal(api.readSetupTest(setup.message, pageId, page, clock), setup.testId);
+  assert.equal(api.readSetupTest(setup.message, pageId, { ...page, setupId: ownerId }, clock), null);
+  await api.markSelfServiceTest(route, page);
+  assert.equal(route.status, "verifying");
+  assert.deepEqual(await api.activate(req), { status: "connected" });
+});

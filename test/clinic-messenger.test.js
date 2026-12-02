@@ -71,7 +71,7 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
   async function recordOutcome(event) { if (!cases.has(event.event_key)) cases.set(event.event_key, event); }
   const commentPilot = commentConfig && createCommentPilot({ config: commentConfig, ledger, recordOutcome,
     getPage: id => id === pageId ? page : null, now: () => clock.now });
-  const make = () => createClinicMessenger({
+  const make = (options = {}) => createClinicMessenger({
     pages: new Map([[pageId, page]]), appId, appSecret: "app-secret", ledger, openaiKey: "ai-key", now: () => clock.now,
     logger: { warn() {} }, recordOutcome, commentPilot, readSetupTest,
     calendarPilots: new Map([[pageId, calendarPilot]]),
@@ -97,7 +97,8 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
       assert.ok(request.pathname.endsWith(pageId + "/messages"));
       sends.push(JSON.parse(options.body));
       return sendFails ? new Response(null, { status: 503 }) : Response.json({ message_id: "sent" });
-    }
+    },
+    ...options
   });
   return { make, turns, cases, sends, modelInputs, route, commentPilot,
     disconnect: () => { connected = false; }, touch: (action = { action: "claimed" }) => { staffAction = action; },
@@ -872,4 +873,29 @@ test("a visitor correcting a submitted date updates the workspace and preserves 
   } finally {
     clock.now = timestamp + 1000;
   }
+});
+
+test("a self-service Page ignores ordinary messages until explicit activation and logs only a successful private test", async () => {
+  const testId = "private-test-id";
+  const f = fixture(null, text => text === "EDEN SETUP TEST valid" ? testId : null);
+  let testRecorded = 0;
+  const messenger = f.make({
+    pages: new Map(),
+    resolveSelfServicePage: async id => id === pageId ? { ...page, selfService: true } : null,
+    markSelfServiceTest: async () => { testRecorded++; }
+  });
+  await messenger.processPayload(payload("patient", "Please book Saturday at 2 PM"));
+  await messenger.processPayload(payload("wrong-test", "EDEN SETUP TEST invalid"));
+  assert.equal(f.sends.length, 0);
+  assert.equal(f.cases.size, 0);
+  await messenger.processPayload(payload("setup", "EDEN SETUP TEST valid"));
+  await messenger.processPayload(payload("setup-retry", "EDEN SETUP TEST valid"));
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.cases.size, 1);
+  assert.equal([...f.cases.values()][0].details.messengerSetupTestId, testId);
+  assert.equal(testRecorded, 2); // The scoped completion write is idempotent.
+  assert.equal(f.route.status, "verifying");
+  f.route.status = "connected";
+  await messenger.processPayload(payload("after-enable", "What time do you open?"));
+  assert.equal(f.sends.length, 2);
 });

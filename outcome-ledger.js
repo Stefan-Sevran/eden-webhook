@@ -366,6 +366,55 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     return row?.messenger_facts ?? null;
   }
 
+  async function messengerSelfServiceRoutes(filters) {
+    const params = new URLSearchParams({
+      select: "id,account_id,location_id,external_id,status,clinic_messenger_self_service!inner(setup_id,webhook_verified,test_passed)",
+      channel: "eq.facebook_messenger", status: "in.(verifying,connected)", ...filters
+    });
+    return database("clinic_channel_connections?" + params);
+  }
+
+  async function reserveMessengerPage(target, ciphertext, setupId) {
+    return database("rpc/reserve_clinic_messenger_page", {
+      method: "POST", body: JSON.stringify({
+        target_account: target.accountId, target_location: target.locationId,
+        target_page: target.pageId, encrypted_token: ciphertext, target_setup: setupId
+      })
+    });
+  }
+
+  async function updateMessengerSetup(connectionId, setupId, changes) {
+    const params = new URLSearchParams({ connection_id: "eq." + connectionId, setup_id: "eq." + setupId });
+    const rows = await database("clinic_messenger_self_service?" + params, {
+      method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify(changes)
+    });
+    return rows.length === 1;
+  }
+
+  async function activateMessengerSelfService({ accountId, locationId }) {
+    return database("rpc/activate_clinic_messenger_page", {
+      method: "POST", body: JSON.stringify({ target_account: accountId, target_location: locationId })
+    });
+  }
+
+  async function saveMessengerPageChoice(choice) {
+    const expired = new URLSearchParams({ expires_at: "lte." + new Date().toISOString() });
+    await database("clinic_messenger_page_choices?" + expired, { method: "DELETE" });
+    await database("clinic_messenger_page_choices?on_conflict=location_id", {
+      method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=representation" }, body: JSON.stringify(choice)
+    });
+  }
+
+  async function messengerPageChoice({ accountId, locationId }, ownerId, choiceId, remove = false) {
+    const params = new URLSearchParams({
+      account_id: "eq." + accountId, location_id: "eq." + locationId,
+      owner_id: "eq." + ownerId, choice_id: "eq." + choiceId
+    });
+    if (remove) return database("clinic_messenger_page_choices?" + params, { method: "DELETE" });
+    const [choice] = await database("clinic_messenger_page_choices?" + params);
+    return choice;
+  }
+
   async function saveMessengerCredential(pilot, ciphertext) {
     return database("rpc/save_clinic_messenger_credential", {
       method: "POST", body: JSON.stringify({
@@ -547,7 +596,8 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     provisionVoiceConnection, voiceLocation, activateVoiceConnection, dispatch,
     provisionMessengerConnection, messengerLocation, activateMessengerConnection: activateVoiceConnection, commentDraft,
     commentDraftForReview, transitionCommentDraft,
-    saveMessengerCredential, messengerCredential, saveMessengerFacts,
+    saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,
+    updateMessengerSetup, activateMessengerSelfService, saveMessengerPageChoice, messengerPageChoice,
     messengerCase, amendMessengerRequest, messengerTurn, recentMessengerTurn, prepareMessengerTurn, updateMessengerTurn };
 }
 

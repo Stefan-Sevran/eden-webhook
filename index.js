@@ -70,13 +70,16 @@ const OPS_API_KEY = process.env.OPS_API_KEY;
 const BOOKING_INGEST_KEY = process.env.BOOKING_INGEST_KEY;
 const EDEN_ALERT_EMAIL = process.env.EDEN_ALERT_EMAIL;
 const guidedMessengerSetup = process.env.CLINIC_MESSENGER_GUIDED_SETUP === "true";
+const stagingMessengerSelfService = process.env.RENDER_SERVICE_NAME === "eden-webhook-staging" &&
+  process.env.CLINIC_MESSENGER_SELF_SERVICE === "true";
+const messengerStagingWorkspace = "https://codex-ask-eden-preview.clinicnet-web.pages.dev/clinic/";
 const clinicAlertEmails = parseAlertEmails(process.env.CLINIC_ALERT_EMAILS);
 const outcomeLedger = createOutcomeLedger({
   url: process.env.SUPABASE_URL,
   key: process.env.SUPABASE_SECRET_KEY,
   resendKey: process.env.RESEND_API_KEY,
   fromEmail: process.env.RESEND_FROM_EMAIL,
-  guidedMessengerSetup
+  guidedMessengerSetup: guidedMessengerSetup || stagingMessengerSelfService
 });
 const pearlSmilePilotTarget = {
   accountId: "76d85891-181d-4b99-a427-dd4dbc680e8a",
@@ -144,7 +147,12 @@ const clinicMessenger = createClinicMessenger({
   ledger: outcomeLedger, recordOutcome: recordClinicOutcome, openaiKey: OPENAI_API_KEY, commentPilot,
   calendarPilots: messengerCalendarPilots,
   getStoredPageToken: (pageId, route) => messengerConnect.pageToken(pageId, route),
-  readSetupTest: (...args) => messengerConnect.readSetupTest(...args)
+  readSetupTest: (...args) => messengerConnect.readSetupTest(...args),
+  ...(stagingMessengerSelfService && {
+    resolveSelfServicePage: pageId => messengerConnect.resolveSelfServicePage(pageId),
+    markSelfServiceTest: (...args) => messengerConnect.markSelfServiceTest(...args),
+    setupWorkspaceUrl: messengerStagingWorkspace
+  })
 });
 const clinicTenantApi = createClinicTenantApi({
   url: process.env.SUPABASE_URL,
@@ -215,9 +223,11 @@ const messengerConnect = createMessengerConnect({
   encryptionKey: process.env.CLINIC_MESSENGER_TOKEN_KEY,
   ledger: outcomeLedger, clinicTenantApi, messenger: clinicMessenger,
   pilots: browserMessengerPilots,
+  selfService: stagingMessengerSelfService,
+  reservedPageIds: [...reservedMessengerPages, ...clinicMessengerPages.keys()],
   guidedMessengerSetup: !stagingOAuthTarget && guidedMessengerSetup,
   calendarTestLocationIds: stagingOAuthTarget ? new Set(browserMessengerPilots.keys()) : undefined,
-  redirectUri: stagingOAuthTarget ? "https://codex-ask-eden-preview.clinicnet-web.pages.dev/clinic/" : undefined,
+  redirectUri: stagingOAuthTarget || stagingMessengerSelfService ? messengerStagingWorkspace : undefined,
   configuredPilot: configuredMessengerPilot
 });
 if (messengerConnect.enabled) {
@@ -3465,12 +3475,15 @@ async function requireClinicUser(req, res, next) {
   }
 }
 
-function clinicRoute(handler) {
+function clinicRoute(handler, { showMessengerSetupError = false } = {}) {
   return async (req, res) => {
     try {
       return res.json(await handler(req, res));
     } catch (error) {
       console.error("Clinic request failed:", error.message);
+      if (showMessengerSetupError && error.messengerSetupMessage) {
+        return res.status(error.status).json({ message: error.messengerSetupMessage });
+      }
       return res.sendStatus(error.status || 503);
     }
   };
@@ -3483,7 +3496,7 @@ app.get("/clinic/public-config", (_req, res) => {
   res.json({
     supabaseUrl: clinicTenantApi.enabled ? process.env.SUPABASE_URL : null,
     publishableKey: clinicTenantApi.enabled ? process.env.SUPABASE_PUBLISHABLE_KEY : null,
-    messengerSetupAvailable: Boolean(configuredMessengerPilot || (messengerConnect.enabled && messengerPilots.size > 0)),
+    messengerSetupAvailable: Boolean(configuredMessengerPilot || (messengerConnect.enabled && (messengerPilots.size > 0 || messengerConnect.selfServiceEnabled))),
     commentPilotPublishAvailable: commentPilotConfig?.publish === true,
     messengerConnect: messengerConnect.enabled && messengerConnectPilot.pageId !== META_PAGE_ID ? {
       accountId: messengerConnectPilot.accountId, locationId: messengerConnectPilot.locationId
@@ -3512,6 +3525,8 @@ app.post("/clinic/connections", requireClinicUser,
 app.get("/clinic/messenger/setups", requireClinicUser, clinicRoute(messengerConnect.setups));
 app.post("/clinic/messenger/start", requireClinicUser, clinicRoute(messengerConnect.start));
 app.post("/clinic/messenger/finish", requireClinicUser, clinicRoute(messengerConnect.finish));
+app.post("/clinic/messenger/choose-page", requireClinicUser, clinicRoute(messengerConnect.choosePage, { showMessengerSetupError: true }));
+app.post("/clinic/messenger/activate", requireClinicUser, clinicRoute(messengerConnect.activate, { showMessengerSetupError: true }));
 app.post("/clinic/messenger/facts", requireClinicUser, clinicRoute(messengerConnect.saveFacts));
 app.post("/clinic/messenger/test", requireClinicUser, clinicRoute(messengerConnect.startTest));
 app.get("/clinic/comment-replies", requireClinicUser, clinicRoute(commentPilot.review));
