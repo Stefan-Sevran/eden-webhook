@@ -14,6 +14,7 @@ const productionRedirectUri = "https://clinicnet.live/clinic/";
 const statePrefix = "eden-messenger";
 const stateDuration = 10 * 60 * 1000;
 const testDuration = 30 * 60 * 1000;
+const clinicPriceCurrencies = new Set(["PHP", "THB", "USD", "SGD", "MYR", "EUR", "GBP", "AUD", "CAD", "IDR", "VND"]);
 const factsFields = ["services", "hours", "address", "bookingRules"];
 const graphBase = "https://graph.facebook.com/v25.0/";
 const tokenFormat = /^[a-zA-Z0-9_-]{20,4096}$/;
@@ -240,7 +241,15 @@ function createMessengerConnect({ appId, appSecret, configId, encryptionKey, led
       }
       facts[field] = value.trim();
     }
-    const { language, bookingMode } = req.body.facts;
+    const { language, bookingMode, currency, additionalDetails } = req.body.facts;
+    if (currency !== undefined && currency !== "" && !clinicPriceCurrencies.has(currency)) {
+      throw connectionError(400, "Choose a supported price currency");
+    }
+    if (additionalDetails !== undefined && (typeof additionalDetails !== "string" || additionalDetails.length > 3000)) {
+      throw connectionError(400, "Additional clinic details must contain at most 3000 characters");
+    }
+    if (currency !== undefined) facts.currency = currency;
+    if (additionalDetails?.trim()) facts.additionalDetails = additionalDetails.trim();
     if (language !== undefined && (typeof language !== "string" || language.length > 120)) {
       throw connectionError(400, "Invalid preferred language");
     }

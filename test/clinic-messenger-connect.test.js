@@ -138,8 +138,10 @@ test("only pilot administrators can confirm facts and issue a Page-bound setup t
   await assert.rejects(app.saveFacts(save), { status: 403 });
   await assert.rejects(app.startTest(req), { status: 403 });
   setRole("admin");
-  const expected = { ...facts, services: "Cleanings" };
-  assert.deepEqual(await app.saveFacts(save), { facts: expected });
+  const richerFacts = { ...facts, currency: "PHP", additionalDetails: " Exams from 500. Check insurance eligibility with staff. " };
+  const expected = { ...richerFacts, services: "Cleanings", additionalDetails: richerFacts.additionalDetails.trim() };
+  await assert.rejects(app.saveFacts({ ...save, body: { ...save.body, facts: { ...richerFacts, currency: "unknown" } } }), { status: 400 });
+  assert.deepEqual(await app.saveFacts({ ...save, body: { ...save.body, facts: richerFacts } }), { facts: expected });
   assert.deepEqual((await app.setups({ ...req, query: { accountId: pilot.accountId } }))[0].facts, expected);
   const { message, testId, expiresAt } = await app.startTest(req);
   assert.equal(app.readSetupTest(message, pilot.pageId, pilot, expiresAt - 1000), testId);

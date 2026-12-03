@@ -176,11 +176,14 @@ test("the calendar pilot answers clinic questions in context and confirms only a
 
 test("Messenger uses the confirmed facts and respects the clinic's appointment handling", async () => {
   const f = fixture();
-  f.route.location.messenger_facts = { services: "Dental exam", hours: "10–4", bookingMode: "information" };
+  f.route.location.messenger_facts = { services: "Dental exam", hours: "10–4", bookingMode: "information",
+    currency: "PHP", additionalDetails: "Exams start at 500. Confirm insurance with staff." };
   const messenger = f.make();
   await messenger.processPayload(payload("hours-confirmed", "What hours are you open?"));
   await messenger.processPayload(payload("no-booking", "Please book Saturday at 2 PM"));
   assert.match(f.modelInputs[0].messages[0].content, /Dental exam/);
+  assert.match(f.modelInputs[0].messages[0].content, /"currency":"PHP"/);
+  assert.match(f.modelInputs[0].messages[0].content, /Exams start at 500/);
   assert.doesNotMatch(f.modelInputs[0].messages[0].content, /Open 9–5/);
   assert.match(f.sends[1].message.text, /contact the clinic team to request an appointment/);
   assert.equal(f.cases.size, 0);
