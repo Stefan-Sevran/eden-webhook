@@ -891,6 +891,7 @@ test("a self-service Page ignores ordinary messages until explicit activation an
   await messenger.processPayload(payload("setup", "EDEN SETUP TEST valid"));
   await messenger.processPayload(payload("setup-retry", "EDEN SETUP TEST valid"));
   assert.equal(f.sends.length, 1);
+  assert.match(f.sends[0].message.text, /No appointment was reserved/);
   assert.equal(f.cases.size, 1);
   assert.equal([...f.cases.values()][0].details.messengerSetupTestId, testId);
   assert.equal(testRecorded, 2); // The scoped completion write is idempotent.

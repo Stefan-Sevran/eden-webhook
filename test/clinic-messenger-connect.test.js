@@ -301,6 +301,7 @@ test("a new clinic can reserve an authorized Page, pass a private test, and expl
   assert.equal(choice, null);
   const page = await api.resolveSelfServicePage(pageId);
   assert.equal(await api.pageToken(pageId, { ...route, selfService: true }), pageToken);
+  await assert.rejects(api.startTest(req), { status: 409 });
   await api.saveFacts({ ...req, body: { ...req.body, facts } });
   await assert.rejects(api.activate(req), { status: 409 });
   const setup = await api.startTest(req);

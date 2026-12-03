@@ -157,7 +157,7 @@ function createMessengerConnect({ appId, appSecret, configId, encryptionKey, led
     if (!target.selfService) throw connectionError(403, "Use the existing Messenger connection for this location");
     const setup = await selfServiceSetup(target);
     const route = setup && await ledger.messengerLocation(setup.external_id, target);
-    if (!route?.location.messenger_facts || !await ledger.activateMessengerSelfService(target)) {
+    if (!hasApprovedFacts(route?.location.messenger_facts) || !await ledger.activateMessengerSelfService(target)) {
       throw connectionError(409, "Save your clinic facts and finish the private Messenger test first");
     }
     return { status: "connected" };
@@ -260,6 +260,10 @@ function createMessengerConnect({ appId, appSecret, configId, encryptionKey, led
       .digest("base64url");
   }
 
+  function hasApprovedFacts(facts) {
+    return factsFields.every(field => typeof facts?.[field] === "string" && facts[field].trim());
+  }
+
   async function startTest(req) {
     const target = await requireSetupAdmin(req);
     if (!target.selfService && !guidedMessengerSetup) throw connectionError(503, "Guided Messenger setup is unavailable");
@@ -272,7 +276,9 @@ function createMessengerConnect({ appId, appSecret, configId, encryptionKey, led
       target.setupId = setup.clinic_messenger_self_service.setup_id;
     }
     const route = await ledger.messengerLocation(target.pageId, target);
-    if (!route || (!target.selfService && !route.location.messenger_facts)) throw connectionError(409, "Confirm clinic facts and authorize the Facebook Page first");
+    if (!route || !hasApprovedFacts(route.location.messenger_facts)) {
+      throw connectionError(409, "Save your clinic details and connect the Facebook Page before sending a test");
+    }
     const expiresAt = now() + testDuration;
     const testId = randomBytes(12).toString("base64url");
     const value = `${expiresAt}.${testId}`;

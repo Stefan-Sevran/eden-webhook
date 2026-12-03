@@ -685,10 +685,13 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     if (!turn && testId) {
       const setupUrl = new URL(setupWorkspaceUrl);
       setupUrl.search = new URLSearchParams({ messengerTest: testId, account: route.account_id, location: route.location_id });
+      const testReply = page.selfService
+        ? "Your sample consultation request reached Eden. Open your setup page to see the result. No appointment was reserved."
+        : "Eden received your test message and replied successfully. Open your setup page below to see the result.";
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
         draft: { intent: "booking", service: "Sample consultation", requestedTime: "Example weekday afternoon",
-          reply: "Eden received your test message and replied successfully. Open your setup page below to see the result.\n\n" + setupUrl.href },
+          reply: testReply + "\n\n" + setupUrl.href },
         case_key: outcomeKey("clinic_messenger_case", eventKey)
       });
     }
