@@ -946,3 +946,38 @@ test("approved service facts and short acknowledgements survive a model authenti
   assert.equal(f.sends[1].message.text, "Of course. Happy to help.");
   assert.equal(f.cases.size, 0);
 });
+
+test("a family booking keeps a flexible week and answers availability without reasking or creating a second task", async () => {
+  const f = fixture(null, null, ({message}) => {
+    if (message.includes("daughter")) return {intent: "handoff", handoffReason: "service_verification",
+      service: "braces", serviceNeedsCheck: true, reply: "What date works for you?"};
+    return {intent: "answer", reply: "What date works for you?"};
+  });
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {services: "Cleaning", bookingMode: "requests"};
+  const messenger = f.make();
+  await messenger.processPayload(payload("family-intake", "Can I book braces for my daughter as well, next week?"));
+  assert.equal(f.cases.size, 0);
+  await messenger.processPayload(payload("family-window", "Any day next week, in the afternoon", timestamp + 100));
+  const [request] = f.cases.values();
+  assert.equal(request.details.bookingFor, "daughter");
+  assert.match(request.details.requestedTime, /Any afternoon next week \(Nov 9.*15, 2026\)/);
+  await messenger.processPayload(payload("family-availability", "What dates do you have available next week?", timestamp + 200));
+  await messenger.processPayload(payload("family-repeat-availability", "What dates do you have available next week?", timestamp + 300));
+  assert.equal(f.cases.size, 1);
+  assert.match(f.sends[2].message.text, /clinic team confirms available times/);
+  assert.notEqual(f.sends[3].message.text, f.sends[2].message.text);
+});
+
+test("a pending clinical handoff preserves a fresh answer and does not create another staff task", async () => {
+  const f = fixture(null, null, input => input.openStaffInquiry
+    ? {intent: "handoff", handoffReason: "clinical", replyLanguage: "ceb", reply: "Ang dentista maoy makakumpirma sa eksaktong produkto!"}
+    : {intent: "handoff", handoffReason: "clinical", reply: "I’ll pass your concern along."});
+  const messenger = f.make();
+  await messenger.processPayload(payload("clinical-concern", "Is this product safe for me?"));
+  await messenger.processPayload(payload("clinical-follow-up", "Unsa man ang produkto?", timestamp + 100));
+  await messenger.processPayload(payload("clinical-repeat", "Unsa man ang produkto?", timestamp + 200));
+  assert.equal(f.cases.size, 1);
+  assert.equal(f.sends[1].message.text, "Ang dentista maoy makakumpirma sa eksaktong produkto.");
+  assert.notEqual(f.sends[2].message.text, f.sends[1].message.text);
+});

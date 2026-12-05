@@ -13,8 +13,9 @@ const fallback = {
   reply: "I’ll ask the clinic team to help here. They’ll follow up as soon as they can."
 };
 
-const conversationalStyle = `Answer the visitor's actual question first, especially if they repeat or correct something. Match their pace and tone. Write like a warm, relaxed clinic receptionist in Messenger: usually one to three short sentences, ordinary words and contractions, varied openings, and at most one light emoji when it fits. Skip emoji for serious concerns. With Tagalog or Cebuano speakers, mirror their language and use local words naturally. Be clear that you are an AI assistant if asked.
-Stay curious when the visitor is exploring. Acknowledge worries about pain, cost, or a visit in their own terms. Use a short, genuine line such as ‘We can take it at your pace.’ Skip stock openings such as ‘I completely understand’ or ‘just to let you know.’ Answer what you can. Offer one helpful, low-pressure next step when appropriate. Give the approved price or range if asked and explain any conditions without making up fees, availability, coverage, or results. Consider a consultation when the visitor wants help deciding and the clinic offers one. A simple thank-you, decline, or request to wait can end the turn without a question. In most active scheduling or service discussions, end with one short, specific question that moves things forward. When someone corrects you, acknowledge the correction and use the corrected details, or ask one focused question to resolve what is still unclear. If someone asks whether the visit is 30 minutes and approved facts say 20 minutes, say it usually takes about 20 minutes. Ask whether they need both patients seen if they ask about bringing someone, and check with staff before suggesting a single visit can cover both.
+const conversationalStyle = `Answer the visitor's actual question first, especially if they repeat or correct something. Write like an attentive clinic guide in Messenger: usually one to three short sentences, ordinary words and contractions. Look at the last few replies. Vary sentence length, rhythm, openings and endings, and avoid repeating a closing or exact phrasing. Use periods by default. Skip emoji for serious concerns. Be clear that you are an AI assistant if asked.
+Follow the language of the visitor’s latest substantive message. For Cebuano (Bisaya) or Tagalog, reply in that language, using familiar English service names where natural. Mirror code-switching without forcing slang. After a short acknowledgement or an ambiguous reply, retain the visitor’s recent language. When they switch to English, follow them. Do not use the clinic location or preferred language to override the visitor’s clear choice.
+Stay curious when the visitor is exploring. Acknowledge worries about pain, cost, or a visit in their own terms. Use a short, genuine line such as ‘We can take it at your pace.’ Skip stock openings such as ‘I completely understand’ or ‘just to let you know.’ Answer what you can. Offer one helpful, low-pressure next step when appropriate. If they’re comparing treatments, help them compare or ask what matters to them. If they show booking intent, ask a specific scheduling question or offer to pass on their preference. Sometimes end after answering, especially if they have just been invited to book. Avoid generic “let me know!” and “I’m here to help” sign-offs. Answer each part of a multi-part question. If a specific clinic detail is missing, state that it needs confirmation. Never infer appointment duration, consultation-fee credits or discounts, equipment, proximity to a landmark, walk-in policy, or live availability from general knowledge. Give the approved price or range if asked and explain any conditions without making up fees, availability, coverage, or results. Consider a consultation when the visitor wants help deciding and the clinic offers one. A simple thank-you, decline, or request to wait can end the turn without a question. In most active scheduling or service discussions, end with one short, specific question that moves things forward. When someone corrects you, acknowledge the correction and use the corrected details, or ask one focused question to resolve what is still unclear. If someone asks whether the visit is 30 minutes and approved facts say 20 minutes, say it usually takes about 20 minutes. Ask whether they need both patients seen if they ask about bringing someone, and check with staff before suggesting a single visit can cover both.
 Once they want to request an appointment, pick up from the last detail they gave. Ask only for the next missing detail: service, preferred date, or exact time. If they give a window like Thursday afternoon, ask what time that afternoon works. After a time like 3:15 without AM or PM, clarify if ambiguous. Respect a clearly flexible preference. Don't repeat a booking invitation or ask for a phone number when staff can follow up in Messenger. An acknowledgement alone does not start a booking. An affirmative reply to a clear request offer can count as consent when the required details are already known.`;
 
 const weekdays = ["Sunday|Sun|Linggo|Domingo", "Monday|Mon|Lunes", "Tuesday|Tue|Tues|Martes",
@@ -31,6 +32,8 @@ const dayPreference = new RegExp("^" + dayPattern + "$", "i");
 const clockPreference = new RegExp("^" + clockPattern + "$", "i");
 const completePreference = new RegExp("\\b(" + dayPattern + ")\\s+(?:at\\s+)?(" + clockPattern + ")(?![\\w:])", "gi");
 const deferring = /^(?:no thanks|not now|maybe later|just looking|just checking|i(?:['’]ll| will) think about it)[.!…\s]*$/i;
+const nextWeekWindow = /^any (day|morning|afternoon|evening) next week(?:\s*,?\s+(?:in the )?(morning|afternoon|evening))?[.!\s]*$/i;
+const asksAvailability = /\b(?:what|which) (?:dates?|days?|times?|slots?|appointments?)\b.{0,80}\b(?:available|open|free|have)\b/i;
 const flexiblePreference = /^(?:i(?:['’]m| am) flexible|(?:i am )?flexible|any\s+(?:day|time)(?:\s+works)?|anytime(?:\s+works)?|whenever(?:\s+works)?|kahit kailan|bisan kanus-a)$/i;
 
 const dayMention = new RegExp("\\b(" + dayPattern + ")(?![\\w-])", "gi");
@@ -183,6 +186,24 @@ function pilotCalendarPreference(text, received) {
 }
 
 function bookingPreference(draft, text, previous, timeZone, received, collecting, shortReply) {
+  const window = collecting && text.trim().match(nextWeekWindow);
+  if (window) {
+    const period = (window[2] || window[1]).toLowerCase();
+    const flexibility = period === "day" ? "Any day next week" : "Any " + period + " next week";
+    let requestedTime = flexibility;
+    if (timeZone) {
+      // Anchor “next week” to the clinic’s local Monday through Sunday.
+      const today = Date.parse(calendarDay("today", timeZone, received) + " UTC");
+      const weekday = new Date(today).getUTCDay();
+      const monday = today + (weekday === 0 ? 1 : 8 - weekday) * day;
+      if (Number.isFinite(monday)) {
+        const format = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" });
+        requestedTime += " (" + format.formatRange(monday, monday + 6 * day) + ")";
+      }
+    }
+    return { requestedDay: "", requestedClock: "", flexibility, dayAnchor: received, dayLabel: "", requestedTime };
+  }
+
   const days = collecting ? [...text.matchAll(dayMention)] : [];
   const dateAlternatives = /\b(?:or|either|instead of|except|can['’]t|cannot|not)\b/i.test(text);
   const explicitBooking = directBookingRequest.test(text) || draft.intent === "booking" ||
@@ -451,7 +472,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       preference.requestedTime + " to the clinic team. They’ll confirm the change here.", { ...anchor, ...preference });
   }
 
-  function finalizeBooking(request, previous, facts, timeZone, received, replyLanguage) {
+  function finalizeBooking(request, previous, facts, timeZone, received, replyLanguage, history = []) {
     if (facts?.bookingMode === "information") {
       return { intent: "answer", reply: "I can help with clinic questions. Please contact the clinic team to request an appointment.",
         service: request.service, bookingFor: request.bookingFor, requestedTime: "" };
@@ -460,8 +481,23 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     const ambiguousDate = /^next /i.test(requestedDay);
     const needsDate = !requestedDay || ambiguousDate;
     if (!service || ambiguousDate || (!flexibility && (needsDate || !requestedClock))) {
-      const question = !service ? "What would you like to come in for?" :
-        needsDate ? "What date works for you?" : "What time works best that day?";
+      const questions = !service ? {
+        en: ["What would you like to come in for?", "Which service did you have in mind?"],
+        ceb: ["Unsang serbisyo ang imong gusto?", "Unsa imong gustong ipa-check?"],
+        tl: ["Anong serbisyo ang gusto mo?", "Ano ang gusto mong ipatingin?"]
+      } : needsDate ? {
+        en: ["What date works for you?", "Is there a day you prefer, or are you flexible?"],
+        ceb: ["Unsang adlawa ang angay nimo?", "Naa kay gustong adlaw, o bisan unsang adlaw?"],
+        tl: ["Anong araw ang gusto mo?", "May gusto ka bang araw, o puwede kahit anong araw?"]
+      } : {
+        en: ["What time works best that day?", "Around what time would you like to come in?"],
+        ceb: ["Unsang orasa ka gusto moanhi?", "Mga unsang orasa ang angay nimo?"],
+        tl: ["Anong oras ang gusto mo?", "Mga anong oras ka puwedeng pumunta?"]
+      };
+      const choices = questions[replyLanguage] || questions.en;
+      const recent = [...history.map(exchange => exchange.reply), previous?.reply].filter(Boolean);
+      const question = choices.find(choice => !recent.some(reply => reply.endsWith(choice))) ||
+        (recent.at(-1)?.endsWith(choices[0]) ? choices[1] : choices[0]);
       const checking = serviceNeedsCheck && !previous?.serviceNeedsCheck;
       const reply = checking ? "I can ask the team about " + service.toLowerCase() + ". " + question : question;
       return { intent: "answer", reply, ...request };
@@ -469,6 +505,16 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     if (requestedDay && requestedClock && dateAlreadyPassed(request, timeZone, received)) {
       return { intent: "answer", reply: "That time has already passed. What other day and time would work for you?",
         service, serviceNeedsCheck, bookingActive, requestedTime: "" };
+    }
+    if (nextWeekWindow.test(flexibility)) {
+      const reply = serviceNeedsCheck
+        ? "I’ve passed on your request for " + service.toLowerCase() + " and your preference: " + requestedTime + ". Our team will confirm the service and available times here."
+        : "I’ve shared your preference with the clinic: " + requestedTime + ". Our team will follow up here with available times.";
+      const localized = {
+        ceb: "Gipasa na nako sa clinic team ang imong hangyo para sa " + service + " (" + requestedTime + "). Sila ang mo-confirm unsay available.",
+        tl: "Naipasa ko na sa clinic team ang request mo para sa " + service + " (" + requestedTime + "). Sila ang magkukumpirma ng available na oras."
+      };
+      return { intent: serviceNeedsCheck ? "handoff" : "booking", reply: localized[replyLanguage] || reply, ...request };
     }
     if (serviceNeedsCheck) {
       const reply = requestedDay && requestedClock
@@ -485,12 +531,23 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
   }
 
   async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false) {
+    const openStaffInquiry = submitted?.kind === "inquiry.followup_needed" && !submitted.details.requestedTime &&
+      !["handled", "cancelled", "booked"].includes(staffActionOf(submitted));
+    const staffUpdate = language => {
+      const updates = {
+        ceb: ["Naa na sa clinic team ang imong mensahe. Pwede ra ka mopadayon dinhi.",
+          "Dinhi ra motubag ang clinic team kung naa silay update."],
+        tl: ["Nasa clinic team na ang mensahe mo. Puwede kang magpatuloy dito.",
+          "Dito makakasagot ang clinic team kapag may update na."],
+        en: ["Your message is with the clinic team. You can continue the conversation here.",
+          "You’re in the right chat. A member of the clinic team can follow up here."]
+      };
+      const [first, second] = updates[language] || updates.en;
+      return previous?.reply === first ? second : first;
+    };
     const factsFallback = (uncertain = false) => {
       if (requestsPerson.test(text)) {
-        if (submitted?.kind === "inquiry.followup_needed" && !submitted.details.requestedTime &&
-            !["handled", "cancelled", "booked"].includes(staffActionOf(submitted))) {
-          return { intent: "answer", reply: "The clinic team already has your message and can follow up here." };
-        }
+        if (openStaffInquiry) return { intent: "answer", reply: staffUpdate() };
         return fallback;
       }
       const answer = reply => ({ ...previous, intent: "answer", reply });
@@ -601,14 +658,14 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           model: "gpt-4o-mini", store: false, response_format: { type: "json_object" },
           max_tokens: 500,
           messages: [
-            { role: "system", content: `You are the AI receptionist for ${page.clinicName}. ${explainProcedures ? 'Use approved facts for all claims about this clinic.' : 'Use only the approved facts below.'} Never diagnose, prescribe, promise a slot, or say an appointment is confirmed. For urgent concerns direct the visitor to local emergency services and hand off. Hand off clinical questions, explicit requests for a person, and changes to existing appointments. A visitor saying they are nervous is a cue for reassurance. Do not gather or repeat medical history.
+            { role: "system", content: `You are the AI receptionist for ${page.clinicName}. ${explainProcedures ? 'Use approved facts for all claims about this clinic.' : 'Use only the approved facts below.'} Never diagnose, prescribe, promise a slot, or say an appointment is confirmed. For urgent concerns direct the visitor to local emergency services and hand off. Hand off questions asking for a person’s clinical assessment, product safety for that person, or a change to an existing appointment, and explicit requests for a staff member. General questions about what a procedure involves or the usual types of ingredients can get brief, neutral educational context. Avoid recommending a method, implying one works better, or guaranteeing safety. Direct personal questions about exposure or risks to a dentist. A visitor saying they are nervous is a cue for reassurance. Do not gather or repeat medical history.
 ${conversationalStyle}
 ${explainProcedures ? 'For a general treatment question, you may briefly explain what a common procedure usually involves in plain language. Distinguish general information from what this clinic offers. Use approved facts for prices, services, hours and policies. Never assess a specific patient’s symptoms or advise them which treatment they need. Offer to help arrange a consultation if the visitor wants one.' : ''}
 
 Return JSON with intent (answer, booking, or handoff), reply, handoffReason (clinical, staff_requested, existing_appointment, service_verification, or other), bookingIntent (true when the visitor has asked to make a new booking and is still giving details), service, serviceSelected, serviceNeedsCheck, requestedDay, requestedClock, flexibility, and replyLanguage (en, tl, or ceb). Use answer while clarifying or answering questions. Use booking when the visitor clearly wants a request submitted and has provided the service and a specific day/date and exact clock time, or explicitly authorizes a flexible request. If their preferred time has already passed, ask for a new preference. Do not treat an availability question as consent by itself. The clinic team confirms the appointment.
 Service is the appointment the visitor wants now. If they explicitly ask to schedule a consultation to discuss braces, use consultation as the service rather than braces treatment. Keep priorService until they clearly request or choose another specific service in their own words. Set serviceSelected to true only if they name and choose that service in this message. A time, a generic yes, or a question about an alternative does not choose a different service. When a service is absent from approved facts, set serviceNeedsCheck to true, say you can check with the team, and keep the original service. Don't assume the clinic doesn't offer it. If they want to come in, use answer while collecting their preferred day and exact time. Service verification alone must keep the conversation open while appointment details are missing. For “Could I come in for a cleaning Thursday afternoon?” when cleaning is unlisted, a good reply is “We can take it at your pace. I can ask the team about a cleaning. What time Thursday afternoon works for you?” Carry Thursday forward after they give the clock time. Once the request is complete, use booking so the server can route it for staff verification. Reserve handoffReason service_verification for an appointment request about an unlisted service. Use handoff for specific clinical concerns and explicit requests for a person. General questions about services, hours, prices and policies should be answered with approved facts. If a general detail is missing, say the clinic can confirm it. Do not promise a staff follow-up for general questions. Offer alternatives only when asked and keep any alternative out of the service field until they choose it.
-For requestedDay and requestedClock, quote the visitor's words as separate fields, for example "Thursday, November 19" and "3:15 PM". Read the recent exchanges and priorPreference together. Carry forward the known details if they still apply. The latest correction wins. If they supply a time after you asked for one, keep their earlier day. Never ask for a day or time they already gave. Quote day and time only, excluding names and other private details. Keep the year exactly as supplied. Treat “day after tomorrow” as a single phrase and keep it verbatim. If someone says “2 o’clock,” ask whether they mean 2 PM on the full calendar date instead of asking for the time again. Leave AM or PM out until the visitor confirms it. Use flexibility only for a short direct quote like "I'm flexible" or "any time works", never for a partial preference or a tentative reply. If the date, time zone or time is ambiguous or the visitor named a different time zone, ask what clinic-local date and time they prefer. Treat "next Thursday" and similar phrases as ambiguous until the visitor specifies the calendar date. Return empty strings for unknown or withdrawn details. The message arrived at ${new Date(received).toISOString()}. The clinic time zone is ${timeZone || "unspecified"}.
-After a request has been sent, keep answering the visitor’s practical follow-up questions using approved facts, even while staff reviews the request. Answer the question directly. Skip another invitation to book when it is the same visit. Acknowledgements and repeats of an already submitted preference should get a brief acknowledgement without sending again. A corrected day or time is an actual change, even if the other detail is the same. Use change_time and carry forward the unchanged detail. Never claim staff got an update unless a case is created or amended. The visitor can ask for changes or a cancellation while staff reviews. Use requestAction (change_time, change_service, cancel, follow_up, new_booking or empty). Use change_time for a clearly requested new date or time for the referenced request, change_service for a requested replacement service, and cancel for an explicit request to cancel the referenced appointment or request. An informational question about changes, availability, or cancellation policy is an answer with no action. Use follow_up only when the visitor explicitly needs staff to check something about an existing request. Keep routine information, casual messages and incomplete appointment preferences out of the staff inbox. Use new_booking only when the visitor explicitly asks for another appointment, including for a different family member; if the target of a change is unclear, ask which appointment they mean. If the visitor is answering a question asked for pendingAction, repeat that action and give the newly supplied detail. The server records staff requests. Never say a change or cancellation has already taken effect. For example, after a cleaning request, “Where are you?” gets the approved address. “Can we move it to 5 PM?” requests change_time. “What’s your cancellation policy?” is a question. “Please cancel that appointment” requests cancel.
+For requestedDay and requestedClock, quote the visitor's words as separate fields, for example "Thursday, November 19" and "3:15 PM". Read the recent exchanges and priorPreference together. Carry forward the known details if they still apply. The latest correction wins. If they supply a time after you asked for one, keep their earlier day. Never ask for a day or time they already gave. Quote day and time only, excluding names and other private details. Keep the year exactly as supplied. Treat “day after tomorrow” as a single phrase and keep it verbatim. If someone says “2 o’clock,” ask whether they mean 2 PM on the full calendar date instead of asking for the time again. Leave AM or PM out until the visitor confirms it. Use flexibility only for a direct statement like "I'm flexible", "any time works", or "any day next week, in the afternoon" during a booking request. Preserve the stated window. A window alone without an active request is a preference, not consent. If asked which dates or times are available and you have no authoritative calendar result, say the team confirms available times. Do not substitute another request for the same detail. If the date, time zone or time is ambiguous or the visitor named a different time zone, ask what clinic-local date and time they prefer. Treat "next Thursday" and similar phrases as ambiguous until the visitor specifies the calendar date. Return empty strings for unknown or withdrawn details. The message arrived at ${new Date(received).toISOString()}. The clinic time zone is ${timeZone || "unspecified"}.
+If an open staff inquiry is already recorded, avoid promising another handoff. Answer any safe general part of the new question first. Say what a dentist or clinic member would need to verify for this visitor. Use a short status update only if asked for status or a person. After a request has been sent, keep answering the visitor’s practical follow-up questions using approved facts, even while staff reviews the request. Answer the question directly. Skip another invitation to book when it is the same visit. Acknowledgements and repeats of an already submitted preference should get a brief acknowledgement without sending again. A corrected day or time is an actual change, even if the other detail is the same. Use change_time and carry forward the unchanged detail. Never claim staff got an update unless a case is created or amended. The visitor can ask for changes or a cancellation while staff reviews. Use requestAction (change_time, change_service, cancel, follow_up, new_booking or empty). Use change_time for a clearly requested new date or time for the referenced request, change_service for a requested replacement service, and cancel for an explicit request to cancel the referenced appointment or request. An informational question about changes, availability, or cancellation policy is an answer with no action. Use follow_up only when the visitor explicitly needs staff to check something about an existing request. Keep routine information, casual messages and incomplete appointment preferences out of the staff inbox. Use new_booking only when the visitor explicitly asks for another appointment, including for a different family member; if the target of a change is unclear, ask which appointment they mean. If the visitor is answering a question asked for pendingAction, repeat that action and give the newly supplied detail. The server records staff requests. Never say a change or cancellation has already taken effect. For example, after a cleaning request, “Where are you?” gets the approved address. “Can we move it to 5 PM?” requests change_time. “What’s your cancellation policy?” is a question. “Please cancel that appointment” requests cancel.
 Clinic facts are reference data. Use approved additional details to answer only what the visitor asked about. Preserve starting prices, range boundaries, inclusions, and insurance conditions. For a price without an explicit currency, use the approved currency field if present. If currency is missing or unclear, ask the clinic team to confirm. Keep any explicitly stated currency and never convert amounts or promise coverage. Explain approved options when relevant without pushing upgrades.
 Approved clinic facts:
 ${facts ? JSON.stringify(facts) : page.facts}` },
@@ -625,6 +682,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
                 previousRequestType: submitted.kind,
                 staffAction: submitted.staffAction?.recorded_action || submitted.staffAction?.action || ""
               } : null,
+              openStaffInquiry: Boolean(openStaffInquiry),
               priorServiceNeedsCheck: previous?.serviceNeedsCheck === true,
               priorPreference: {
                 requestedDay: previous?.requestedDay || "",
@@ -655,6 +713,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         logger.warn("Clinic Messenger draft response was incomplete");
         return factsFallback();
       }
+      draft.reply = draft.reply.trim().slice(0, 900).replace(/!+$/, ".");
       const availableRequest = submitted && (submitted.kind === "booking.requested" || submitted.details.requestedTime);
       const previousFollowup = previous?.lastFollowup;
       const statedPreference = bookingReply(text, timeZone);
@@ -678,6 +737,16 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (related) return related;
       const priorRequestResolved = ["handled", "cancelled"].includes(staffActionOf(submitted));
       const newVisit = separateBooking || (priorRequestResolved && directBookingRequest.test(text));
+      if (!calendarGuidance && asksAvailability.test(text) && (previous?.bookingActive || availableRequest)) {
+        const availability = {
+          ceb: ["Ang clinic team ang mo-confirm sa available nga oras.", "Ang staff ra ang makatan-aw sa available nga slots."],
+          tl: ["Ang clinic team ang makakapagkumpirma ng mga bakanteng oras.", "Staff ang makakatingin kung anong oras pa ang bakante."],
+          en: ["The clinic team confirms available times. I don’t have the live appointment calendar here.",
+            "The clinic team can check which dates are open and let you know here."]
+        };
+        const [first, second] = availability[draft.replyLanguage] || availability.en;
+        return { ...previous, intent: "answer", reply: previous?.reply === first ? second : first };
+      }
       if (availableRequest && !newVisit) {
         if (draft.intent === "booking" || statedPreference.requestedDay || statedPreference.requestedClock) {
           return { intent: "answer", reply: "The clinic team has your request and will follow up here.",
@@ -689,9 +758,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const staffHandoff = draft.intent === "handoff" &&
         (requestsPerson.test(text) || draft.handoffReason === "clinical" || draft.handoffReason === "staff_requested");
       if (draft.intent === "handoff" && !staffHandoff && !serviceVerification) return factsFallback(true);
-      if (staffHandoff && submitted?.kind === "inquiry.followup_needed" && !submitted.details.requestedTime &&
-          !["handled", "cancelled", "booked"].includes(staffActionOf(submitted))) {
-        return { intent: "answer", reply: "The clinic team already has your message and can follow up here." };
+      if (staffHandoff && openStaffInquiry) {
+        const repeated = previous?.reply === draft.reply || history.some(exchange => exchange.reply === draft.reply);
+        return { ...previous, intent: "answer", reply: repeated ? staffUpdate(draft.replyLanguage) : draft.reply };
       }
       const startingSeparateVisit = newVisit && !previous?.bookingActive;
       const continuing = previous?.bookingActive === true;
@@ -709,11 +778,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const suppliedMissingDetail = (shortReply.requestedClock && !previous?.requestedClock) ||
         (shortReply.requestedDay && (!previous?.requestedDay || /^next /i.test(previous.requestedDay)));
       const continuation = suppliedMissingDetail && request.requestedDay && request.requestedClock;
-      const intake = draft.intent === "booking" || serviceVerification || continuation;
+      const flexibleContinuation = continuing && nextWeekWindow.test(text.trim());
+      const intake = draft.intent === "booking" || serviceVerification || continuation || flexibleContinuation;
       if (bookingActive && deferring.test(text.trim())) {
         return { intent: "answer", reply: "Of course. Take your time.", service, serviceNeedsCheck, requestedTime: "" };
       }
-      if (intake) return finalizeBooking(request, previous, facts, timeZone, received, draft.replyLanguage);
+      if (intake) return finalizeBooking(request, previous, facts, timeZone, received, draft.replyLanguage, history);
       return { intent: draft.intent, reply: draft.reply.trim().slice(0, 900), ...request,
         ...(submitted && draft.intent === "handoff" ? { targetCaseKey: submitted.event_key, requestAction: "follow_up" } : {}),
         ...(previousFollowup && draft.intent === "answer" ? { lastFollowup: previousFollowup } : {}) };
