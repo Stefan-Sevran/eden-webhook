@@ -1199,3 +1199,49 @@ test("Cebuano and Tagalog retain the same booking validation, same-day backup an
     clock.now = timestamp + 1000;
   }
 });
+
+test("patient rescheduling offers signed times and accepts a choice only from the same Messenger thread", async () => {
+  const previousService = process.env.RENDER_SERVICE_NAME;
+  const previousLocation = process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION;
+  process.env.RENDER_SERVICE_NAME = "eden-webhook-staging";
+  process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION = locationId;
+  try {
+    const f = fixture();
+    f.route.status = "connected";
+    const calls = [];
+    const slot = "2026-11-09T07:00:00Z";
+    f.ledger.messengerPatientReschedule = async (_route, _page, _sender, input) => {
+      calls.push(input);
+      const booking = { service: "Cleaning", timezone: "Asia/Manila", reference: "abcdef123456", version: timestamp };
+      return input.slot ? { ...booking, status: "moved", starts_at: slot, version: timestamp + 500 }
+        : { ...booking, status: "options", slots: [slot] };
+    };
+    const messenger = f.make({pages: new Map([[pageId, {...page, selfService: true}]])});
+    await messenger.processPayload(payload("patient-options", "Reschedule cleaning"));
+    assert.deepEqual(calls, [{service:"cleaning"}]);
+    assert.match(f.sends.at(-1).message.text, /current time stays booked/);
+    const [option] = f.sends.at(-1).message.quick_replies;
+    assert.ok(option.title.length <= 20);
+    const tap = (mid, senderId) => {
+      const message = payload(mid, option.title, timestamp + 200);
+      const [event] = message.entry[0].messaging;
+      event.sender.id = senderId;
+      event.message.quick_reply = {payload:option.payload};
+      return message;
+    };
+    await messenger.processPayload(tap("another-patient", "8765432109"));
+    assert.equal(calls.length, 1);
+    assert.match(f.sends.at(-1).message.text, /expired or is unavailable/);
+    await messenger.processPayload(tap("this-patient", sender));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].slot, "2026-11-09T07:00:00.000Z");
+    assert.match(f.sends.at(-1).message.text, /has moved to Monday, Nov 9.*3:00 PM/);
+    assert.equal(f.sends.at(-1).message.quick_replies[0].payload, "ATTEND abcdef123456-" + (timestamp + 500));
+    assert.equal(f.cases.size, 0);
+  } finally {
+    for (const [key, value] of [["RENDER_SERVICE_NAME", previousService], ["CLINIC_MESSENGER_RESCHEDULE_LOCATION", previousLocation]]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

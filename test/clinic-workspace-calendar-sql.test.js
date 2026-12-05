@@ -48,7 +48,8 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     for (const path of ["sql/clinic-native-calendar.sql", "supabase/migrations/20261205133000_clinic_workspace_calendar.sql",
       "supabase/migrations/20261205145000_allow_agreed_inquiry_bookings.sql",
       "supabase/migrations/20261205174000_messenger_visit_responses.sql",
-      "supabase/migrations/20261205181000_clinic_messenger_delivery.sql"]) {
+      "supabase/migrations/20261205181000_clinic_messenger_delivery.sql",
+      "supabase/migrations/20261205190000_messenger_patient_reschedule.sql"]) {
       await db.exec(readFileSync(resolve(__dirname, "..", path), "utf8"));
     }
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
@@ -163,6 +164,48 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     await db.query("update public.clinic_native_calendar_entries set cancelled = false where source_event_key = $1", [key]);
     await db.exec("update public.clinic_messenger_turns set received_at = now() - interval '25 hours'");
     assert.deepEqual(await due(), []);
+    const moveKey = "b".repeat(64);
+    await db.query(`insert into public.clinic_outcomes (event_key, account_id, location_id, channel, kind, details)
+      values ($3,$1,$2,'facebook_messenger','booking.requested',
+        '{"service":"Cleaning","pageId":"123456","senderId":"654322"}')`, [account, location, moveKey]);
+    const localSlot = (await db.query(`select ((now() at time zone 'Asia/Manila')::date + 3 + time '15:00')::text as slot`)).rows[0].slot;
+    await authenticate(owner);
+    await save(moveKey, "booked", null, localSlot, 30);
+    const call = async (sender, reference, version, event, slot) => (await db.query(
+      "select public.messenger_patient_reschedule($1,$2,'123456',$3,$4,$5,'Cleaning',$6,$7) as result",
+      [account, location, sender, reference, version, event, slot])).rows[0].result;
+    await assert.rejects(call("654322", null, null, null, null), {code:"42501"});
+    await db.exec("reset role");
+    const appointmentRow = async () => (await db.query(
+      "select id, starts_at from public.clinic_native_calendar_entries where source_event_key=$1", [moveKey])).rows[0];
+    const original = await appointmentRow();
+    assert.equal((await call("654322", null, null, null, null)).status, "unavailable");
+    await db.query(`insert into public.clinic_patient_reschedule_rules (location_id,service,weekdays,opens_at,closes_at)
+      values($1,'cleaning',array[0,1,2,3,4,5,6],'10:00','19:00')`, [location]);
+    assert.equal((await call("654323", null, null, null, null)).status, "unavailable");
+    const offers = await call("654322", null, null, null, null);
+    assert.equal(offers.status, "options");
+    assert.equal(offers.slots.length, 4);
+    assert.deepEqual(await appointmentRow(), original);
+    const [contested, next] = offers.slots;
+    await db.query(`insert into public.clinic_native_calendar_entries (location_id,id,kind,title,starts_at,ends_at)
+      values($1,gen_random_uuid(),'block','Staff block',$2::timestamptz,$2::timestamptz+interval '30 minutes')`, [location, contested]);
+    const attest = "c".repeat(64);
+    assert.equal((await call("654322", offers.reference, offers.version, attest, contested)).status, "taken");
+    assert.deepEqual(await appointmentRow(), original);
+    const moved = await call("654322", offers.reference, offers.version, attest, next);
+    assert.equal(moved.status, "moved");
+    assert.notEqual(moved.version, offers.version);
+    assert.equal((await appointmentRow()).id, original.id);
+    assert.equal((await appointmentRow()).starts_at.getTime(), Date.parse(next));
+    assert.equal((await call("654322", offers.reference, offers.version, attest, next)).version, moved.version);
+    assert.equal((await call("654322", offers.reference, offers.version, "d".repeat(64), next)).status, "changed");
+    const {rows: audit} = await db.query(
+      "select action, actor_user_id, patient_messenger_event_key from public.clinic_followup_actions where event_key=$1 order by created_at desc limit 1",
+      [moveKey]);
+    assert.deepEqual(audit, [{action: "rescheduled", actor_user_id: null, patient_messenger_event_key: attest}]);
+    await db.query("update public.clinic_patient_reschedule_rules set cutoff_minutes=10080 where location_id=$1", [location]);
+    assert.equal((await call("654322", null, null, null, null)).status, "cutoff");
     // Model a completed historical visit without waiting for the live clock.
     const retro = await db.query(`update public.clinic_followup_actions
       set appointment_at = now() - interval '4 hours'

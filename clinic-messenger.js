@@ -1,4 +1,4 @@
-const { createHmac } = require("node:crypto");
+const { createHmac, timingSafeEqual } = require("node:crypto");
 const { createMessengerProcessor } = require("./messenger-events");
 const { outcomeKey } = require("./outcome-ledger");
 const { isUuid } = require("./clinic-tenant");
@@ -1023,6 +1023,70 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     }
   }
 
+  const rescheduleLocation = process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION;
+  const patientRescheduleEnabled = locationId => process.env.RENDER_SERVICE_NAME === "eden-webhook-staging" &&
+    isUuid(rescheduleLocation) && rescheduleLocation === locationId && Boolean(appSecret);
+
+  function attendanceButton(reference, version) {
+    return { content_type: "text", title: "I plan to attend", payload: "ATTEND " + reference + "-" + version };
+  }
+
+  function slotSignature(thread, choice) {
+    return createHmac("sha256", appSecret).update(JSON.stringify(["messenger-reschedule", thread, choice])).digest("hex");
+  }
+
+  async function patientReschedule(route, pageId, senderId, thread, eventKey, text, payload) {
+    if (!patientRescheduleEnabled(route.location_id)) return null;
+    const open = typeof payload === "string" && payload.match(/^RESCHEDULE ([a-f0-9]{12})-(\d{13})$/);
+    const pick = typeof payload === "string" &&
+      payload.match(/^MOVE ([a-f0-9]{12})-(\d{13})-(\d{13})-(\d{13}) ([a-f0-9]{64})$/);
+    const request = text.trim().match(/^(?:please )?(?:reschedule|change (?:the )?time)(?: (?:my )?([\p{L}][\p{L} -]{0,59}?)(?: appointment)?)?[.!?]*$/iu);
+    if (!open && !pick && !request) return null;
+
+    const input = open ? { reference: open[1], version: Number(open[2]) } :
+      request && !pick && request[1] && !/^(?:appointment|booking|visit)$/i.test(request[1]) ? { service: request[1] } : {};
+    if (pick) {
+      const [, reference, version, starts, expiry, signature] = pick;
+      const expected = slotSignature(thread, [reference, version, starts, expiry].join("-"));
+      if (Number(expiry) < now() || !timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(expected, "hex"))) {
+        return { reply: "That choice expired or is unavailable. Your appointment is still in place. Reply Reschedule to see current options." };
+      }
+      Object.assign(input, { reference, version: Number(version), slot: new Date(Number(starts)).toISOString(), eventKey });
+    }
+    const result = await ledger.messengerPatientReschedule(route, pageId, senderId, input);
+    const format = (value, options) => new Intl.DateTimeFormat("en-US", { timeZone: result.timezone, ...options })
+      .format(new Date(value));
+    if (result.status === "options") {
+      const until = String(now() + 15 * 60_000);
+      const quickReplies = result.slots.map(slot => {
+        const choice = [result.reference, result.version, Date.parse(slot), until].join("-");
+        return {
+          content_type: "text",
+          title: format(slot, { weekday: "short", day: "numeric", hour: "numeric", minute: "2-digit" }),
+          payload: "MOVE " + choice + " " + slotSignature(thread, choice)
+        };
+      });
+      const slots = result.slots.map(slot => format(slot, { weekday: "short", month: "short", day: "numeric",
+        hour: "numeric", minute: "2-digit", timeZoneName: "short" }));
+      return { reply: "Choose a new time for your " + result.service + " appointment. Your current time stays booked until your choice is confirmed.\n" +
+        slots.join("\n"), quickReplies };
+    }
+    if (result.status === "moved") {
+      return { reply: "Your " + result.service + " appointment has moved to " +
+        format(result.starts_at, { weekday: "long", month: "short", day: "numeric", hour: "numeric",
+          minute: "2-digit", timeZoneName: "short" }) + ".",
+      quickReplies: [attendanceButton(result.reference, result.version)] };
+    }
+    const replies = {
+      choose_appointment: "Which appointment would you like to move? Reply with the service, for example “Reschedule cleaning.” If you have two of the same service, use Change time in the confirmation.",
+      cutoff: "Online changes close " + (result.cutoff_minutes / 60) + " hours before the visit. Contact the clinic here if you need help changing it.",
+      no_slots: "There are no other times available online right now. Your current appointment is still booked. Contact the clinic here for help.",
+      taken: "That time is no longer available. Your current appointment is still booked. Reply Reschedule to see other times.",
+      changed: "That appointment has already changed. Reply Reschedule to see the current options."
+    };
+    return { reply: replies[result.status] || "Contact the clinic in this chat to change this appointment." };
+  }
+
   async function handleText(page, { pageId, senderId, messageId, text, timestamp, hasAttachment, quickReply }) {
     const received = Number(timestamp);
     if (typeof senderId !== "string" || !pageNumber.test(senderId) ||
@@ -1058,8 +1122,19 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         : "I couldn’t match that reply to a current appointment or feedback request. You can ask the clinic here.";
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
-        draft: { intent: "answer", reply }, case_key: null
+        draft: { intent: "answer", reply, visitResponse: {
+          type, accepted: Boolean(saved), source: attendanceTap ? "quick_reply" : "text"
+        } }, case_key: null
       });
+    }
+    if (!turn && page.selfService && !testId && !hasAttachment) {
+      const reschedule = await patientReschedule(route, pageId, senderId, conversationKey, eventKey, text, quickReply);
+      if (reschedule) {
+        turn = await ledger.prepareMessengerTurn({
+          event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
+          draft: { intent: "answer", ...reschedule }, case_key: null
+        });
+      }
     }
     if (!turn && testId) {
       const setupUrl = new URL(setupWorkspaceUrl);
@@ -1200,7 +1275,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     try {
       const send = await graph(pageId + "/messages", { pageToken }, {
         recipient: { id: senderId }, messaging_type: "RESPONSE",
-        message: { text: turn.draft.reply }
+        message: { text: turn.draft.reply, ...(turn.draft.quickReplies && { quick_replies: turn.draft.quickReplies }) }
       });
       if (!send.message_id) throw Error("Meta did not confirm the reply");
     } catch {
@@ -1276,11 +1351,17 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         : appointment + " is confirmed for " + date + ".";
       const message = {
         text: text + " If you need to change the time, contact the clinic in this chat.",
-        quick_replies: [{
-          content_type: "text", title: "I plan to attend",
-          payload: "ATTEND " + job.event_key.slice(0, 12) + "-" + job.version
-        }]
+        quick_replies: [attendanceButton(job.event_key.slice(0, 12), job.version)]
       };
+      if (patientRescheduleEnabled(locationId)) {
+        const options = await ledger.messengerPatientReschedule(route, job.page_id, job.sender_id, {
+          reference: job.event_key.slice(0, 12), version: job.version
+        }).catch(() => null);
+        if (options?.status === "options") message.quick_replies.push({
+          content_type: "text", title: "Change time",
+          payload: "RESCHEDULE " + job.event_key.slice(0, 12) + "-" + job.version
+        });
+      }
       if (!await ledger.messengerDeliveryStillDue(job, enabledSince)) {
         state = "skipped";
         return;
