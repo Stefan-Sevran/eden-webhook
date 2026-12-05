@@ -537,10 +537,17 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     }
     const reviewRequest = (request, patientName, language) => {
       const summary = request.service + " · " + request.requestedTime + " · " + patientName;
+      const backup = request.backupRequestedTime;
       const reply = {
-        en: "Here’s your request: " + summary + ". Reply Yes to send it to the clinic for confirmation.",
-        ceb: "Mao ni ang imong hangyo: " + summary + ". Tubag og Oo aron ipadala sa clinic para ma-confirm.",
-        tl: "Ito ang request mo: " + summary + ". Mag-reply ng Oo para maipasa sa clinic para makumpirma."
+        en: "Here’s your request: " + summary + (backup ? ". Backup: " + backup : "") +
+          ". Reply Yes to send it to the clinic for confirmation." +
+          (backup ? "" : " If you’d like to add a backup, reply Backup: [date] at [time]."),
+        ceb: "Mao ni ang imong hangyo: " + summary + (backup ? ". Backup: " + backup : "") +
+          ". Tubag og Oo aron ipadala sa clinic para ma-confirm." +
+          (backup ? "" : " Kung naa kay laing oras, i-reply ang Backup: [adlaw] at [oras]."),
+        tl: "Ito ang request mo: " + summary + (backup ? ". Backup: " + backup : "") +
+          ". Mag-reply ng Oo para maipasa sa clinic para makumpirma." +
+          (backup ? "" : " Kung may alternatibo, i-reply ang Backup: [petsa] at [oras].")
       };
       return { ...request, intent: "answer", pendingAction: "review_booking_request", patientName,
         replyLanguage: language, reply: reply[language] || reply.en };
@@ -563,6 +570,23 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           !/^(?:i|we|no|yes|what|when|why|how|which|can|could|would|please|thanks|ok(?:ay)?|maybe|tomorrow|today|on|noon|midnight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(name)) {
         return reviewRequest(previous, name, previous.replyLanguage);
       }
+    }
+    if (needsReview && previous?.pendingAction === "review_booking_request" && /^backup\b/i.test(text.trim())) {
+      const proposal = text.trim().replace(/^backup(?: time)?\s*[:,-]?\s*/i, "").replace(/[.!]+$/, "");
+      const [match, day, clock] = [...proposal.matchAll(completePreference)][0] || [];
+      const dayLabel = match === proposal && day && concreteChangeDay(day, timeZone, received);
+      const backupRequestedTime = dayLabel ? dayLabel + " at " + clock : "";
+      if (!backupRequestedTime || backupRequestedTime === previous.requestedTime ||
+          dateAlreadyPassed({ dayLabel, requestedClock: clock }, timeZone, received)) {
+        return { ...previous, reply: "For a backup, send a different future date and exact time. Or reply Yes to send just your first choice." };
+      }
+      return reviewRequest({ ...previous, backupRequestedTime }, previous.patientName, previous.replyLanguage);
+    }
+    if (needsReview && /^reschedule[.!\s]*$/i.test(text.trim()) &&
+        ["booked", "rescheduled", "restored"].includes(staffActionOf(submitted)) &&
+        Date.parse(submitted.staffAction.appointment_at) > received) {
+      return { intent: "answer", pendingAction: "change_time", targetCaseKey: submitted.event_key,
+        reply: "What new date and time would work? Your current appointment stays in place while the clinic checks your request." };
     }
     if (needsReview && previous?.pendingAction === "review_booking_request" &&
         (approveNewRequest.test(text.trim()) || /^oo(?: po)?[.!\s]*$/i.test(text.trim()))) {
@@ -975,6 +999,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           ...(isCalendarPilot && { demo: true }),
           service: turn.draft.service, requestedTime: turn.draft.requestedTime,
           ...(turn.draft.patientName ? { patientName: turn.draft.patientName } : {}),
+          ...(turn.draft.backupRequestedTime ? { backupRequestedTime: turn.draft.backupRequestedTime } : {}),
           ...(turn.draft.bookingFor ? { bookingFor: turn.draft.bookingFor } : {}),
           ...(requestAction ? { messengerRequestAction: requestAction } : {}),
           ...(related ? { relatedRequestKey: targetCaseKey } : {}),

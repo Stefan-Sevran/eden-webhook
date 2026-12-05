@@ -1001,8 +1001,14 @@ test("self-service Messenger asks for an exact time before filing a flexible boo
   await messenger.processPayload(payload("flex-name", "Alex Example", timestamp + 300));
   assert.equal(f.cases.size, 0);
   assert.match(f.sends[3].message.text, /Thursday.*3 PM.*Alex Example.*Reply Yes/);
-  await messenger.processPayload(payload("flex-consent", "Yes", timestamp + 400));
+  await messenger.processPayload(payload("flex-invalid-backup", "Backup: sometime next week", timestamp + 350));
+  assert.match(f.sends.at(-1).message.text, /different future date and exact time/);
+  await messenger.processPayload(payload("flex-backup", "Backup: Friday, November 13 at 2 PM", timestamp + 400));
+  assert.match(f.sends.at(-1).message.text, /Backup: Friday.*2 PM/);
+  assert.equal(f.cases.size, 0);
+  await messenger.processPayload(payload("flex-consent", "Yes", timestamp + 450));
   assert.equal(f.cases.size, 1);
+  assert.match([...f.cases.values()][0].details.backupRequestedTime, /Friday.*2 PM/);
   assert.match([...f.cases.values()][0].details.requestedTime, /Thursday.*3 PM/);
   assert.equal([...f.cases.values()][0].details.patientName, "Alex Example");
 });
@@ -1017,4 +1023,22 @@ test("a visitor explicitly starting again is asked for the service even after a 
   assert.match(f.sends[1].message.text, /what would you like to come in for/i);
   assert.doesNotMatch(f.sends[1].message.text, /braces/i);
   assert.equal(f.cases.size, 0);
+});
+
+test("a Messenger reminder reply starts rescheduling without changing the current booking", async () => {
+  const f = fixture(null, null, () => ({ intent: "booking", service: "Cleaning", reply: "Draft",
+    requestedDay: "Thursday", requestedClock: "3 PM" }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {services: "Cleaning", bookingMode: "requests"};
+  const messenger = f.make({pages: new Map([[pageId, {...page, selfService: true}]])});
+  await messenger.processPayload(payload("reminder-intake", "Can I book a cleaning Thursday at 3 PM?"));
+  await messenger.processPayload(payload("reminder-name", "Alex Example", timestamp + 100));
+  await messenger.processPayload(payload("reminder-review", "Yes", timestamp + 200));
+  assert.equal(f.cases.size, 1);
+  const confirmedAt = "2026-11-12T07:00:00.000Z";
+  f.touch({ action: "booked", appointment_at: confirmedAt });
+  await messenger.processPayload(payload("reminder-reschedule", "Reschedule", timestamp + 300));
+  assert.equal(f.cases.size, 1);
+  assert.match(f.sends.at(-1).message.text, /current appointment stays in place/);
 });
