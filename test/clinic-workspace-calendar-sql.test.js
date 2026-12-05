@@ -36,7 +36,8 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       create table public.clinic_google_calendars (location_id uuid primary key);
       create table public.clinic_eden_schedule (location_id uuid primary key);
     `);
-    for (const path of ["sql/clinic-native-calendar.sql", "supabase/migrations/20261205133000_clinic_workspace_calendar.sql"]) {
+    for (const path of ["sql/clinic-native-calendar.sql", "supabase/migrations/20261205133000_clinic_workspace_calendar.sql",
+      "supabase/migrations/20261205145000_allow_agreed_inquiry_bookings.sql"]) {
       await db.exec(readFileSync(resolve(__dirname, "..", path), "utf8"));
     }
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
@@ -45,7 +46,9 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     await db.query("insert into public.clinic_memberships values ($1,$2,'owner')", [account, owner]);
     await db.query(`insert into public.clinic_outcomes (event_key, account_id, location_id, kind, details)
       values ('request-a',$1,$2,'booking.requested','{"service":"Consultation"}'),
-      ('request-b',$1,$2,'booking.requested','{"service":"Cleaning"}')`, [account, location]);
+      ('request-b',$1,$2,'booking.requested','{"service":"Cleaning"}'),
+      ('staff-inquiry',$1,$2,'inquiry.followup_needed','{"service":"Braces"}'),
+      ('related-inquiry',$1,$2,'inquiry.followup_needed','{"service":"Braces","messengerRequestAction":"change_time"}')`, [account, location]);
     const authenticate = async user => {
       await db.exec("set role authenticated");
       await db.query("select set_config('request.jwt.claim.sub', $1, false)", [user]);
@@ -78,6 +81,13 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     assert.equal((await view())[0].id, entries[0].id);
     await save("request-a", "cancelled", await latestAction(), null, null);
     assert.equal((await view()).length, 0);
+    await assert.rejects(save("staff-inquiry", "booked", null, "2099-12-21 14:00", 60), { code: "22023" });
+    const agree = event => db.query(
+      "select public.save_clinic_calendar_appointment($1,$2,$3,'booked',null,'2099-12-21 14:00',60,true)",
+      [account, location, event]);
+    await assert.rejects(agree("related-inquiry"), { code: "22023" });
+    await agree("staff-inquiry");
+    assert.equal((await view())[0].service, "Braces");
   } finally {
     await db.close();
   }

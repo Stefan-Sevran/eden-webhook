@@ -996,6 +996,25 @@ test("self-service Messenger asks for an exact time before filing a flexible boo
   assert.equal(f.cases.size, 0);
   assert.match(f.sends[1].message.text, /Which day and time/);
   await messenger.processPayload(payload("flex-exact", "Thursday at 3 PM", timestamp + 200));
+  assert.equal(f.cases.size, 0);
+  assert.match(f.sends[2].message.text, /full name/);
+  await messenger.processPayload(payload("flex-name", "Alex Example", timestamp + 300));
+  assert.equal(f.cases.size, 0);
+  assert.match(f.sends[3].message.text, /Thursday.*3 PM.*Alex Example.*Reply Yes/);
+  await messenger.processPayload(payload("flex-consent", "Yes", timestamp + 400));
   assert.equal(f.cases.size, 1);
   assert.match([...f.cases.values()][0].details.requestedTime, /Thursday.*3 PM/);
+  assert.equal([...f.cases.values()][0].details.patientName, "Alex Example");
+});
+
+test("a visitor explicitly starting again is asked for the service even after a prior braces inquiry", async () => {
+  const f = fixture(null, null, () => ({ intent: "answer", bookingIntent: true, service: "Braces", reply: "When works?" }));
+  f.route.status = "connected";
+  f.route.location.messenger_facts = {services: "Cleaning", bookingMode: "requests"};
+  const messenger = f.make({pages: new Map([[pageId, {...page, selfService: true}]])});
+  await messenger.processPayload(payload("old-braces", "Can I book braces for my daughter?"));
+  await messenger.processPayload(payload("new-hello", "Hello, again, can I make a booking soon?", timestamp + 100));
+  assert.match(f.sends[1].message.text, /what would you like to come in for/i);
+  assert.doesNotMatch(f.sends[1].message.text, /braces/i);
+  assert.equal(f.cases.size, 0);
 });
