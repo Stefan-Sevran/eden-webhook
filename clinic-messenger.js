@@ -486,15 +486,43 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
 
   async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false) {
     const factsFallback = (uncertain = false) => {
-      if (requestsPerson.test(text)) return fallback;
-      if (previous?.bookingActive || directBookingRequest.test(text)) {
-        return { ...previous, intent: "answer", bookingActive: true,
-          reply: "I’m having trouble checking that right now. Could you resend your last booking detail in a moment?" };
+      if (requestsPerson.test(text)) {
+        if (submitted?.kind === "inquiry.followup_needed" && !submitted.details.requestedTime &&
+            !["handled", "cancelled", "booked"].includes(staffActionOf(submitted))) {
+          return { intent: "answer", reply: "The clinic team already has your message and can follow up here." };
+        }
+        return fallback;
       }
-      const answer = /\b(?:opening hours|what time.*(?:open|close)|hours are you open|when.*open)\b/i.test(text) ? facts?.hours :
-        /\b(?:where are you|where.*located|address|directions)\b/i.test(text) ? facts?.address : "";
-      return { intent: "answer", reply: answer || (uncertain ? "The clinic team can confirm that detail." :
-        "I’m having trouble checking that right now. Could you try again in a moment?") };
+      const answer = reply => ({ ...previous, intent: "answer", reply });
+      const message = text.trim();
+      if (/^(?:ok(?:ay)?|thanks(?: po)?|thank you(?: po)?|got it|salamat(?: po)?)[.!\s]*$/i.test(message)) {
+        return answer("Of course. Happy to help.");
+      }
+      if (/^(?:hi|hello|hey)(?: po)?[!.\s]*$/i.test(message)) {
+        return answer("Hi! How can I help?");
+      }
+      if (previous?.bookingActive || directBookingRequest.test(message)) {
+        return answer("I’m having trouble checking your booking request right now. Please try again in a moment.");
+      }
+      if (/\b(?:opening hours|what time.*(?:open|close)|hours are you open|when.*open)\b/i.test(message) && facts?.hours) {
+        return answer("Our usual hours are " + facts.hours.trim() + ".");
+      }
+      if (/\b(?:where are you|where.*located|address|directions)\b/i.test(message) && facts?.address) {
+        return answer("You’ll find us at " + facts.address.trim() + ".");
+      }
+      if (/\b(?:what services|which (?:services|treatments)|list of services|services (?:do you|you offer))\b/i.test(message) && facts?.services) {
+        const services = facts.services.trim();
+        // Keep approved prices verbatim, and avoid quoting bare amounts without the price context.
+        if (!/\d/.test(services)) return answer("Here’s what we offer:\n" + services);
+        if (facts.currency) return answer("Here’s our clinic’s service list. Where a price has no currency shown, it’s in " +
+          facts.currency + ":\n" + services);
+        if (/\b(?:pesos|baht|php|thb|usd)\b|[₱฿$]/i.test(services) &&
+            services.split("\n").every(line => !/\d/.test(line) || /\b(?:pesos|baht|php|thb|usd)\b|[₱฿$]/i.test(line))) {
+          return answer("Here’s our clinic’s service list:\n" + services);
+        }
+      }
+      return answer(uncertain ? "The clinic team can confirm that detail." :
+        "I’m having trouble checking that right now. Could you try again in a moment?");
     };
     const explainProcedures = calendarGuidance || page.selfService;
     const pendingClock = previous?.pendingAction === "clarify_booking_clock" && previous.clockToConfirm;

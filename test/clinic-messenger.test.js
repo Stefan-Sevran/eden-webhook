@@ -85,7 +85,7 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
         const draft = modelDraft ? modelDraft(input) : input.message === "Please book Saturday at 2 PM" ?
           { intent: "booking", reply: "Untrusted wording", service: input.priorService, requestedDay: "Saturday", requestedClock: "2 PM" } :
           { intent: "answer", reply: "We open at 9. What day works for you?", service: "Braces", requestedTime: "" };
-        return Response.json({ choices: [{ message: { content: JSON.stringify(draft) } }] });
+        return draft instanceof Response ? draft : Response.json({ choices: [{ message: { content: JSON.stringify(draft) } }] });
       }
       assert.equal(options.headers.Authorization, "Bearer page-key");
       const request = new URL(url);
@@ -930,4 +930,19 @@ test("FAQs, repeat requests and a change stay quiet, then a daughter's request g
   await messenger.processPayload(payload("request-daughter-repeat", daughterRequest, timestamp + 500));
   assert.equal(f.cases.size, 2);
   assert.equal([...f.cases.values()][1].details.bookingFor, "daughter");
+});
+
+test("approved service facts and short acknowledgements survive a model authentication failure", async () => {
+  const f = fixture(null, null, () => new Response(null, { status: 401 }));
+  f.route.status = "connected";
+  f.route.location.messenger_facts = {
+    services: "Cleaning from 1500\nConsultations from 500",
+    currency: "PHP"
+  };
+  const messenger = f.make();
+  await messenger.processPayload(payload("model-auth-faq", "Hello po, what services do you offer?"));
+  await messenger.processPayload(payload("model-auth-ack", "Ok", timestamp + 1));
+  assert.match(f.sends[0].message.text, /PHP:[\s\S]*Cleaning from 1500/);
+  assert.equal(f.sends[1].message.text, "Of course. Happy to help.");
+  assert.equal(f.cases.size, 0);
 });
