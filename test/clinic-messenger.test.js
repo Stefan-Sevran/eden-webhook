@@ -981,3 +981,21 @@ test("a pending clinical handoff preserves a fresh answer and does not create an
   assert.equal(f.sends[1].message.text, "Ang dentista maoy makakumpirma sa eksaktong produkto.");
   assert.notEqual(f.sends[2].message.text, f.sends[1].message.text);
 });
+
+test("self-service Messenger asks for an exact time before filing a flexible booking request", async () => {
+  const f = fixture(null, null, ({message}) => ({
+    intent: "booking", service: "Cleaning", reply: "I can pass along your request.",
+    ...(message.includes("Thursday") ? {requestedDay: "Thursday", requestedClock: "3 PM"} : {})
+  }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {services: "Cleaning", bookingMode: "requests"};
+  const messenger = f.make({pages: new Map([[pageId, {...page, selfService: true}]])});
+  await messenger.processPayload(payload("flex-start", "Could I book a cleaning next week?"));
+  await messenger.processPayload(payload("flex-window", "Any day next week, in the afternoon", timestamp + 100));
+  assert.equal(f.cases.size, 0);
+  assert.match(f.sends[1].message.text, /Which day and time/);
+  await messenger.processPayload(payload("flex-exact", "Thursday at 3 PM", timestamp + 200));
+  assert.equal(f.cases.size, 1);
+  assert.match([...f.cases.values()][0].details.requestedTime, /Thursday.*3 PM/);
+});
