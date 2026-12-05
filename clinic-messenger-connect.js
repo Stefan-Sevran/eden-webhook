@@ -102,7 +102,7 @@ function createMessengerConnect({ appId, appSecret, configId, encryptionKey, led
         const route = routes.find(row => row.location_id === location.id);
         const setup = route?.clinic_messenger_self_service;
         return { selfService: true, locationId: location.id, clinicName: location.name, facts: location.messenger_facts,
-          ...(route && { pageUrl: `https://www.facebook.com/${route.external_id}`, selfServiceStatus: route.status }),
+          ...(route && { pageUrl: `https://www.facebook.com/${route.external_id}`, selfServiceStatus: route.status, updatedAt: route.updated_at }),
           webhookVerified: Boolean(setup?.webhook_verified), testPassed: Boolean(setup?.test_passed) };
       });
   }
@@ -147,10 +147,11 @@ function createMessengerConnect({ appId, appSecret, configId, encryptionKey, led
       setupId: route.clinic_messenger_self_service.setup_id, facts: "" };
   }
 
-  async function markSelfServiceTest(route, page) {
+  async function markSelfServiceTest(route, page, received = now()) {
     if (!await ledger.updateMessengerSetup(route.id, page.setupId, { test_passed: true })) {
       throw connectionError(409, "Messenger setup changed. Run another test.");
     }
+    await ledger.touchMessengerTestConnection(route, new Date(received).toISOString());
   }
 
   async function activate(req) {

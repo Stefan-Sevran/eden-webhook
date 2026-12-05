@@ -368,7 +368,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
 
   async function messengerSelfServiceRoutes(filters) {
     const params = new URLSearchParams({
-      select: "id,account_id,location_id,external_id,status,clinic_messenger_self_service!inner(setup_id,webhook_verified,test_passed)",
+      select: "id,account_id,location_id,external_id,status,updated_at,clinic_messenger_self_service!inner(setup_id,webhook_verified,test_passed)",
       channel: "eq.facebook_messenger", status: "in.(verifying,connected)", ...filters
     });
     return database("clinic_channel_connections?" + params);
@@ -389,6 +389,14 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
       method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify(changes)
     });
     return rows.length === 1;
+  }
+
+  async function touchMessengerTestConnection(route, receivedAt) {
+    const params = new URLSearchParams({ id: "eq." + route.id, account_id: "eq." + route.account_id,
+      location_id: "eq." + route.location_id, channel: "eq.facebook_messenger", updated_at: "lt." + receivedAt });
+    await database("clinic_channel_connections?" + params, {
+      method: "PATCH", body: JSON.stringify({ updated_at: receivedAt })
+    });
   }
 
   async function activateMessengerSelfService({ accountId, locationId }) {
@@ -597,7 +605,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     provisionMessengerConnection, messengerLocation, activateMessengerConnection: activateVoiceConnection, commentDraft,
     commentDraftForReview, transitionCommentDraft,
     saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,
-    updateMessengerSetup, activateMessengerSelfService, saveMessengerPageChoice, messengerPageChoice,
+    updateMessengerSetup, touchMessengerTestConnection, activateMessengerSelfService, saveMessengerPageChoice, messengerPageChoice,
     messengerCase, amendMessengerRequest, messengerTurn, recentMessengerTurn, prepareMessengerTurn, updateMessengerTurn };
 }
 

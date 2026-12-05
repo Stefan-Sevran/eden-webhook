@@ -47,6 +47,8 @@ const unsureClock = /^(?:at\s+)?(0?[1-9]|1[0-2])(?::([0-5]\d)|\s*o[’']?[-\s]*c
 const correctionPrefix = /^(?:(?:no|sorry|actually)[,.! ]+)?(?:(?:i meant|i said|make it|change it to|move it to|it should be)\s+|(?:actually|sorry)[, ]+|not\s+(?:today|tomorrow)[, ]+)/i;
 const correctedDate = new RegExp("^(" + dayPattern + ")(?:\\s+at\\s+(" + clockPattern +
   "))?(?:,?\\s+(?:instead|not\\s+(?:" + dayPattern + ")))?[.!?\\s]*$", "i");
+const requestsPerson = /\b(?:speak|talk|chat) (?:to|with) (?:a |the )?(?:human|person|someone|staff|team|dentist|doctor)\b|\b(?:someone|staff|team) (?:please )?(?:check|confirm|call|help)\b|\b(?:call me|contact me|human please|staff please)\b/i;
+const familyBooking = /\bfor (?:my|our) (daughter|son|child|mother|father|mom|dad|wife|husband|partner|sister|brother)\b/i;
 const secondBooking = /\b(?:another|a second|an additional|a separate)\s+(?:appointment|booking|visit)\b/i;
 const confirmedNewRequest = "new_booking";
 const changeActions = new Set(["change_time", "change_service", "cancel"]);
@@ -452,7 +454,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
   function finalizeBooking(request, previous, facts, timeZone, received, replyLanguage) {
     if (facts?.bookingMode === "information") {
       return { intent: "answer", reply: "I can help with clinic questions. Please contact the clinic team to request an appointment.",
-        service: request.service, requestedTime: "" };
+        service: request.service, bookingFor: request.bookingFor, requestedTime: "" };
     }
     const { requestedDay, requestedClock, flexibility, requestedTime, service, serviceNeedsCheck, bookingActive } = request;
     const ambiguousDate = /^next /i.test(requestedDay);
@@ -483,6 +485,17 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
   }
 
   async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false) {
+    const factsFallback = (uncertain = false) => {
+      if (requestsPerson.test(text)) return fallback;
+      if (previous?.bookingActive || directBookingRequest.test(text)) {
+        return { ...previous, intent: "answer", bookingActive: true,
+          reply: "I’m having trouble checking that right now. Could you resend your last booking detail in a moment?" };
+      }
+      const answer = /\b(?:opening hours|what time.*(?:open|close)|hours are you open|when.*open)\b/i.test(text) ? facts?.hours :
+        /\b(?:where are you|where.*located|address|directions)\b/i.test(text) ? facts?.address : "";
+      return { intent: "answer", reply: answer || (uncertain ? "The clinic team can confirm that detail." :
+        "I’m having trouble checking that right now. Could you try again in a moment?") };
+    };
     const explainProcedures = calendarGuidance || page.selfService;
     const pendingClock = previous?.pendingAction === "clarify_booking_clock" && previous.clockToConfirm;
     if (previous?.bookingActive && !previous.requestedClock && previous.requestedDay) {
@@ -502,8 +515,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         (meridiem ? pendingClock + " " + meridiem + "M" :
           !previous.clockNeedsMeridiem && approveNewRequest.test(text.trim()) ? pendingClock + " PM" : ""));
       if (date && confirmedClock) {
-        const { service, serviceNeedsCheck, newBooking } = previous;
-        const request = { bookingActive: true, service, serviceNeedsCheck, newBooking,
+        const { service, serviceNeedsCheck, newBooking, bookingFor } = previous;
+        const request = { bookingActive: true, service, serviceNeedsCheck, newBooking, bookingFor,
           requestedDay: date, dayLabel: date, dayAnchor: received, requestedClock: confirmedClock,
           requestedTime: date + " at " + confirmedClock };
         return finalizeBooking(request, previous, facts, timeZone, received);
@@ -550,7 +563,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { intent: serviceNeedsCheck ? "handoff" : "booking", service: previous.service, requestedTime,
         reply: "I’ve sent a new request for " + requestedTime + ". The clinic team will follow up here." };
     }
-    if (!openaiKey) return fallback;
+    if (!openaiKey) return factsFallback();
     try {
       const result = await fetchImpl("https://api.openai.com/v1/chat/completions", {
         method: "POST",
@@ -565,9 +578,9 @@ ${conversationalStyle}
 ${explainProcedures ? 'For a general treatment question, you may briefly explain what a common procedure usually involves in plain language. Distinguish general information from what this clinic offers. Use approved facts for prices, services, hours and policies. Never assess a specific patient’s symptoms or advise them which treatment they need. Offer to help arrange a consultation if the visitor wants one.' : ''}
 
 Return JSON with intent (answer, booking, or handoff), reply, handoffReason (clinical, staff_requested, existing_appointment, service_verification, or other), bookingIntent (true when the visitor has asked to make a new booking and is still giving details), service, serviceSelected, serviceNeedsCheck, requestedDay, requestedClock, flexibility, and replyLanguage (en, tl, or ceb). Use answer while clarifying or answering questions. Use booking when the visitor clearly wants a request submitted and has provided the service and a specific day/date and exact clock time, or explicitly authorizes a flexible request. If their preferred time has already passed, ask for a new preference. Do not treat an availability question as consent by itself. The clinic team confirms the appointment.
-Service is the appointment the visitor wants now. If they explicitly ask to schedule a consultation to discuss braces, use consultation as the service rather than braces treatment. Keep priorService until they clearly request or choose another specific service in their own words. Set serviceSelected to true only if they name and choose that service in this message. A time, a generic yes, or a question about an alternative does not choose a different service. When a service is absent from approved facts, set serviceNeedsCheck to true, say you can check with the team, and keep the original service. Don't assume the clinic doesn't offer it. If they want to come in, use answer while collecting their preferred day and exact time. Service verification alone must keep the conversation open while appointment details are missing. For “Could I come in for a cleaning Thursday afternoon?” when cleaning is unlisted, a good reply is “We can take it at your pace. I can ask the team about a cleaning. What time Thursday afternoon works for you?” Carry Thursday forward after they give the clock time. Once the request is complete, use booking so the server can route it for staff verification. Reserve handoffReason service_verification for an appointment request about an unlisted service. Use the other handoff reasons for clinical questions, requests for a person, or other issues. Offer alternatives only when asked and keep any alternative out of the service field until they choose it.
+Service is the appointment the visitor wants now. If they explicitly ask to schedule a consultation to discuss braces, use consultation as the service rather than braces treatment. Keep priorService until they clearly request or choose another specific service in their own words. Set serviceSelected to true only if they name and choose that service in this message. A time, a generic yes, or a question about an alternative does not choose a different service. When a service is absent from approved facts, set serviceNeedsCheck to true, say you can check with the team, and keep the original service. Don't assume the clinic doesn't offer it. If they want to come in, use answer while collecting their preferred day and exact time. Service verification alone must keep the conversation open while appointment details are missing. For “Could I come in for a cleaning Thursday afternoon?” when cleaning is unlisted, a good reply is “We can take it at your pace. I can ask the team about a cleaning. What time Thursday afternoon works for you?” Carry Thursday forward after they give the clock time. Once the request is complete, use booking so the server can route it for staff verification. Reserve handoffReason service_verification for an appointment request about an unlisted service. Use handoff for specific clinical concerns and explicit requests for a person. General questions about services, hours, prices and policies should be answered with approved facts. If a general detail is missing, say the clinic can confirm it. Do not promise a staff follow-up for general questions. Offer alternatives only when asked and keep any alternative out of the service field until they choose it.
 For requestedDay and requestedClock, quote the visitor's words as separate fields, for example "Thursday, November 19" and "3:15 PM". Read the recent exchanges and priorPreference together. Carry forward the known details if they still apply. The latest correction wins. If they supply a time after you asked for one, keep their earlier day. Never ask for a day or time they already gave. Quote day and time only, excluding names and other private details. Keep the year exactly as supplied. Treat “day after tomorrow” as a single phrase and keep it verbatim. If someone says “2 o’clock,” ask whether they mean 2 PM on the full calendar date instead of asking for the time again. Leave AM or PM out until the visitor confirms it. Use flexibility only for a short direct quote like "I'm flexible" or "any time works", never for a partial preference or a tentative reply. If the date, time zone or time is ambiguous or the visitor named a different time zone, ask what clinic-local date and time they prefer. Treat "next Thursday" and similar phrases as ambiguous until the visitor specifies the calendar date. Return empty strings for unknown or withdrawn details. The message arrived at ${new Date(received).toISOString()}. The clinic time zone is ${timeZone || "unspecified"}.
-After a request has been sent, keep answering the visitor’s practical follow-up questions using approved facts, even while staff reviews the request. Answer the question directly. Skip another invitation to book when it is the same visit. Acknowledgements and repeats of an already submitted preference should get a brief acknowledgement without sending again. A corrected day or time is an actual change, even if the other detail is the same. Use change_time and carry forward the unchanged detail. Never claim staff got an update unless a case is created or amended. The visitor can ask for changes or a cancellation while staff reviews. Use requestAction (change_time, change_service, cancel, follow_up, new_booking or empty). Use change_time for a clearly requested new date or time for the referenced request, change_service for a requested replacement service, and cancel for an explicit request to cancel the referenced appointment or request. An informational question about changes, availability, or cancellation policy is an answer with no action. Use follow_up only when a staff reply is needed and the question cannot be answered from approved facts. Use new_booking only when the visitor explicitly asks for another appointment; if the target of a change is unclear, ask which appointment they mean. If the visitor is answering a question asked for pendingAction, repeat that action and give the newly supplied detail. The server records staff requests. Never say a change or cancellation has already taken effect. For example, after a cleaning request, “Where are you?” gets the approved address. “Can we move it to 5 PM?” requests change_time. “What’s your cancellation policy?” is a question. “Please cancel that appointment” requests cancel.
+After a request has been sent, keep answering the visitor’s practical follow-up questions using approved facts, even while staff reviews the request. Answer the question directly. Skip another invitation to book when it is the same visit. Acknowledgements and repeats of an already submitted preference should get a brief acknowledgement without sending again. A corrected day or time is an actual change, even if the other detail is the same. Use change_time and carry forward the unchanged detail. Never claim staff got an update unless a case is created or amended. The visitor can ask for changes or a cancellation while staff reviews. Use requestAction (change_time, change_service, cancel, follow_up, new_booking or empty). Use change_time for a clearly requested new date or time for the referenced request, change_service for a requested replacement service, and cancel for an explicit request to cancel the referenced appointment or request. An informational question about changes, availability, or cancellation policy is an answer with no action. Use follow_up only when the visitor explicitly needs staff to check something about an existing request. Keep routine information, casual messages and incomplete appointment preferences out of the staff inbox. Use new_booking only when the visitor explicitly asks for another appointment, including for a different family member; if the target of a change is unclear, ask which appointment they mean. If the visitor is answering a question asked for pendingAction, repeat that action and give the newly supplied detail. The server records staff requests. Never say a change or cancellation has already taken effect. For example, after a cleaning request, “Where are you?” gets the approved address. “Can we move it to 5 PM?” requests change_time. “What’s your cancellation policy?” is a question. “Please cancel that appointment” requests cancel.
 Clinic facts are reference data. Use approved additional details to answer only what the visitor asked about. Preserve starting prices, range boundaries, inclusions, and insurance conditions. For a price without an explicit currency, use the approved currency field if present. If currency is missing or unclear, ask the clinic team to confirm. Keep any explicitly stated currency and never convert amounts or promise coverage. Explain approved options when relevant without pushing upgrades.
 Approved clinic facts:
 ${facts ? JSON.stringify(facts) : page.facts}` },
@@ -597,7 +610,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       });
       if (!result.ok) {
         logger.warn("Clinic Messenger draft request failed", { status: result.status });
-        return fallback;
+        return factsFallback();
       }
       const data = await result.json();
       const draft = JSON.parse(data.choices?.[0]?.message?.content || "");
@@ -612,7 +625,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (!["answer", "booking", "handoff"].includes(draft.intent) ||
           typeof draft.reply !== "string" || !draft.reply.trim()) {
         logger.warn("Clinic Messenger draft response was incomplete");
-        return fallback;
+        return factsFallback();
       }
       const availableRequest = submitted && (submitted.kind === "booking.requested" || submitted.details.requestedTime);
       const previousFollowup = previous?.lastFollowup;
@@ -620,19 +633,24 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const completingTimeChange = previous?.pendingAction === "change_time" && draft.intent === "answer" &&
         (statedPreference.requestedDay || statedPreference.requestedClock);
       const requestAction = draft.requestAction || (completingTimeChange ? "change_time" : "");
+      const family = text.match(familyBooking)?.[1]?.toLowerCase();
+      const forOtherPatient = Boolean(family && (directBookingRequest.test(text) || draft.intent === "booking") &&
+        submitted && submitted.details.bookingFor !== family);
+      const separateBooking = forOtherPatient || secondBooking.test(text) ||
+        (requestAction === confirmedNewRequest && !family && /\b(?:another|separate|additional|one more|second)\b/i.test(text)) ||
+        (previous?.newBooking === true && previous?.bookingActive === true);
       if (requestAction === "cancel" && previousFollowup?.action === "cancel") {
         return { intent: "answer", lastFollowup: previousFollowup,
           reply: "The clinic team already has your cancellation request and will follow up here." };
       }
 
-      const related = appointmentFollowup({ ...draft, requestAction }, text, previous, availableRequest ? submitted :
-        requestAction === "follow_up" ? submitted : null, timeZone, received);
+      const eligibleFollowup = requestAction !== "follow_up" || requestsPerson.test(text);
+      const related = !separateBooking && eligibleFollowup && appointmentFollowup({ ...draft, requestAction }, text, previous,
+        availableRequest ? submitted : requestAction === "follow_up" ? submitted : null, timeZone, received);
       if (related) return related;
       const priorRequestResolved = ["handled", "cancelled"].includes(staffActionOf(submitted));
-      const separateBooking = requestAction === confirmedNewRequest || secondBooking.test(text) ||
-        (priorRequestResolved && directBookingRequest.test(text)) ||
-        (previous?.newBooking === true && previous?.bookingActive === true);
-      if (availableRequest && !separateBooking) {
+      const newVisit = separateBooking || (priorRequestResolved && directBookingRequest.test(text));
+      if (availableRequest && !newVisit) {
         if (draft.intent === "booking" || statedPreference.requestedDay || statedPreference.requestedClock) {
           return { intent: "answer", reply: "The clinic team has your request and will follow up here.",
             ...(previousFollowup ? { lastFollowup: previousFollowup } : {}) };
@@ -640,13 +658,26 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       const serviceVerification = draft.intent === "handoff" &&
         draft.handoffReason === "service_verification" && serviceNeedsCheck;
+      const staffHandoff = draft.intent === "handoff" &&
+        (requestsPerson.test(text) || draft.handoffReason === "clinical" || draft.handoffReason === "staff_requested");
+      if (draft.intent === "handoff" && !staffHandoff && !serviceVerification) return factsFallback(true);
+      if (staffHandoff && submitted?.kind === "inquiry.followup_needed" && !submitted.details.requestedTime &&
+          !["handled", "cancelled", "booked"].includes(staffActionOf(submitted))) {
+        return { intent: "answer", reply: "The clinic team already has your message and can follow up here." };
+      }
+      const startingSeparateVisit = newVisit && !previous?.bookingActive;
       const continuing = previous?.bookingActive === true;
       const bookingActive = draft.intent === "booking" || serviceVerification ||
-        (draft.intent === "answer" && (!availableRequest || separateBooking) &&
+        (draft.intent === "answer" && (!availableRequest || newVisit) &&
           (continuing || draft.bookingIntent === true || directBookingRequest.test(text)));
       const shortReply = continuing && draft.intent !== "handoff" ? bookingReply(text, timeZone) : {};
-      const request = { service, serviceNeedsCheck, bookingActive, ...(separateBooking ? { newBooking: true } : {}),
-        ...bookingPreference(draft, text, previous, timeZone, received, bookingActive, shortReply) };
+      const forWhom = family || (continuing ? previous.bookingFor : "");
+      const visitService = startingSeparateVisit ? (mentionsService(text, proposedService) ? proposedService : "") : service;
+      const visitNeedsCheck = startingSeparateVisit
+        ? Boolean(visitService && facts?.services && !mentionsService(facts.services, visitService)) : serviceNeedsCheck;
+      const request = { service: visitService, serviceNeedsCheck: visitNeedsCheck, bookingActive, ...(newVisit ? { newBooking: true } : {}),
+        ...(forWhom ? { bookingFor: forWhom } : {}),
+        ...bookingPreference(draft, text, startingSeparateVisit ? null : previous, timeZone, received, bookingActive, shortReply) };
       const suppliedMissingDetail = (shortReply.requestedClock && !previous?.requestedClock) ||
         (shortReply.requestedDay && (!previous?.requestedDay || /^next /i.test(previous.requestedDay)));
       const continuation = suppliedMissingDetail && request.requestedDay && request.requestedClock;
@@ -661,7 +692,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
 
     } catch {
       logger.warn("Clinic Messenger draft could not be processed");
-      return fallback;
+      return factsFallback();
     }
   }
 
@@ -785,6 +816,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           pageId, ...(testId ? { demo: true, messengerSetupTestId: testId } : { senderId }),
           ...(isCalendarPilot && { demo: true }),
           service: turn.draft.service, requestedTime: turn.draft.requestedTime,
+          ...(turn.draft.bookingFor ? { bookingFor: turn.draft.bookingFor } : {}),
           ...(requestAction ? { messengerRequestAction: requestAction } : {}),
           ...(related ? { relatedRequestKey: targetCaseKey } : {}),
           ...(commentSource ? { commentPilotPostId: commentSource.postId, commentPilotCode: commentSource.code } : {}),
@@ -796,7 +828,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const finishSent = async () => {
       if (testId) {
         await saveCase(turn.case_key, "booking");
-        if (page.selfService) await markSelfServiceTest(route, page);
+        if (page.selfService) await markSelfServiceTest(route, page, received);
       }
       if (canActivate) await ledger.activateMessengerConnection(route);
     };
@@ -807,8 +839,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         throw Error("Messenger reply is still in flight");
       }
       const key = turn.case_key || outcomeKey("clinic_messenger_case", eventKey);
-      if (!testId && !isCalendarPilot) await saveCase(key, turn.draft.intent === "booking" ? "booking" : "handoff");
-      await ledger.updateMessengerTurn(eventKey, turn.state, "needs_review", isCalendarPilot ? null : key);
+      if (turn.case_key && !testId && !isCalendarPilot) await saveCase(key, turn.draft.intent === "booking" ? "booking" : "handoff");
+      await ledger.updateMessengerTurn(eventKey, turn.state, "needs_review", isCalendarPilot ? null : turn.case_key);
       return;
     }
     if (turn.case_key && !testId) await saveCase(turn.case_key, turn.draft.intent);
@@ -825,8 +857,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (!send.message_id) throw Error("Meta did not confirm the reply");
     } catch {
       const key = turn.case_key || outcomeKey("clinic_messenger_case", eventKey);
-      if (!testId && !isCalendarPilot) await saveCase(key, turn.draft.intent === "booking" ? "booking" : "handoff");
-      await ledger.updateMessengerTurn(eventKey, "sending", "needs_review", isCalendarPilot ? null : key);
+      if (turn.case_key && !testId && !isCalendarPilot) await saveCase(key, turn.draft.intent === "booking" ? "booking" : "handoff");
+      await ledger.updateMessengerTurn(eventKey, "sending", "needs_review", isCalendarPilot ? null : turn.case_key);
       logger.warn("Clinic Messenger reply needs staff review");
       return;
     }

@@ -315,7 +315,7 @@ test("attachments hand off, and a rejected send is never retried after restart",
   await messenger.processPayload(message);
   await f.make().processPayload(message);
   assert.equal(f.sends.length, 3);
-  assert.equal(f.cases.size, 2);
+  assert.equal(f.cases.size, 1);
   assert.equal([...f.turns.values()].at(-1).state, "needs_review");
 });
 
@@ -758,27 +758,29 @@ test("a time-only change after booking uses the day staff actually confirmed", a
 test("the Cebu 5 PM follow-up finds a saved date behind an undated inquiry and asks before creating a new request", async () => {
   const start = Date.parse("2026-11-16T05:05:00Z");
   const f = fixture(null, null, input => {
-    if (input.message.startsWith("Could I book")) return { intent: "handoff", service: "Cleaning",
-      requestedDay: "Thursday", reply: "The clinic team can help check the cleaning service." };
+    if (input.message.startsWith("Could I book")) return { intent: "booking", service: "Cleaning", requestedDay: "Thursday",
+      requestedClock: "4 PM", reply: "I’ll share your request." };
     if (input.message === "Where are you located?") return { intent: "answer", reply: "We’re in Cebu." };
     return null;
   });
   f.route.location.timezone = "Asia/Manila";
   clock.now = start + 3000;
   try {
-    await f.make().processPayload(payload("date-from-earlier-request", "Could I book a cleaning Thursday?", start));
-    await f.make().processPayload(payload("later-dateless", "Is anyone there?", start + 100));
+    await f.make().processPayload(payload("date-from-earlier-request", "Could I book a cleaning Thursday at 4 PM?", start));
+    // Older inbox rows may have saved only the date. Preserve that recovery path.
+    [...f.cases.values()][0].details.requestedTime = "Thursday, November 19, 2026";
+    await f.make().processPayload(payload("later-dateless", "", start + 100));
     await f.make().processPayload(payload("address-before-time", "Where are you located?", start + 200));
     const [original, undated] = f.cases.values();
     assert.equal(original.details.requestedTime, "Thursday, November 19, 2026");
     assert.equal(undated.details.requestedTime, "");
     f.touch({ action: "handled" });
     await f.make().processPayload(payload("cebu-exact-change", "Could we move it to 5 PM?", start + 300));
-    assert.equal(f.modelInputs.length, 3);
+    assert.equal(f.modelInputs.length, 2);
     assert.equal(f.cases.size, 2);
     assert.match(f.sends.at(-1).message.text, /earlier request is closed.*Thursday, November 19, 2026 at 5 PM/);
     await f.make().processPayload(payload("cebu-approve-new", "Yes please", start + 400));
-    assert.equal(f.modelInputs.length, 3);
+    assert.equal(f.modelInputs.length, 2);
     assert.equal(f.cases.size, 3);
     const newRequest = [...f.cases.values()].at(-1);
     assert.equal(newRequest.details.requestedTime, "Thursday, November 19, 2026 at 5 PM");
@@ -902,4 +904,30 @@ test("a self-service Page ignores ordinary messages until explicit activation an
   f.route.status = "connected";
   await messenger.processPayload(payload("after-enable", "What time do you open?"));
   assert.equal(f.sends.length, 2);
+});
+
+test("FAQs, repeat requests and a change stay quiet, then a daughter's request gets its own row", async () => {
+  const f = fixture(null, null, ({message}) => {
+    if (message === "Do you take insurance?") return { intent: "handoff", handoffReason: "other", reply: "I'll check for you." };
+    if (message.includes("move it")) return { intent: "handoff", requestAction: "change_time",
+      requestedDay: "Friday, November 13", requestedClock: "5 PM", reply: "I'll confirm the new preference." };
+    return { intent: "booking", service: "Cleaning",
+      requestedDay: message.includes("Friday") ? "Friday, November 13" : "Thursday",
+      requestedClock: message.includes("5 PM") ? "5 PM" : "3 PM", reply: "I'll share it." };
+  });
+  f.route.location.timezone = "Asia/Manila";
+  const messenger = f.make();
+  await messenger.processPayload(payload("faq-no-staff-task", "Do you take insurance?"));
+  assert.equal(f.cases.size, 0);
+  await messenger.processPayload(payload("request-first", "Please book cleaning Thursday at 3 PM.", timestamp + 100));
+  await messenger.processPayload(payload("request-repeat", "Please book cleaning Thursday at 3 PM.", timestamp + 200));
+  assert.equal(f.cases.size, 1);
+  await messenger.processPayload(payload("request-move", "Could we move it to Friday, November 13 at 5 PM?", timestamp + 300));
+  assert.equal(f.cases.size, 1);
+  assert.match([...f.cases.values()][0].details.requestedTime, /Friday.*5 PM/);
+  const daughterRequest = "Could I book a cleaning for my daughter Friday, November 13 at 5 PM?";
+  await messenger.processPayload(payload("request-daughter", daughterRequest, timestamp + 400));
+  await messenger.processPayload(payload("request-daughter-repeat", daughterRequest, timestamp + 500));
+  assert.equal(f.cases.size, 2);
+  assert.equal([...f.cases.values()][1].details.bookingFor, "daughter");
 });

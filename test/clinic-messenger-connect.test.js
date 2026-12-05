@@ -252,6 +252,7 @@ test("a new clinic can reserve an authorized Page, pass a private test, and expl
         return true;
       },
       async messengerSelfServiceRoutes() { return route ? [route] : []; },
+      async touchMessengerTestConnection(_, updatedAt) { route.updated_at = updatedAt; },
       async messengerLocation() { return route && { ...route, location: { messenger_facts: savedFacts } }; },
       async messengerCredential() { return credential; },
       async saveMessengerFacts(_, value) { return savedFacts = value; },
@@ -311,5 +312,6 @@ test("a new clinic can reserve an authorized Page, pass a private test, and expl
   assert.equal(api.readSetupTest(setup.message, pageId, { ...page, setupId: ownerId }, clock), null);
   await api.markSelfServiceTest(route, page);
   assert.equal(route.status, "verifying");
+  assert.equal(route.updated_at, new Date(clock).toISOString());
   assert.deepEqual(await api.activate(req), { status: "connected" });
 });
