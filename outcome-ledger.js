@@ -442,7 +442,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
 
   async function messengerCase(route, eventKey, pageId, senderId) {
     const params = new URLSearchParams({
-      select: "event_key,kind,details", event_key: `eq.${eventKey}`, account_id: `eq.${route.account_id}`,
+      select: "event_key,kind,details,occurred_at", event_key: `eq.${eventKey}`, account_id: `eq.${route.account_id}`,
       location_id: `eq.${route.location_id}`, channel: "eq.facebook_messenger",
       "details->>pageId": `eq.${pageId}`, "details->>senderId": `eq.${senderId}`, limit: "1"
     });

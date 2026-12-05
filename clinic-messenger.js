@@ -61,7 +61,46 @@ const followupTitles = {
   cancel: "Messenger cancellation requested",
   follow_up: "Messenger follow-up needs staff"
 };
-const directBookingRequest = /\b(?:(?:can|could|may) (?:i|we) (?:(?:just|simply) )?(?:book|make (?:a booking|an appointment)|schedule|come in)|i(?:'d|’d| would) like to (?:book|schedule|come in)|i can book|please (?:book|schedule))\b/i;
+const asksBookingStatus = /^(?:hi[, ]+)?(?:(?:am i|are we|is (?:my |the |our )?(?:appointment|booking|visit|request)|has (?:my |the |our )?(?:appointment|booking|visit|request) been)\s+(?:booked|confirmed)|(?:did|have) (?:you|they|the clinic) (?:book|confirm|booked|confirmed))\b/i;
+const directBookingRequest = /\b(?:(?:can|could|may) (?:i|we) (?:(?:just|simply) )?(?:book|make (?:a booking|an appointment)|schedule|come in)|i (?:w?ant|need) to (?:book|schedule)|i(?:'d|’d| would) like to (?:book|schedule|come in)|i can book|please (?:book|schedule))\b/i;
+
+const bookingMessages = {
+  ceb: {
+    invalidDate: time => "Dili magtugma ang adlaw ug petsa. Unsang petsaha ang gamiton para sa " + time + "?",
+    pastTime: () => "Nilabay na kana nga oras. Unsang laing adlaw ug oras ang angay nimo?",
+    backupQuestion: () => "Pwede ang laing oras sa samang adlaw. I-type ang “Backup: 3 PM”, o tubag og Oo kung ang una ra nimong pili ang ipadala.",
+    invalidBackup: () => "Pili og laing oras nga wala pa molabay. Pwede ra sa samang adlaw, o tubag og Oo kung ang una ra nimong pili ang ipadala.",
+    changed: time => "Gipasa na nako sa clinic ang imong bag-ong gusto nga oras: " + time + ". Dinhi sila mo-confirm.",
+    pending: (service, time) => "Ang imong hangyo para sa " + service + (time ? " (" + time + ")" : "") + " naghulat pa sa kumpirmasyon sa clinic.",
+    cancelled: "Gi-cancel sa clinic ang appointment.",
+    closed: "Sirado na ang hangyo. Wala koy makita nga kumpirmadong appointment para niini.",
+    confirmed: (service, time) => "Gi-confirm sa clinic ang imong " + service + " sa " + time + ".",
+    pendingChange: time => " Ang imong hangyo nga ibalhin kini sa " + time + " naghulat pa sa ilang kumpirmasyon."
+  },
+  tl: {
+    invalidDate: time => "Magkaiba ang araw at petsa. Anong petsa ang gagamitin natin para sa " + time + "?",
+    pastTime: () => "Lumipas na ang oras na iyon. Anong ibang araw at oras ang puwede sa iyo?",
+    backupQuestion: () => "Puwede ang ibang oras sa parehong araw. I-type ang “Backup: 3 PM”, o mag-reply ng Oo kung unang pili mo lang ang ipapasa.",
+    invalidBackup: () => "Pumili ng ibang oras na hindi pa lumilipas. Puwede sa parehong araw, o mag-reply ng Oo kung unang pili mo lang ang ipapasa.",
+    changed: time => "Naipasa ko na sa clinic ang bago mong gustong oras: " + time + ". Dito sila magkukumpirma.",
+    pending: (service, time) => "Naghihintay pa ng kumpirmasyon ng clinic ang request mo para sa " + service + (time ? " (" + time + ")" : "") + ".",
+    cancelled: "Kinansela ng clinic ang appointment.",
+    closed: "Sarado na ang request. Wala akong nakikitang kumpirmadong appointment para dito.",
+    confirmed: (service, time) => "Kinumpirma ng clinic ang iyong " + service + " sa " + time + ".",
+    pendingChange: time => " Kailangan pa nilang kumpirmahin ang hiling mong ilipat ito sa " + time + "."
+  }
+};
+
+function bookingStatusLanguage(text, previousLanguage) {
+  if (asksBookingStatus.test(text)) return "en";
+  if (/\b(?:ba ko|na ba ko|akong appointment|ang akong booking)\b/i.test(text) &&
+      /\b(?:booked|confirmed|na[- ]?book|na[- ]?confirm|gi[- ]?confirm|naka[- ]?book)\b/i.test(text)) {
+    return previousLanguage === "tl" ? "tl" : "ceb";
+  }
+  if (/\b(?:confirmed|booked|kumpirmado|nakumpirma) na ba\b/i.test(text) &&
+      /\b(?:ako|ko|namin|appointment|booking)\b/i.test(text)) return "tl";
+  return "";
+}
 
 function bookingReply(text, timeZone) {
   const [, clock, zone] = text.trim().match(statedClock) || [];
@@ -102,21 +141,20 @@ function explicitChangedClock(text, timeZone) {
 function concreteChangeDay(label, timeZone, received) {
   const local = calendarDay(label, timeZone, received);
   if (!local || !dayPreference.test(local)) return "";
-  let dated = local;
-  if (!/\b\d{4}\b/.test(local)) {
-    if (!new RegExp("^" + dateWithMonth + "$|^(?:" + weekdayNames + "),?\\s+" + dateWithMonth + "$", "i").test(local)) return "";
+  const weekday = weekdays.findIndex(names => new RegExp("^(?:" + names + ")\\b", "i").test(local));
+  let dated = weekday < 0 ? local : local.replace(new RegExp("^(?:" + weekdays[weekday] + "),?\\s+", "i"), "");
+  if (!/\b\d{4}\b/.test(dated)) {
+    if (!new RegExp("^" + dateWithMonth + "$", "i").test(dated)) return "";
     const today = calendarDay("today", timeZone, received);
-    const year = Number(today.match(/\b\d{4}$/)?.[0]);
+    const year = today.match(/\b\d{4}$/)?.[0];
     if (!year) return "";
-    dated = local + ", " + year;
-    if (Date.parse(dated + " UTC") < Date.parse(today + " UTC")) dated = local + ", " + (year + 1);
+    dated += ", " + year;
   }
-  const unixDay = Date.parse(dated + " UTC");
+  const unixDay = Date.parse(dated.replace(/(\d)(?:st|nd|rd|th)\b/gi, "$1") + " UTC");
   if (!Number.isFinite(unixDay)) return "";
   const date = new Date(unixDay);
   const iso = dated.match(/^\d{4}-\d{2}-\d{2}$/);
   if (iso && date.toISOString().slice(0, 10) !== iso[0]) return "";
-  const weekday = weekdays.findIndex(names => new RegExp("^(?:" + names + ")\\b", "i").test(dated));
   if (weekday !== -1 && weekday !== date.getUTCDay()) return "";
   const dayNumber = dated.match(new RegExp("(?<![0-9])(" + dayOfMonth + ")\\s+(?:" + monthNames + ")|(?:" +
     monthNames + ")\\s+(" + dayOfMonth + ")(?![0-9])", "i"));
@@ -129,7 +167,7 @@ function savedRequestDay(submitted, timeZone, received) {
   if (Number.isFinite(appointmentAt) && timeZone) return calendarDay("today", timeZone, appointmentAt);
   const preference = submitted?.details.requestedTime;
   const label = typeof preference === "string" ? preference.split(" at ", 1)[0] : "";
-  return /\b\d{4}\b/.test(label) ? concreteChangeDay(label, timeZone, received) : "";
+  return concreteChangeDay(label, timeZone, Date.parse(submitted?.occurred_at) || received);
 }
 
 function staffActionOf(submitted) {
@@ -255,14 +293,18 @@ function dateAlreadyPassed({ dayLabel, requestedClock }, timeZone, received) {
   const today = Date.parse(localToday + " UTC");
   if (date !== today) return date < today;
 
-  const clock = requestedClock.toLowerCase().replace(/[.\s]/g, "");
-  const [, hour, minute, meridiem] = clock.match(/^(\d{1,2})(?::(\d{2}))?([ap]m)?$/) || [];
-  const hourOfDay = clock === "noon" ? 12 : clock === "midnight" ? 0 :
-    meridiem ? Number(hour) % 12 + (meridiem === "pm" ? 12 : 0) : Number(hour);
   const nowParts = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     .formatToParts(received);
   const local = Object.fromEntries(nowParts.map(({ type, value }) => [type, Number(value)]));
-  return hourOfDay * 60 + Number(minute || 0) <= local.hour * 60 + local.minute;
+  return clockMinutes(requestedClock) <= local.hour * 60 + local.minute;
+}
+
+function clockMinutes(value) {
+  const clock = (value || "").toLowerCase().replace(/[.\s]/g, "");
+  const [, hour, minute, meridiem] = clock.match(/^(\d{1,2})(?::(\d{2}))?([ap]m)?$/) || [];
+  const hourOfDay = clock === "noon" ? 12 : clock === "midnight" ? 0 :
+    meridiem ? Number(hour) % 12 + (meridiem === "pm" ? 12 : 0) : Number(hour);
+  return hourOfDay * 60 + Number(minute || 0);
 }
 
 function serviceLabel(value) {
@@ -406,6 +448,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       draft.requestAction === "follow_up" ? "follow_up" : "";
     if (!action || (!submitted && action === "follow_up")) return null;
     const priorDetails = submitted?.details || {};
+    const language = draft.replyLanguage || previous?.replyLanguage;
+    const messages = bookingMessages[language];
     const serviceBefore = priorDetails.service || "";
     const anchor = { targetCaseKey: submitted?.event_key, service: serviceBefore, requestedTime: "" };
     const acknowledge = (reply, details = anchor) => ({ ...details, intent: "handoff", requestAction: action, reply });
@@ -462,14 +506,21 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           preference.requestedTime + "?" };
     }
     const lastChange = previous?.lastFollowup;
-    if (preference.requestedTime === priorDetails.requestedTime ||
+    const alreadyRequested = concreteDay === verifiedDay &&
+      clockMinutes(preference.requestedClock) === clockMinutes(savedRequestClock(submitted, timeZone));
+    if (alreadyRequested ||
         (lastChange?.action === "change_time" && lastChange.targetCaseKey === submitted?.event_key &&
           lastChange.requestedTime === preference.requestedTime)) {
-      return { intent: "answer", lastFollowup: lastChange,
-        reply: "The clinic team already has your request for " + preference.requestedTime + "." };
+      const confirmed = ["booked", "rescheduled", "restored"].includes(staffActionOf(submitted)) && alreadyRequested;
+      return { intent: "answer", lastFollowup: lastChange, replyLanguage: language,
+        reply: confirmed
+          ? messages?.confirmed(serviceBefore, preference.requestedTime) || "The clinic confirmed your " + serviceBefore + " for " + preference.requestedTime + "."
+          : messages?.pending(serviceBefore, preference.requestedTime) || "Your " + serviceBefore + " request for " + preference.requestedTime + " is waiting for the clinic to confirm." };
     }
-    return acknowledge((correction ? "Thanks for clarifying. I’ve sent the updated request for " : "I’ve passed the request for ") +
-      preference.requestedTime + " to the clinic team. They’ll confirm the change here.", { ...anchor, ...preference });
+    const reply = messages?.changed(preference.requestedTime) ||
+      (correction ? "Thanks for clarifying. I’ve sent the updated request for " : "I’ve passed the request for ") +
+        preference.requestedTime + " to the clinic team. They’ll confirm the change here.";
+    return acknowledge(reply, { ...anchor, ...preference, replyLanguage: language });
   }
 
   function finalizeBooking(request, previous, facts, timeZone, received, replyLanguage, history = []) {
@@ -477,7 +528,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { intent: "answer", reply: "I can help with clinic questions. Please contact the clinic team to request an appointment.",
         service: request.service, bookingFor: request.bookingFor, requestedTime: "" };
     }
-    const { requestedDay, requestedClock, flexibility, requestedTime, service, serviceNeedsCheck, bookingActive } = request;
+    const { requestedDay, requestedClock, flexibility, service, serviceNeedsCheck } = request;
     const ambiguousDate = /^next /i.test(requestedDay);
     const needsDate = !requestedDay || ambiguousDate;
     if (!service || ambiguousDate || (!flexibility && (needsDate || !requestedClock))) {
@@ -502,9 +553,28 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const reply = checking ? "I can ask the team about " + service.toLowerCase() + ". " + question : question;
       return { intent: "answer", reply, ...request };
     }
-    if (requestedDay && requestedClock && dateAlreadyPassed(request, timeZone, received)) {
-      return { intent: "answer", reply: "That time has already passed. What other day and time would work for you?",
-        service, serviceNeedsCheck, bookingActive, requestedTime: "" };
+    if (requestedDay && requestedClock && timeZone) {
+      const concreteDay = concreteChangeDay(requestedDay, timeZone, request.dayAnchor ?? received);
+      const invalid = !concreteDay || dateAlreadyPassed({ dayLabel: concreteDay, requestedClock }, timeZone, received);
+      if (invalid) {
+        return {
+          ...request, intent: "answer", pendingAction: "correct_booking_date",
+          requestedDay: "", dayLabel: "", requestedTime: "", replyLanguage,
+          reply: concreteDay ? bookingMessages[replyLanguage]?.pastTime() ||
+            "That time has already passed. What other day and time would work for you?" :
+            bookingMessages[replyLanguage]?.invalidDate(requestedClock) ||
+            "That weekday and date don’t match, or the date is invalid. Which date should I use for " + requestedClock + "?"
+        };
+      }
+      request = { ...request, dayLabel: concreteDay, requestedTime: concreteDay + " at " + requestedClock };
+    }
+    const { requestedTime } = request;
+    if (request.backupRequestedTime) {
+      const [backupDay, backupClock] = request.backupRequestedTime.split(" at ");
+      if (dateAlreadyPassed({ dayLabel: backupDay, requestedClock: backupClock }, timeZone, received) ||
+          (backupDay === request.dayLabel && clockMinutes(backupClock) === clockMinutes(requestedClock))) {
+        request = { ...request, backupRequestedTime: "" };
+      }
     }
     if (nextWeekWindow.test(flexibility)) {
       const reply = serviceNeedsCheck
@@ -553,14 +623,17 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         replyLanguage: language, reply: reply[language] || reply.en };
     };
     const finalizeIntake = (request, language) => {
-      const draft = finalizeBooking(request, previous, facts, timeZone, received, language, history);
+      // Old drafts can carry a review flag. Validate the current slot independently.
+      const { intent, reply, pendingAction, ...preference } = request;
+      const draft = finalizeBooking(preference, previous, facts, timeZone, received, language, history);
       if (!needsReview || draft.intent === "answer" || !request.requestedDay || !request.requestedClock) return draft;
       const askName = {
         en: "What full name should the clinic use for this appointment?",
         ceb: "Unsay tibuok ngalan sa pasyente para ani nga appointment?",
         tl: "Ano ang buong pangalan ng pasyente para sa appointment?"
       };
-      return { ...request, intent: "answer", pendingAction: "booking_patient_name", replyLanguage: language,
+      if (draft.patientName) return reviewRequest(draft, draft.patientName, language);
+      return { ...draft, intent: "answer", pendingAction: "booking_patient_name", replyLanguage: language,
         reply: askName[language] || askName.en };
     };
     if (needsReview && previous?.pendingAction === "booking_patient_name") {
@@ -568,19 +641,32 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if (/^[\p{L}\p{M}][\p{L}\p{M}.'’ -]{1,79}$/u.test(name) &&
           (name !== text.trim() || /^[\p{L}\p{M}.'’-]+(?: +[\p{L}\p{M}.'’-]+){1,5}$/u.test(name)) &&
           !/^(?:i|we|no|yes|what|when|why|how|which|can|could|would|please|thanks|ok(?:ay)?|maybe|tomorrow|today|on|noon|midnight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(name)) {
-        return reviewRequest(previous, name, previous.replyLanguage);
+        return finalizeIntake({ ...previous, patientName: name }, previous.replyLanguage);
       }
     }
-    if (needsReview && previous?.pendingAction === "review_booking_request" && /^backup\b/i.test(text.trim())) {
-      const proposal = text.trim().replace(/^backup(?: time)?\s*[:,-]?\s*/i, "").replace(/[.!]+$/, "");
-      const [match, day, clock] = [...proposal.matchAll(completePreference)][0] || [];
-      const dayLabel = match === proposal && day && concreteChangeDay(day, timeZone, received);
-      const backupRequestedTime = dayLabel ? dayLabel + " at " + clock : "";
-      if (!backupRequestedTime || backupRequestedTime === previous.requestedTime ||
-          dateAlreadyPassed({ dayLabel, requestedClock: clock }, timeZone, received)) {
-        return { ...previous, reply: "For a backup, send a different future date and exact time. Or reply Yes to send just your first choice." };
+    if (needsReview && previous?.pendingAction === "review_booking_request") {
+      const message = text.trim();
+      const messages = bookingMessages[previous.replyLanguage];
+      const backupQuestion = /\bbackup\b/i.test(message) &&
+        (/\?+$/.test(message) || /^(?:can|could|what|how|why|is|i can['’]?t)\b/i.test(message));
+      if (backupQuestion) {
+        return { ...previous, reply: messages?.backupQuestion() || "Yes, your backup can be a different time on the same day. " +
+          "Try “Backup: 3 PM” or reply Yes to send just your first choice." };
       }
-      return reviewRequest({ ...previous, backupRequestedTime }, previous.patientName, previous.replyLanguage);
+      if (/^backup\b/i.test(message)) {
+        const proposal = message.replace(/^backup(?: time)?\s*[:,-]?\s*/i, "").replace(/[.!]+$/, "");
+        const sameDay = proposal.match(new RegExp("^(?:same day(?: at)?\\s+)?(" + clockPattern + ")$", "i"));
+        const [match, date, clock] = [...proposal.matchAll(completePreference)][0] || [];
+        const primaryDay = concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
+        const dayLabel = match === proposal ? concreteChangeDay(date, timeZone, received) : sameDay ? primaryDay : "";
+        const requestedClock = sameDay?.[1] || clock;
+        if (!dayLabel || !requestedClock || dateAlreadyPassed({ dayLabel, requestedClock }, timeZone, received) ||
+            (dayLabel === primaryDay && clockMinutes(requestedClock) === clockMinutes(previous.requestedClock))) {
+          return { ...previous, reply: messages?.invalidBackup() || "Choose a different future time. It can be on the same day. " +
+            "You can also reply Yes to send just your first choice." };
+        }
+        return finalizeIntake({ ...previous, backupRequestedTime: dayLabel + " at " + requestedClock }, previous.replyLanguage);
+      }
     }
     if (needsReview && /^reschedule[.!\s]*$/i.test(text.trim()) &&
         ["booked", "rescheduled", "restored"].includes(staffActionOf(submitted)) &&
@@ -603,8 +689,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         ceb: "Napadala na ang imong hangyo: " + request.service + " · " + request.requestedTime + ". Ang clinic mo-confirm dinhi sa chat.",
         tl: "Naipasa na ang request mo: " + request.service + " · " + request.requestedTime + ". Dito magkukumpirma ang clinic."
       };
-      return { ...saved, reply: reply[request.replyLanguage] || "Request sent for " + request.service + " on " +
-        request.requestedTime + ". The clinic will confirm here in Messenger." };
+      return { ...saved, replyLanguage: request.replyLanguage, reply: reply[request.replyLanguage] || "Request sent for " + saved.service + " on " +
+        saved.requestedTime + ". The clinic will confirm here in Messenger." };
     }
     const openStaffInquiry = submitted?.kind === "inquiry.followup_needed" && !submitted.details.requestedTime &&
       !["handled", "cancelled", "booked"].includes(staffActionOf(submitted));
@@ -692,13 +778,67 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     }
 
     const correction = dateCorrection(text);
+    const availableRequest = submitted && (submitted.kind === "booking.requested" || submitted.details.requestedTime);
     const previousRequestedAnAppointment = previous?.intent === "booking" ||
       (previous?.intent === "handoff" && Boolean(previous.requestedTime)) || previous?.requestAction === "change_time";
     const existingDay = savedRequestDay(submitted, timeZone, received);
-    if (correction && existingDay && !previous?.bookingActive && (correction.explicit || previousRequestedAnAppointment)) {
+    const existingClock = savedRequestClock(submitted, timeZone);
+    const statusLanguage = needsReview && availableRequest && bookingStatusLanguage(text.trim(), previous?.replyLanguage);
+    if (statusLanguage) {
+      const messages = bookingMessages[statusLanguage];
+      const status = staffActionOf(submitted);
+      const confirmed = ["booked", "rescheduled", "restored"].includes(status) && existingDay && existingClock;
+      const change = previous?.lastFollowup?.action === "change_time" &&
+        previous.lastFollowup.targetCaseKey === submitted.event_key ? previous.lastFollowup.requestedTime : "";
+      const timing = confirmed ? existingDay + " at " + existingClock : change || submitted.details.requestedTime;
+      const service = submitted.details.service || "appointment";
+      let reply;
+      if (confirmed) {
+        reply = messages?.confirmed(service, timing) || "The clinic confirmed your " + service + " for " + timing + ".";
+        if (change && change !== timing) reply += messages?.pendingChange(change) ||
+          " The clinic still needs to confirm your requested change to " + change + ".";
+      } else if (status === "cancelled") {
+        reply = messages?.cancelled || "The clinic cancelled that appointment.";
+      } else if (status === "handled") {
+        reply = messages?.closed || "That request is closed. I don’t see a confirmed appointment for it.";
+      } else {
+        reply = messages?.pending(service, timing) ||
+          "Your " + service + " request" + (timing ? " for " + timing : "") + " is waiting for the clinic to confirm.";
+      }
+      return { ...previous, intent: "answer", bookingActive: false, replyLanguage: statusLanguage, reply };
+    }
+    if (needsReview && previous?.bookingActive && previous.service && correction &&
+        (correction.explicit || previous.pendingAction === "correct_booking_date")) {
+      const preference = {
+        ...previous, dayAnchor: received, requestedDay: correction.requestedDay,
+        requestedClock: correction.requestedClock || previous.requestedClock || ""
+      };
+      const date = calendarDay(preference.requestedDay, timeZone, received);
+      preference.requestedTime = [date, preference.requestedClock].filter(Boolean).join(" at ");
+      return finalizeIntake(preference, previous.replyLanguage);
+    }
+    if (correction && availableRequest && !previous?.bookingActive && (correction.explicit || previousRequestedAnAppointment)) {
       const correctedDay = concreteChangeDay(correction.requestedDay, timeZone, received);
-      if (correctedDay !== existingDay || correction.requestedClock) {
-        return appointmentFollowup({ requestAction: "change_time" }, text, previous, submitted, timeZone, received, correction);
+      if (!correctedDay || correctedDay !== existingDay || correction.requestedClock) {
+        return appointmentFollowup({ requestAction: "change_time", ...(correction.explicit && { replyLanguage: "en" }) },
+          text, previous, submitted, timeZone, received, correction);
+      }
+    }
+    if (needsReview && availableRequest && !previous?.bookingActive && directBookingRequest.test(text) &&
+        !secondBooking.test(text) && !familyBooking.test(text) && !["handled", "cancelled"].includes(staffActionOf(submitted)) &&
+        submitted.details.service && mentionsService(text, submitted.details.service) &&
+        !/\b(?:or|either|instead of|not|another|also|as well)\b/i.test(text)) {
+      const matches = [...text.matchAll(completePreference)];
+      if (matches.length === 1) {
+        const [, requestedDay, requestedClock] = matches[0];
+        const proposedDay = concreteChangeDay(requestedDay, timeZone, received);
+        if (proposedDay && ["booked", "rescheduled", "restored"].includes(staffActionOf(submitted)) &&
+            (proposedDay !== existingDay || clockMinutes(requestedClock) !== clockMinutes(existingClock))) {
+          return { intent: "answer", reply: "Do you want to move your existing " + submitted.details.service +
+            " appointment to " + proposedDay + " at " + requestedClock + ", or make a separate booking?" };
+        }
+        return appointmentFollowup({ requestAction: "change_time" }, text, previous, submitted, timeZone, received,
+          { requestedDay, requestedClock });
       }
     }
     const changedClock = explicitChangedClock(text, timeZone);
@@ -790,7 +930,6 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         return factsFallback();
       }
       draft.reply = draft.reply.trim().slice(0, 900).replace(/!+$/, ".");
-      const availableRequest = submitted && (submitted.kind === "booking.requested" || submitted.details.requestedTime);
       const previousFollowup = previous?.lastFollowup;
       const statedPreference = bookingReply(text, timeZone);
       const completingTimeChange = previous?.pendingAction === "change_time" && draft.intent === "answer" &&
@@ -850,6 +989,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         ? Boolean(visitService && facts?.services && !mentionsService(facts.services, visitService)) : serviceNeedsCheck;
       const request = { service: visitService, serviceNeedsCheck: visitNeedsCheck, bookingActive, ...(newVisit ? { newBooking: true } : {}),
         ...(forWhom ? { bookingFor: forWhom } : {}),
+        ...(continuing && !startingSeparateVisit && !serviceChanged && previous.patientName ? {
+          patientName: previous.patientName, backupRequestedTime: previous.backupRequestedTime
+        } : {}),
         ...bookingPreference(draft, text, startingSeparateVisit ? null : previous, timeZone, received, bookingActive, shortReply) };
       if (page.selfService && !calendarGuidance && bookingActive && request.service &&
           request.flexibility && !(request.requestedDay && request.requestedClock) && !deferring.test(text.trim())) {
@@ -870,7 +1012,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (bookingActive && deferring.test(text.trim())) {
         return { intent: "answer", reply: "Of course. Take your time.", service, serviceNeedsCheck, requestedTime: "" };
       }
-      if (intake) return finalizeIntake(request, draft.replyLanguage);
+      if (intake) return finalizeIntake(request, draft.replyLanguage || previous?.replyLanguage);
       return { intent: draft.intent, reply: draft.reply.trim().slice(0, 900), ...request,
         ...(submitted && draft.intent === "handoff" ? { targetCaseKey: submitted.event_key, requestAction: "follow_up" } : {}),
         ...(previousFollowup && draft.intent === "answer" ? { lastFollowup: previousFollowup } : {}) };

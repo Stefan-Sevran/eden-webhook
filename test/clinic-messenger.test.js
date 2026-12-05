@@ -356,9 +356,9 @@ test("Messenger recovers the visitor’s original date and time when the model i
   }));
   f.route.location.timezone = "Asia/Manila";
   await f.make().processPayload(payload("exact-time", "Hi, could I book a dental cleaning for Thursday, November 19 at 3:15 PM Cebu time?"));
-  assert.equal([...f.cases.values()][0].details.requestedTime, "Thursday, November 19 at 3:15 PM");
+  assert.equal([...f.cases.values()][0].details.requestedTime, "Thursday, November 19, 2026 at 3:15 PM");
   assert.match(f.modelInputs[0].messages[0].content, /Asia\/Manila/);
-  assert.match(f.sends[0].message.text, /request for Thursday, November 19 at 3:15 PM/);
+  assert.match(f.sends[0].message.text, /request for Thursday, November 19, 2026 at 3:15 PM/);
 });
 
 test("Messenger asks for clarification when an invented year cannot be grounded", async () => {
@@ -1002,7 +1002,7 @@ test("self-service Messenger asks for an exact time before filing a flexible boo
   assert.equal(f.cases.size, 0);
   assert.match(f.sends[3].message.text, /Thursday.*3 PM.*Alex Example.*Reply Yes/);
   await messenger.processPayload(payload("flex-invalid-backup", "Backup: sometime next week", timestamp + 350));
-  assert.match(f.sends.at(-1).message.text, /different future date and exact time/);
+  assert.match(f.sends.at(-1).message.text, /different future time.*same day/);
   await messenger.processPayload(payload("flex-backup", "Backup: Friday, November 13 at 2 PM", timestamp + 400));
   assert.match(f.sends.at(-1).message.text, /Backup: Friday.*2 PM/);
   assert.equal(f.cases.size, 0);
@@ -1095,4 +1095,107 @@ test("automatic Messenger delivery sends a versioned attendance button and skips
     content_type: "text", title: "I plan to attend", payload: "ATTEND abcdef123456-1794429002000"
   }]);
   assert.deepEqual(results, ["sent", "skipped", "needs_review"]);
+});
+
+test("Harborlight rejects a weekday/date mismatch, keeps the name, and accepts a different time the same day", async () => {
+  const start = Date.parse("2026-12-05T11:31:00Z");
+  const f = fixture(null, null, () => ({ intent: "booking", service: "Cleaning", reply: "Generic model draft." }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {services: "Cleaning", bookingMode: "requests"};
+  const messenger = f.make({pages: new Map([[pageId, {...page, selfService: true}]])});
+  let count = 0;
+  const say = async text => {
+    const at = start + ++count * 100;
+    clock.now = at;
+    await messenger.processPayload(payload("harborlight-" + count, text, at));
+    return f.sends.at(-1).message.text;
+  };
+  try {
+    assert.match(await say("Hi, can I do another booking, for cleaning on Monday Dec 5 at 4 pm?"), /weekday and date don’t match/);
+    assert.match(await say("Saturday Dec 5 at 4 pm"), /already passed/);
+    assert.match(await say("Sorry, I meant Monday Dec 7 at 4 pm"), /full name/);
+    assert.match(await say("Alex Example"), /Monday, December 7, 2026 at 4 pm.*Alex Example/);
+    assert.match(await say("Backup: Dec 7 at 16:00"), /different future time/);
+    assert.match(await say("I cant have a backup at the same date but another time??"), /backup can be a different time on the same day/);
+    assert.match(await say("I ant to book cleaning on Monday Dec 7 at 4 pm"), /Alex Example.*Reply Yes/);
+    assert.match(await say("Backup: Monday Dec 7 at 3 pm"), /Alex Example.*Backup: Monday, December 7, 2026 at 3 pm/);
+    assert.match(await say("Backup: same day at 2 PM"), /Alex Example.*Backup: Monday, December 7, 2026 at 2 PM/);
+    assert.equal(f.cases.size, 0);
+    assert.match(await say("Yes"), /Request sent for Cleaning on Monday, December 7, 2026 at 4 pm/);
+    assert.equal(f.cases.size, 1);
+    assert.equal([...f.cases.values()][0].details.backupRequestedTime, "Monday, December 7, 2026 at 2 PM");
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
+test("Harborlight updates a legacy malformed request and reports real staff status across a restart", async () => {
+  const start = Date.parse("2026-12-05T11:31:00Z");
+  const f = fixture(null, null, () => ({ intent: "booking", service: "Cleaning", reply: "Generic model draft." }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {services: "Cleaning", bookingMode: "requests"};
+  const make = () => f.make({pages: new Map([[pageId, {...page, selfService: true}]])});
+  const messenger = make();
+  let count = 0;
+  const say = async (text, instance = messenger) => {
+    const at = start + ++count * 100;
+    clock.now = at;
+    await instance.processPayload(payload("legacy-harborlight-" + count, text, at));
+    return f.sends.at(-1).message.text;
+  };
+  try {
+    await say("Please book cleaning Monday Dec 7 at 4 pm");
+    await say("Alex Example");
+    await say("Yes");
+    const [request] = f.cases.values();
+    request.details.requestedTime = "Monday Dec 5 at 4 PM";
+    assert.match(await say("Sorry, i meant Monday Dec 7 at 4 pm", make()), /sent the updated request for Monday, December 7, 2026 at 4 pm/i);
+    assert.equal(request.details.requestedTime, "Monday, December 7, 2026 at 4 pm");
+    assert.match(await say("Am I booked for Monday Dec 7 at 4 pm", make()), /Monday, December 7, 2026 at 4 pm is waiting for the clinic to confirm/);
+    assert.match(await say("I ant to book cleaning on Monday Dec 7 at 4 PM"), /is waiting for the clinic to confirm/);
+    assert.equal(f.cases.size, 1);
+    assert.equal(request.details.messengerAmendments.length, 1);
+    f.touch({action: "booked", appointment_at: "2026-12-07T08:30:00Z"});
+    assert.match(await say("Am I booked for Monday Dec 7 at 4 pm", make()), /confirmed.*Monday, December 7, 2026 at 4:30 PM/);
+    assert.equal(f.cases.size, 1);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
+test("Cebuano and Tagalog retain the same booking validation, same-day backup and verified status", async () => {
+  const start = Date.parse("2026-12-05T11:31:00Z");
+  try {
+    for (const language of ["ceb", "tl"]) {
+      const f = fixture(null, null, () => ({
+        intent: "booking", service: "Cleaning", reply: "Draft", replyLanguage: language
+      }));
+      f.route.status = "connected";
+      f.route.location.timezone = "Asia/Manila";
+      f.route.location.messenger_facts = {services: "Cleaning", bookingMode: "requests"};
+      const messenger = f.make({pages: new Map([[pageId, {...page, selfService: true}]])});
+      let count = 0;
+      const say = async text => {
+        const at = start + ++count * 100;
+        clock.now = at;
+        await messenger.processPayload(payload(language + "-" + count, text, at));
+        return f.sends.at(-1).message.text;
+      };
+      assert.match(await say("Pwede cleaning Monday Dec 5 at 4 PM?"),
+        language === "ceb" ? /Dili magtugma/ : /Magkaiba ang araw at petsa/);
+      assert.match(await say("Monday Dec 7 at 4 PM"), language === "ceb" ? /tibuok ngalan/ : /buong pangalan/);
+      await say("Alex Example");
+      assert.match(await say("Pwede ba same day ang backup?"), language === "ceb" ? /samang adlaw/ : /parehong araw/);
+      await say("Backup: 3 PM");
+      assert.match(await say("Oo"), language === "ceb" ? /Napadala/ : /Naipasa/);
+      const status = language === "ceb" ? "Naka-book na ba ko?" : "Confirmed na ba ang appointment ko?";
+      assert.match(await say(status), language === "ceb" ? /naghulat pa/ : /Naghihintay pa/);
+      assert.match(await say("Am I booked?"), /is waiting for the clinic to confirm/);
+      assert.equal(f.cases.size, 1);
+    }
+  } finally {
+    clock.now = timestamp + 1000;
+  }
 });
