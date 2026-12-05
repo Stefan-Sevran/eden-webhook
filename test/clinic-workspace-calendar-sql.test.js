@@ -35,9 +35,17 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       );
       create table public.clinic_google_calendars (location_id uuid primary key);
       create table public.clinic_eden_schedule (location_id uuid primary key);
-    `);
+      create table public.clinic_visit_completions (
+        event_key text primary key, account_id uuid, location_id uuid, appointment_at timestamptz, completed_at timestamptz
+      );
+      create view public.clinic_followup_states as
+        select distinct on (event_key) event_key, account_id, location_id, created_at,
+          case when action in ('rescheduled','restored') then 'booked' else action end as action
+        from public.clinic_followup_actions order by event_key, created_at desc, id desc;
+     `);
     for (const path of ["sql/clinic-native-calendar.sql", "supabase/migrations/20261205133000_clinic_workspace_calendar.sql",
-      "supabase/migrations/20261205145000_allow_agreed_inquiry_bookings.sql"]) {
+      "supabase/migrations/20261205145000_allow_agreed_inquiry_bookings.sql",
+      "supabase/migrations/20261205174000_messenger_visit_responses.sql"]) {
       await db.exec(readFileSync(resolve(__dirname, "..", path), "utf8"));
     }
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
@@ -88,6 +96,53 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     await assert.rejects(agree("related-inquiry"), { code: "22023" });
     await agree("staff-inquiry");
     assert.equal((await view())[0].service, "Braces");
+
+    await db.exec("reset role");
+    const key = "a".repeat(64);
+    await db.query(`insert into public.clinic_outcomes (event_key, account_id, location_id, channel, kind, details)
+      values ($3,$1,$2,'facebook_messenger','booking.requested',
+        '{"service":"Cleaning","pageId":"123456","senderId":"654321"}')`, [account, location, key]);
+    await authenticate(owner);
+    await save(key, "booked", null, "2099-12-21 15:00", 30);
+    const prior = await latestAction();
+    const version = Date.parse(prior);
+    await assert.rejects(db.query(
+      "select public.record_messenger_visit_response($1,$2,'123456','654321',$3,$4,'attend')",
+      [account, location, key.slice(0, 12), version]), { code: "42501" });
+    await db.exec("reset role");
+    const response = async (sender, type, score) => (await db.query(
+      "select public.record_messenger_visit_response($1,$2,'123456',$3,$4,$5,$6,$7) as saved",
+      [account, location, sender, key.slice(0, 12), version, type, score])).rows[0].saved;
+    assert.equal(await response("654323", "attend", null), false);
+    assert.equal(await response("654321", "rate", 5), false);
+    assert.equal(await response("654321", "attend", null), true);
+    assert.equal(await response("654321", "attend", null), true);
+    assert.equal((await db.query("select count(*)::int as count from public.clinic_visit_completions")).rows[0].count, 0);
+
+    await authenticate(owner);
+    const attendance = async () => (await db.query(
+      "select count(*)::int as count from public.read_clinic_calendar_attendance($1,$2,'2099-12-21') where plans_to_attend",
+      [account, location])).rows[0].count;
+    assert.equal(await attendance(), 1);
+    await save(key, "rescheduled", prior, "2099-12-21 16:00", 30);
+    assert.equal(await attendance(), 0);
+    await db.exec("reset role");
+    assert.equal(await response("654321", "attend", null), false);
+    // Model a completed historical visit without waiting for the live clock.
+    const retro = await db.query(`update public.clinic_followup_actions
+      set appointment_at = now() - interval '4 hours'
+      where event_key = $1 and action = 'rescheduled'
+      returning floor(extract(epoch from created_at) * 1000)::bigint as version, appointment_at`, [key]);
+    const rating = async score => (await db.query(
+      "select public.record_messenger_visit_response($1,$2,'123456','654321',$3,$4,'rate',$5) as saved",
+      [account, location, key.slice(0, 12), retro.rows[0].version, score])).rows[0].saved;
+    assert.equal(await rating(4), false);
+    await db.query(`insert into public.clinic_visit_completions
+      values ($1, $2, $3, $4, now() - interval '2 hours')`, [key, account, location, retro.rows[0].appointment_at]);
+    assert.equal(await rating(4), true);
+    assert.equal(await rating(1), true);
+    assert.equal((await db.query("select details->'privateVisitFeedback'->>'score' as score from public.clinic_outcomes where event_key=$1",
+      [key])).rows[0].score, "4");
   } finally {
     await db.close();
   }

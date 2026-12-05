@@ -100,7 +100,7 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
     },
     ...options
   });
-  return { make, turns, cases, sends, modelInputs, route, commentPilot,
+  return { make, turns, cases, sends, modelInputs, route, commentPilot, ledger,
     disconnect: () => { connected = false; }, touch: (action = { action: "claimed" }) => { staffAction = action; },
     failSend: () => { sendFails = true; } };
 }
@@ -1041,4 +1041,24 @@ test("a Messenger reminder reply starts rescheduling without changing the curren
   await messenger.processPayload(payload("reminder-reschedule", "Reschedule", timestamp + 300));
   assert.equal(f.cases.size, 1);
   assert.match(f.sends.at(-1).message.text, /current appointment stays in place/);
+});
+
+
+test("appointment attendance and feedback commands bypass the language model and do not create a case", async () => {
+  const f = fixture(null, null, () => { throw new Error("A booking reply should bypass chat classification"); });
+  const calls = [];
+  f.route.status = "connected";
+  const original = f.make;
+  // The fixture exposes its ledger so response handling can be verified independently of Postgres.
+  f.ledger.recordMessengerVisitResponse = async (_route, _page, _sender, reply) => {
+    calls.push(reply);
+    return true;
+  };
+  const messenger = original({pages: new Map([[pageId, {...page, selfService: true}]])});
+  await messenger.processPayload(payload("attend-reminder", "ATTEND abcdef123456-1794429002000"));
+  await messenger.processPayload(payload("rate-visit", "RATE abcdef123456-1794429002000 4", timestamp + 100));
+  assert.deepEqual(calls.map(call => [call.type, call.score]), [["attend", null], ["rate", 4]]);
+  assert.equal(f.cases.size, 0);
+  assert.match(f.sends[0].message.text, /plan to attend/);
+  assert.match(f.sends[1].message.text, /sharing your feedback/);
 });

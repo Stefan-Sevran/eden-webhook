@@ -456,6 +456,16 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     return { ...row, staffAction };
   }
 
+  function recordMessengerVisitResponse(route, pageId, senderId, response) {
+    return database("rpc/record_messenger_visit_response", {
+      method: "POST", body: JSON.stringify({
+        p_account: route.account_id, p_location: route.location_id, p_page: pageId, p_sender: senderId,
+        p_reference: response.reference, p_version: response.version,
+        p_response: response.type, p_score: response.score
+      })
+    });
+  }
+
   async function amendMessengerRequest(route, pageId, senderId, targetKey, changeKey, draft) {
     return database("rpc/amend_untouched_messenger_request", {
       method: "POST", body: JSON.stringify({
@@ -606,7 +616,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     commentDraftForReview, transitionCommentDraft,
     saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,
     updateMessengerSetup, touchMessengerTestConnection, activateMessengerSelfService, saveMessengerPageChoice, messengerPageChoice,
-    messengerCase, amendMessengerRequest, messengerTurn, recentMessengerTurn, prepareMessengerTurn, updateMessengerTurn };
+    messengerCase, recordMessengerVisitResponse, amendMessengerRequest, messengerTurn, recentMessengerTurn, prepareMessengerTurn, updateMessengerTurn };
 }
 
 module.exports = { outcomeKey, hasOpsAccess, parseAlertEmails, createOutcomeLedger };

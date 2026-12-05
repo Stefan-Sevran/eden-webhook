@@ -585,6 +585,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     if (needsReview && /^reschedule[.!\s]*$/i.test(text.trim()) &&
         ["booked", "rescheduled", "restored"].includes(staffActionOf(submitted)) &&
         Date.parse(submitted.staffAction.appointment_at) > received) {
+      if (Date.parse(submitted.staffAction.appointment_at) - received <= day) {
+        return { intent: "answer", reply: "Your appointment is within 24 hours. Please contact the clinic here about any changes." };
+      }
       return { intent: "answer", pendingAction: "change_time", targetCaseKey: submitted.event_key,
         reply: "What new date and time would work? Your current appointment stays in place while the clinic checks your request." };
     }
@@ -897,6 +900,22 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const eventKey = outcomeKey("clinic_messenger_turn", conversationKey, testId || messageId);
     let turn = await ledger.messengerTurn(eventKey);
     let customerMessage = "";
+    const visitResponse = page.selfService && !testId && !hasAttachment &&
+      text.trim().match(/^(ATTEND|RATE)\s+([a-f0-9]{12})-(\d{13})(?:\s+([1-5]))?[.!]?$/i);
+    if (!turn && visitResponse) {
+      const [, action, reference, version, score] = visitResponse;
+      const type = action.toLowerCase();
+      const saved = await ledger.recordMessengerVisitResponse(route, pageId, senderId, {
+        type, reference: reference.toLowerCase(), version: Number(version), score: score ? Number(score) : null
+      });
+      const reply = saved
+        ? type === "attend" ? "Thanks. I’ve let the clinic know you plan to attend." : "Thanks for sharing your feedback with the clinic."
+        : "I couldn’t match that reply to a current appointment or feedback request. You can ask the clinic here.";
+      turn = await ledger.prepareMessengerTurn({
+        event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
+        draft: { intent: "answer", reply }, case_key: null
+      });
+    }
     if (!turn && testId) {
       const setupUrl = new URL(setupWorkspaceUrl);
       setupUrl.search = new URLSearchParams({ messengerTest: testId, account: route.account_id, location: route.location_id });
