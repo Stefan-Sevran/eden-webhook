@@ -1,6 +1,6 @@
 // A bounded, single-process idempotency guard for Meta's at-least-once delivery.
 // A shared durable inbox is needed before running more than one web instance.
-function createMessengerProcessor({ pageId, handleText, includeAttachments = false, logger = console, now = Date.now }) {
+function createMessengerProcessor({ pageId, handleText, includeAttachments = false, includeQuickReplies = false, logger = console, now = Date.now }) {
   const completed = new Map();
   const inFlight = new Map();
   const conversationQueues = new Map();
@@ -61,7 +61,8 @@ function createMessengerProcessor({ pageId, handleText, includeAttachments = fal
         const previous = conversationQueues.get(conversationKey) || Promise.resolve();
         const task = previous.catch(() => {}).then(async () => {
           await handleText({ pageId, senderId, text: hasText ? text : "", messageId,
-            timestamp: event.timestamp, hasAttachment });
+            timestamp: event.timestamp, hasAttachment,
+            ...(includeQuickReplies && { quickReply: event.message.quick_reply?.payload }) });
           completed.set(key, now());
           pruneCompleted();
         });

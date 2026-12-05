@@ -1055,10 +1055,44 @@ test("appointment attendance and feedback commands bypass the language model and
     return true;
   };
   const messenger = original({pages: new Map([[pageId, {...page, selfService: true}]])});
-  await messenger.processPayload(payload("attend-reminder", "ATTEND abcdef123456-1794429002000"));
+  const tap = payload("attend-reminder", "I plan to attend");
+  tap.entry[0].messaging[0].message.quick_reply = { payload: "ATTEND abcdef123456-1794429002000" };
+  await messenger.processPayload(tap);
+  await messenger.processPayload(tap);
   await messenger.processPayload(payload("rate-visit", "RATE abcdef123456-1794429002000 4", timestamp + 100));
   assert.deepEqual(calls.map(call => [call.type, call.score]), [["attend", null], ["rate", 4]]);
   assert.equal(f.cases.size, 0);
   assert.match(f.sends[0].message.text, /plan to attend/);
   assert.match(f.sends[1].message.text, /sharing your feedback/);
+});
+
+test("automatic Messenger delivery sends a versioned attendance button and skips outdated jobs", async () => {
+  const f = fixture();
+  f.route.status = "connected";
+  let isCurrent = true;
+  const results = [];
+  f.ledger.claimMessengerDelivery = async () => ({
+    account_id: accountId, location_id: locationId, page_id: pageId, sender_id: sender,
+    event_key: "abcdef123456" + "0".repeat(52), version: 1794429002000,
+    kind: "confirmation", service: "Braces", appointment_at: "2026-11-09T07:00:00Z", timezone: "Asia/Manila"
+  });
+  f.ledger.messengerDeliveryStillDue = async () => isCurrent;
+  f.ledger.resolveMessengerDelivery = async (_, state) => results.push(state);
+  const messenger = f.make({
+    resolveSelfServicePage: async () => ({ ...page, selfService: true }),
+    getStoredPageToken: async () => "page-key"
+  });
+  const enabledSince = "2026-11-05T00:00:00Z";
+  await messenger.deliverAppointment(locationId, enabledSince);
+  isCurrent = false;
+  await messenger.deliverAppointment(locationId, enabledSince);
+  isCurrent = true;
+  f.failSend();
+  await messenger.deliverAppointment(locationId, enabledSince);
+  assert.equal(f.sends.length, 2);
+  assert.match(f.sends[0].message.text, /Braces is confirmed for Monday, November 9.*3:00 PM/);
+  assert.deepEqual(f.sends[0].message.quick_replies, [{
+    content_type: "text", title: "I plan to attend", payload: "ATTEND abcdef123456-1794429002000"
+  }]);
+  assert.deepEqual(results, ["sent", "skipped", "needs_review"]);
 });

@@ -881,7 +881,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     }
   }
 
-  async function handleText(page, { pageId, senderId, messageId, text, timestamp, hasAttachment }) {
+  async function handleText(page, { pageId, senderId, messageId, text, timestamp, hasAttachment, quickReply }) {
     const received = Number(timestamp);
     if (typeof senderId !== "string" || !pageNumber.test(senderId) ||
         typeof messageId !== "string" || messageId.length > 300 || !Number.isFinite(received) ||
@@ -900,8 +900,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const eventKey = outcomeKey("clinic_messenger_turn", conversationKey, testId || messageId);
     let turn = await ledger.messengerTurn(eventKey);
     let customerMessage = "";
+    const attendanceTap = typeof quickReply === "string" &&
+      /^ATTEND [a-f0-9]{12}-\d{13}$/.test(quickReply);
+    const responseText = attendanceTap ? quickReply : text.trim();
     const visitResponse = page.selfService && !testId && !hasAttachment &&
-      text.trim().match(/^(ATTEND|RATE)\s+([a-f0-9]{12})-(\d{13})(?:\s+([1-5]))?[.!]?$/i);
+      responseText.match(/^(ATTEND|RATE)\s+([a-f0-9]{12})-(\d{13})(?:\s+([1-5]))?[.!]?$/i);
     if (!turn && visitResponse) {
       const [, action, reference, version, score] = visitResponse;
       const type = action.toLowerCase();
@@ -1076,7 +1079,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
 
   function registerPage(pageId, page) {
     processors.set(pageId, createMessengerProcessor({
-      pageId, now, logger, includeAttachments: true, handleText: event => handleText(page, event)
+      pageId, now, logger, includeAttachments: true, includeQuickReplies: true, handleText: event => handleText(page, event)
     }));
   }
   for (const [pageId, page] of pages) registerPage(pageId, page);
@@ -1096,14 +1099,84 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const page = await resolveSelfServicePage(id);
       if (!page) return;
       const processor = createMessengerProcessor({
-        pageId: id, now, logger, includeAttachments: true, handleText: event => handleText(page, event)
+        pageId: id, now, logger, includeAttachments: true, includeQuickReplies: true, handleText: event => handleText(page, event)
       });
       return processor.processPayload({ object: "page", entry });
     }));
     if (results.some(result => result.status === "rejected")) throw Error("Clinic Messenger processing failed");
   }
 
-  return { processPayload, verifyPage, verifyPageIdentity, listManagedPages, getPageToken, registerPage, commentGraph };
+  async function deliverAppointment(locationId, enabledSince) {
+    const job = await ledger.claimMessengerDelivery(locationId, enabledSince);
+    if (!job) return;
+    let state = "needs_review";
+    try {
+      const page = await resolveSelfServicePage?.(job.page_id);
+      if (page?.accountId !== job.account_id || page?.locationId !== locationId) {
+        state = "skipped";
+        return;
+      }
+      const route = await ledger.messengerLocation(job.page_id, page);
+      if (route?.status !== "connected") {
+        state = "skipped";
+        return;
+      }
+      const pageToken = await getStoredPageToken?.(job.page_id, { ...route, selfService: true });
+      if (!pageToken) return;
+      const date = new Intl.DateTimeFormat("en-US", {
+        timeZone: job.timezone, weekday: "long", month: "long", day: "numeric",
+        hour: "numeric", minute: "2-digit", timeZoneName: "short"
+      }).format(new Date(job.appointment_at));
+      const appointment = job.service ? "Your appointment for " + job.service : "Your appointment";
+      const text = job.kind === "reminder"
+        ? "A quick reminder about your " + (job.service ? job.service + " appointment" : "appointment") +
+          " on " + date + "."
+        : appointment + " is confirmed for " + date + ".";
+      const message = {
+        text: text + " If you need to change the time, contact the clinic in this chat.",
+        quick_replies: [{
+          content_type: "text", title: "I plan to attend",
+          payload: "ATTEND " + job.event_key.slice(0, 12) + "-" + job.version
+        }]
+      };
+      if (!await ledger.messengerDeliveryStillDue(job, enabledSince)) {
+        state = "skipped";
+        return;
+      }
+      const result = await graph(job.page_id + "/messages", { pageToken }, {
+        recipient: { id: job.sender_id }, messaging_type: "UPDATE", message
+      });
+      if (result.message_id) state = "sent";
+    } catch {
+      logger.warn("Messenger appointment delivery requires review");
+    } finally {
+      await ledger.resolveMessengerDelivery(job, state);
+    }
+  }
+
+  const deliveryLocation = process.env.CLINIC_MESSENGER_DELIVERY_LOCATION;
+  const deliveryStart = Date.parse(process.env.CLINIC_MESSENGER_DELIVERY_START_AT);
+  if (process.env.RENDER_SERVICE_NAME === "eden-webhook-staging" &&
+      resolveSelfServicePage && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(deliveryLocation) &&
+      Number.isFinite(deliveryStart)) {
+    const enabledSince = new Date(deliveryStart).toISOString();
+    let dispatching = false;
+    const tick = async () => {
+      if (dispatching) return;
+      dispatching = true;
+      try {
+        await deliverAppointment(deliveryLocation, enabledSince);
+      } catch {
+        logger.warn("Messenger appointment delivery check failed");
+      } finally {
+        dispatching = false;
+      }
+    };
+    setInterval(tick, 60_000).unref();
+    setImmediate(tick).unref();
+  }
+
+  return { processPayload, deliverAppointment, verifyPage, verifyPageIdentity, listManagedPages, getPageToken, registerPage, commentGraph };
 }
 
 module.exports = { createClinicMessenger, parseClinicPages, pageNumber };

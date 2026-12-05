@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
+const { outcomeKey } = require("../outcome-ledger");
 const { resolve } = require("node:path");
 const { PGlite } = require("@electric-sql/pglite");
 const { btree_gist } = require("@electric-sql/pglite/contrib/btree_gist");
@@ -38,14 +39,16 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       create table public.clinic_visit_completions (
         event_key text primary key, account_id uuid, location_id uuid, appointment_at timestamptz, completed_at timestamptz
       );
+      create table public.clinic_messenger_turns (conversation_key text, received_at timestamptz);
       create view public.clinic_followup_states as
-        select distinct on (event_key) event_key, account_id, location_id, created_at,
+        select distinct on (event_key) event_key, account_id, location_id, created_at, appointment_at,
           case when action in ('rescheduled','restored') then 'booked' else action end as action
         from public.clinic_followup_actions order by event_key, created_at desc, id desc;
      `);
     for (const path of ["sql/clinic-native-calendar.sql", "supabase/migrations/20261205133000_clinic_workspace_calendar.sql",
       "supabase/migrations/20261205145000_allow_agreed_inquiry_bookings.sql",
-      "supabase/migrations/20261205174000_messenger_visit_responses.sql"]) {
+      "supabase/migrations/20261205174000_messenger_visit_responses.sql",
+      "supabase/migrations/20261205181000_clinic_messenger_delivery.sql"]) {
       await db.exec(readFileSync(resolve(__dirname, "..", path), "utf8"));
     }
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
@@ -128,6 +131,38 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     assert.equal(await attendance(), 0);
     await db.exec("reset role");
     assert.equal(await response("654321", "attend", null), false);
+    const thread = outcomeKey("clinic_messenger_thread", account, location, "123456", "654321");
+    const due = async () => (await db.query(
+      "select kind from public.clinic_messenger_due_deliveries($1, now() - interval '2 days', $2)",
+      [location, key])).rows.map(row => row.kind);
+    const claim = async () => (await db.query(
+      "select * from public.claim_clinic_messenger_delivery($1, now() - interval '2 days')",
+      [location])).rows.length;
+    const setRelativeTime = async (hoursAhead, minutesSinceBooking) => {
+      await db.query(`with action as (
+        update public.clinic_followup_actions set appointment_at = now() + $2 * interval '1 hour',
+          created_at = now() - $3 * interval '1 minute' where event_key = $1 and action = 'rescheduled'
+        returning appointment_at
+      )
+      update public.clinic_native_calendar_entries set starts_at = action.appointment_at,
+        ends_at = action.appointment_at + interval '30 minutes' from action where source_event_key = $1`,
+      [key, hoursAhead, minutesSinceBooking]);
+    };
+    await db.query("update public.clinic_followup_actions set created_at = now() - interval '2 days' where event_key = $1 and action = 'booked'", [key]);
+    await setRelativeTime(32, 1);
+    assert.deepEqual(await due(), []);
+    await db.query("insert into public.clinic_messenger_turns values ($1, now() - interval '2 minutes')", [thread]);
+    assert.deepEqual(await due(), ["confirmation"]);
+    assert.equal(await claim(), 1);
+    assert.equal(await claim(), 0);
+    await setRelativeTime(47, 25 * 60);
+    assert.deepEqual(await due(), ["reminder"]);
+    assert.equal(await claim(), 1);
+    await db.query("update public.clinic_native_calendar_entries set cancelled = true where source_event_key = $1", [key]);
+    assert.deepEqual(await due(), []);
+    await db.query("update public.clinic_native_calendar_entries set cancelled = false where source_event_key = $1", [key]);
+    await db.exec("update public.clinic_messenger_turns set received_at = now() - interval '25 hours'");
+    assert.deepEqual(await due(), []);
     // Model a completed historical visit without waiting for the live clock.
     const retro = await db.query(`update public.clinic_followup_actions
       set appointment_at = now() - interval '4 hours'

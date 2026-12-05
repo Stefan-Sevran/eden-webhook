@@ -466,6 +466,32 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     });
   }
 
+  async function claimMessengerDelivery(locationId, enabledSince) {
+    const [job] = await database("rpc/claim_clinic_messenger_delivery", {
+      method: "POST", body: JSON.stringify({ p_location: locationId, p_enabled_since: enabledSince })
+    });
+    return job;
+  }
+
+  async function messengerDeliveryStillDue(job, enabledSince) {
+    const due = await database("rpc/clinic_messenger_due_deliveries", {
+      method: "POST", body: JSON.stringify({
+        p_location: job.location_id, p_enabled_since: enabledSince, p_event: job.event_key
+      })
+    });
+    return due.some(current => current.revision === job.revision && current.kind === job.kind &&
+      current.page_id === job.page_id && current.sender_id === job.sender_id);
+  }
+
+  function resolveMessengerDelivery(job, state) {
+    const filters = new URLSearchParams({
+      event_key: "eq." + job.event_key, revision: "eq." + job.revision, kind: "eq." + job.kind, state: "eq.claimed"
+    });
+    return database("clinic_messenger_deliveries?" + filters, {
+      method: "PATCH", body: JSON.stringify({ state, resolved_at: new Date().toISOString() })
+    });
+  }
+
   async function amendMessengerRequest(route, pageId, senderId, targetKey, changeKey, draft) {
     return database("rpc/amend_untouched_messenger_request", {
       method: "POST", body: JSON.stringify({
@@ -616,6 +642,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     commentDraftForReview, transitionCommentDraft,
     saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,
     updateMessengerSetup, touchMessengerTestConnection, activateMessengerSelfService, saveMessengerPageChoice, messengerPageChoice,
+    claimMessengerDelivery, messengerDeliveryStillDue, resolveMessengerDelivery,
     messengerCase, recordMessengerVisitResponse, amendMessengerRequest, messengerTurn, recentMessengerTurn, prepareMessengerTurn, updateMessengerTurn };
 }
 
