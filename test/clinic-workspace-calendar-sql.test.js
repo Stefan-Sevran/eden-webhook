@@ -24,7 +24,7 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       create table public.clinic_memberships (account_id uuid not null, user_id uuid not null, role text);
       create table public.clinic_outcomes (
         event_key text primary key, account_id uuid, location_id uuid, clinic_id text,
-        kind text, channel text, status text, summary text, details jsonb
+        kind text, channel text, status text, summary text, details jsonb, notification_state text
       );
       create table public.clinic_followup_actions (
         id uuid default gen_random_uuid() primary key,
@@ -53,7 +53,8 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       "supabase/migrations/20261205181000_clinic_messenger_delivery.sql",
       "supabase/migrations/20261205190000_messenger_patient_reschedule.sql",
       "supabase/migrations/20261206044240_harborlight_visit_followup.sql",
-      "supabase/migrations/20261206053211_messenger_patient_checkin.sql"]) {
+      "supabase/migrations/20261206053211_messenger_patient_checkin.sql",
+      "supabase/migrations/20261206063345_save_manual_booking_in_eden_calendar.sql"]) {
       await db.exec(readFileSync(resolve(__dirname, "..", path), "utf8"));
     }
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
@@ -265,6 +266,26 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       returning floor(extract(epoch from latest.created_at) * 1000)::bigint as version`, [moveKey, minutesAgo])).rows[0].version;
     await setCheckinTime(119);
     assert.deepEqual(await claimFeedback(', true, true'), []);
+    const createManual = async (submission, localTime) => (await db.query(
+      "select public.create_manual_clinic_booking($1,$2,$3,'Calendar test patient','Consultation',$4) as key",
+      [account,location,submission,localTime])).rows[0].key;
+    const submission = "10000000-0000-4000-8000-000000000001";
+    const overlap = "10000000-0000-4000-8000-000000000002";
+    await authenticate(outsider);
+    await assert.rejects(createManual(submission,"2099-12-28 11:00"),{code:"42501"});
+    await authenticate(owner);
+    const manualKey = await createManual(submission,"2099-12-28 11:00");
+    assert.equal(await createManual(submission,"2099-12-28 11:00"),manualKey);
+    await assert.rejects(createManual(submission,"2099-12-28 12:00"),{code:"22023"});
+    await assert.rejects(createManual(overlap,"2099-12-28 11:15"),{code:"23505"});
+    await db.exec("reset role");
+    const manual = await db.query(`select e.channel, f.action,
+      extract(epoch from c.ends_at - c.starts_at)::integer as duration
+      from public.clinic_outcomes e join public.clinic_followup_states f on f.event_key=e.event_key
+      join public.clinic_native_calendar_entries c on c.source_event_key=e.event_key
+      where e.event_key=$1`,[manualKey]);
+    assert.deepEqual(manual.rows,[{channel:"staff_booking",action:"booked",duration:1800}]);
+    assert.equal((await db.query("select * from public.clinic_outcomes where summary='Staff booking'")).rowCount,1);
     const checkinVersion = await setCheckinTime(120);
     const checkinReply = async (sender, action, score = null, version = checkinVersion) => (await db.query(
       "select public.record_messenger_visit_response($1,$2,'123456',$3,$4,$5,$6,$7) as saved",
