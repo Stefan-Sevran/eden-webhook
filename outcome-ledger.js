@@ -440,16 +440,18 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     return row?.token_ciphertext ?? null;
   }
 
-  async function messengerCase(route, eventKey, pageId, senderId) {
+  async function messengerCase(route, eventKey, pageId, senderId, { byReference = false } = {}) {
+    if (byReference && !/^[0-9a-f]{12}$/.test(eventKey)) return null;
     const params = new URLSearchParams({
-      select: "event_key,kind,details,occurred_at", event_key: `eq.${eventKey}`, account_id: `eq.${route.account_id}`,
+      select: "event_key,kind,details,occurred_at", event_key: byReference ? `like.${eventKey}*` : `eq.${eventKey}`, account_id: `eq.${route.account_id}`,
       location_id: `eq.${route.location_id}`, channel: "eq.facebook_messenger",
-      "details->>pageId": `eq.${pageId}`, "details->>senderId": `eq.${senderId}`, limit: "1"
+      "details->>pageId": `eq.${pageId}`, "details->>senderId": `eq.${senderId}`, limit: byReference ? "2" : "1"
     });
-    const [row] = await database(`clinic_outcomes?${params}`);
-    if (!row) return null;
+    const [row, ambiguous] = await database(`clinic_outcomes?${params}`);
+    if (!row || ambiguous) return null;
     const scoped = new URLSearchParams({
-      select: "action,recorded_action,appointment_at", event_key: `eq.${eventKey}`,
+      select: byReference ? "action,recorded_action,appointment_at,created_at" : "action,recorded_action,appointment_at",
+      event_key: `eq.${row.event_key}`,
       account_id: `eq.${route.account_id}`, location_id: `eq.${route.location_id}`, limit: "1"
     });
     const [staffAction] = await database(`clinic_followup_states?${scoped}`);

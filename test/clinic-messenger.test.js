@@ -1071,12 +1071,43 @@ test("appointment attendance and feedback commands bypass the language model and
   assert.deepEqual(calls.map(call => [call.type, call.score]),
     [["attend", null], ["rate", 4], ["rate", 5], ["visited", null], ["missed", null]]);
   assert.equal(f.cases.size, 0);
-  assert.match(f.sends[0].message.text, /plan to attend/);
+  assert.match(f.sends[0].message.text, /coming|plan to attend|planning to come in/);
   assert.match(f.sends[1].message.text, /sharing your feedback/);
   assert.match(f.sends[2].message.text, /sharing your feedback/);
   assert.equal(f.sends[3].message.quick_replies.length, 5);
   assert.match(f.sends[4].message.text, /book another visit/);
   assert.equal(f.sends[4].message.quick_replies, undefined);
+});
+
+test("attendance replies vary and use the current booking’s name, language and clinic-local day", async () => {
+  const f = fixture();
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  const reference = "abcdef123456", version = timestamp - 1000;
+  const booking = {
+    details: { patientName: "Ana Reyes", replyLanguage: "ceb" },
+    staffAction: { action: "booked", created_at: new Date(version).toISOString(),
+      appointment_at: "2026-11-06T16:30:00Z" }
+  };
+  f.ledger.recordMessengerVisitResponse = async () => true;
+  f.ledger.messengerCase = async (route, ref, page, candidate, opts) => {
+    assert.deepEqual([route.location_id, ref, page, candidate, opts], [locationId, reference, pageId, sender, { byReference: true }]);
+    return booking;
+  };
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  for (let i = 0; i < 3; i++) {
+    await messenger.processPayload(payload("varied-attendance-" + i, "ATTEND " + reference + "-" + version, timestamp + i));
+  }
+  const replies = f.sends.map(send => send.message.text);
+  assert.equal(new Set(replies).size, 3);
+  assert.ok(replies.some(reply => reply.includes("Salamat, Ana!")));
+  assert.ok(replies.some(reply => reply.includes("Kita ta ugma!")));
+  assert.ok(replies.every(reply => !reply.includes("Reyes")));
+  booking.details.bookingFor = "daughter";
+  booking.staffAction.appointment_at = "2026-11-08T05:00:00Z";
+  await messenger.processPayload(payload("family-attendance", "ATTEND " + reference + "-" + version, timestamp + 3));
+  assert.doesNotMatch(f.sends.at(-1).message.text, /Ana|ugma/);
+  assert.equal(f.modelInputs.length, 0);
 });
 
 test("automatic Messenger delivery sends a versioned attendance button and skips outdated jobs", async () => {

@@ -64,6 +64,52 @@ const followupTitles = {
 const asksBookingStatus = /^(?:hi[, ]+)?(?:(?:am i|are we|is (?:my |the |our )?(?:appointment|booking|visit|request)|has (?:my |the |our )?(?:appointment|booking|visit|request) been)\s+(?:booked|confirmed)|(?:did|have) (?:you|they|the clinic) (?:book|confirm|booked|confirmed))\b/i;
 const directBookingRequest = /\b(?:(?:can|could|may) (?:i|we) (?:(?:just|simply) )?(?:book|make (?:a booking|an appointment)|schedule|come in)|i (?:w?ant|need) to (?:book|schedule)|i(?:'d|’d| would) like to (?:book|schedule|come in)|i can book|please (?:book|schedule))\b/i;
 
+const attendanceCopy = {
+  en: {
+    replies: [
+      name => "Thanks" + name + "! I’ve let the clinic know you’re coming.",
+      name => "Thanks for confirming" + name + ". The clinic knows you plan to attend.",
+      () => "Got it. I’ve noted that you’re planning to come in."
+    ],
+    tomorrow: " We look forward to welcoming you tomorrow."
+  },
+  tl: {
+    replies: [
+      name => "Salamat" + name + "! Naipaalam ko na sa clinic na pupunta ka.",
+      name => "Salamat sa pag-confirm" + name + ". Alam na ng clinic na darating ka.",
+      () => "Sige, naitala ko na na balak mong pumunta."
+    ],
+    tomorrow: " Kita-kita tayo bukas!"
+  },
+  ceb: {
+    replies: [
+      name => "Salamat" + name + "! Gipahibalo na nako ang clinic nga moanhi ka.",
+      name => "Salamat sa pag-confirm" + name + ". Kahibalo na ang clinic nga moanhi ka.",
+      () => "Sige, naitala na nako nga plano kang moanhi."
+    ],
+    tomorrow: " Kita ta ugma!"
+  }
+};
+
+function attendanceAcknowledgment(booking, previous, eventKey, version, timeZone, received) {
+  const current = booking?.staffAction?.action === "booked" &&
+    Date.parse(booking.staffAction.created_at) === version &&
+    Date.parse(booking.staffAction.appointment_at) > received;
+  const details = current ? booking.details : null;
+  const language = details?.replyLanguage || previous?.replyLanguage;
+  const replyLanguage = language === "tl" || language === "ceb" ? language : "en";
+  const copy = attendanceCopy[replyLanguage];
+  const lastVariant = previous?.visitResponse?.attendanceVariant;
+  const attendanceVariant = Number.isInteger(lastVariant)
+    ? (lastVariant + 1) % copy.replies.length : parseInt(eventKey.slice(0, 8), 16) % copy.replies.length;
+  const firstName = !details?.bookingFor && typeof details?.patientName === "string"
+    ? details.patientName.trim().split(/\s+/)[0] : "";
+  const name = firstName && /^[\p{L}\p{M}][\p{L}\p{M}’'-]{0,29}$/u.test(firstName) ? ", " + firstName : "";
+  const tomorrow = current && timeZone && attendanceVariant !== 0 &&
+    calendarDay("today", timeZone, Date.parse(booking.staffAction.appointment_at)) === calendarDay("tomorrow", timeZone, received);
+  return { reply: copy.replies[attendanceVariant](name) + (tomorrow ? copy.tomorrow : ""), replyLanguage, attendanceVariant };
+}
+
 const bookingMessages = {
   ceb: {
     invalidDate: time => "Dili magtugma ang adlaw ug petsa. Unsang petsaha ang gamiton para sa " + time + "?",
@@ -1127,19 +1173,33 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const saved = await ledger.recordMessengerVisitResponse(route, pageId, senderId, {
         type, reference: reference.toLowerCase(), version: Number(version), score: score ? Number(score) : null
       });
+      let acknowledgment;
+      if (saved && type === "attend") {
+        let booking, previous;
+        try {
+          [booking, previous] = await Promise.all([
+            ledger.messengerCase(route, reference.toLowerCase(), pageId, senderId, { byReference: true }),
+            ledger.recentMessengerTurn(conversationKey)
+          ]);
+        } catch {
+          logger.warn("Clinic Messenger attendance reply context unavailable");
+        }
+        const recent = previous && Date.parse(previous.received_at) > received - day ? previous.draft : null;
+        acknowledgment = attendanceAcknowledgment(booking, recent, eventKey, Number(version), route.location.timezone, received);
+      }
       const acknowledgments = {
-        attend: "Thanks. I’ve let the clinic know you plan to attend.",
         rate: "Thanks for sharing your feedback with the clinic.",
         visited: "Thanks for letting us know. How was your visit? You can leave a private rating from 1 (poor) to 5 (excellent).",
         missed: "Thanks for letting us know. If you’d like to book another visit, reply with a day or time that works for you."
       };
-      const reply = saved ? acknowledgments[type] :
+      const reply = saved ? acknowledgment?.reply || acknowledgments[type] :
         "I couldn’t apply that reply to a current appointment or feedback request. You can ask the clinic here.";
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
-        draft: { intent: "answer", reply,
+        draft: { intent: "answer", reply, ...(acknowledgment && { replyLanguage: acknowledgment.replyLanguage }),
           ...(saved && type === "visited" && { quickReplies: ratingButtons(reference, version) }), visitResponse: {
-          type, accepted: Boolean(saved), source: visitResponseTap ? "quick_reply" : "text"
+          type, accepted: Boolean(saved), source: visitResponseTap ? "quick_reply" : "text",
+          ...(acknowledgment && { attendanceVariant: acknowledgment.attendanceVariant })
         } }, case_key: null
       });
     }
@@ -1254,6 +1314,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           ...(isCalendarPilot && { demo: true }),
           service: turn.draft.service, requestedTime: turn.draft.requestedTime,
           ...(turn.draft.patientName ? { patientName: turn.draft.patientName } : {}),
+          ...(turn.draft.replyLanguage ? { replyLanguage: turn.draft.replyLanguage } : {}),
           ...(turn.draft.backupRequestedTime ? { backupRequestedTime: turn.draft.backupRequestedTime } : {}),
           ...(turn.draft.bookingFor ? { bookingFor: turn.draft.bookingFor } : {}),
           ...(requestAction ? { messengerRequestAction: requestAction } : {}),
