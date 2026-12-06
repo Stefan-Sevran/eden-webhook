@@ -1060,10 +1060,14 @@ test("appointment attendance and feedback commands bypass the language model and
   await messenger.processPayload(tap);
   await messenger.processPayload(tap);
   await messenger.processPayload(payload("rate-visit", "RATE abcdef123456-1794429002000 4", timestamp + 100));
-  assert.deepEqual(calls.map(call => [call.type, call.score]), [["attend", null], ["rate", 4]]);
+  const rating = payload("rate-visit-tap", "5", timestamp + 200);
+  rating.entry[0].messaging[0].message.quick_reply = { payload: "RATE abcdef123456-1794429002000 5" };
+  await messenger.processPayload(rating);
+  assert.deepEqual(calls.map(call => [call.type, call.score]), [["attend", null], ["rate", 4], ["rate", 5]]);
   assert.equal(f.cases.size, 0);
   assert.match(f.sends[0].message.text, /plan to attend/);
   assert.match(f.sends[1].message.text, /sharing your feedback/);
+  assert.match(f.sends[2].message.text, /sharing your feedback/);
 });
 
 test("automatic Messenger delivery sends a versioned attendance button and skips outdated jobs", async () => {
@@ -1071,10 +1075,11 @@ test("automatic Messenger delivery sends a versioned attendance button and skips
   f.route.status = "connected";
   let isCurrent = true;
   const results = [];
+  let kind = "confirmation";
   f.ledger.claimMessengerDelivery = async () => ({
     account_id: accountId, location_id: locationId, page_id: pageId, sender_id: sender,
     event_key: "abcdef123456" + "0".repeat(52), version: 1794429002000,
-    kind: "confirmation", service: "Braces", appointment_at: "2026-11-09T07:00:00Z", timezone: "Asia/Manila"
+    kind, service: "Braces", appointment_at: "2026-11-09T07:00:00Z", timezone: "Asia/Manila"
   });
   f.ledger.messengerDeliveryStillDue = async () => isCurrent;
   f.ledger.resolveMessengerDelivery = async (_, state) => results.push(state);
@@ -1084,17 +1089,22 @@ test("automatic Messenger delivery sends a versioned attendance button and skips
   });
   const enabledSince = "2026-11-05T00:00:00Z";
   await messenger.deliverAppointment(locationId, enabledSince);
+  kind = "feedback";
+  await messenger.deliverAppointment(locationId, enabledSince);
   isCurrent = false;
   await messenger.deliverAppointment(locationId, enabledSince);
   isCurrent = true;
   f.failSend();
   await messenger.deliverAppointment(locationId, enabledSince);
-  assert.equal(f.sends.length, 2);
+  assert.equal(f.sends.length, 3);
   assert.match(f.sends[0].message.text, /Braces is confirmed for Monday, November 9.*3:00 PM/);
   assert.deepEqual(f.sends[0].message.quick_replies, [{
     content_type: "text", title: "I plan to attend", payload: "ATTEND abcdef123456-1794429002000"
   }]);
-  assert.deepEqual(results, ["sent", "skipped", "needs_review"]);
+  assert.match(f.sends[1].message.text, /private rating/);
+  assert.deepEqual(f.sends[1].message.quick_replies.map(item => item.payload),
+    [1, 2, 3, 4, 5].map(score => "RATE abcdef123456-1794429002000 " + score));
+  assert.deepEqual(results, ["sent", "sent", "skipped", "needs_review"]);
 });
 
 test("Harborlight rejects a weekday/date mismatch, keeps the name, and accepts a different time the same day", async () => {
@@ -1214,13 +1224,13 @@ test("patient rescheduling offers signed times and accepts a choice only from th
       calls.push(input);
       const booking = { service: "Cleaning", timezone: "Asia/Manila", reference: "abcdef123456", version: timestamp };
       return input.slot ? { ...booking, status: "moved", starts_at: slot, version: timestamp + 500 }
-        : { ...booking, status: "options", slots: [slot] };
+        : { ...booking, status: "options", slots: [slot], more_days: !input.otherDays };
     };
     const messenger = f.make({pages: new Map([[pageId, {...page, selfService: true}]])});
     await messenger.processPayload(payload("patient-options", "Reschedule cleaning"));
     assert.deepEqual(calls, [{service:"cleaning"}]);
     assert.match(f.sends.at(-1).message.text, /current time stays booked/);
-    const [option] = f.sends.at(-1).message.quick_replies;
+    const [option, moreDays] = f.sends.at(-1).message.quick_replies;
     assert.ok(option.title.length <= 20);
     const tap = (mid, senderId) => {
       const message = payload(mid, option.title, timestamp + 200);
@@ -1237,6 +1247,11 @@ test("patient rescheduling offers signed times and accepts a choice only from th
     assert.equal(calls[1].slot, "2026-11-09T07:00:00.000Z");
     assert.match(f.sends.at(-1).message.text, /has moved to Monday, Nov 9.*3:00 PM/);
     assert.equal(f.sends.at(-1).message.quick_replies[0].payload, "ATTEND abcdef123456-" + (timestamp + 500));
+    const more = payload("more-days", moreDays.title, timestamp + 300);
+    more.entry[0].messaging[0].message.quick_reply = {payload: moreDays.payload};
+    await messenger.processPayload(more);
+    assert.deepEqual(calls[2], {reference:"abcdef123456", version:timestamp, otherDays:true});
+    assert.equal(f.sends.at(-1).message.quick_replies.length, 1);
     assert.equal(f.cases.size, 0);
   } finally {
     for (const [key, value] of [["RENDER_SERVICE_NAME", previousService], ["CLINIC_MESSENGER_RESCHEDULE_LOCATION", previousLocation]]) {

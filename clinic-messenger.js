@@ -1037,13 +1037,13 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
 
   async function patientReschedule(route, pageId, senderId, thread, eventKey, text, payload) {
     if (!patientRescheduleEnabled(route.location_id)) return null;
-    const open = typeof payload === "string" && payload.match(/^RESCHEDULE ([a-f0-9]{12})-(\d{13})$/);
+    const open = typeof payload === "string" && payload.match(/^(RESCHEDULE|MORE_DAYS) ([a-f0-9]{12})-(\d{13})$/);
     const pick = typeof payload === "string" &&
       payload.match(/^MOVE ([a-f0-9]{12})-(\d{13})-(\d{13})-(\d{13}) ([a-f0-9]{64})$/);
     const request = text.trim().match(/^(?:please )?(?:reschedule|change (?:the )?time)(?: (?:my )?([\p{L}][\p{L} -]{0,59}?)(?: appointment)?)?[.!?]*$/iu);
     if (!open && !pick && !request) return null;
 
-    const input = open ? { reference: open[1], version: Number(open[2]) } :
+    const input = open ? { reference: open[2], version: Number(open[3]), otherDays: open[1] === "MORE_DAYS" } :
       request && !pick && request[1] && !/^(?:appointment|booking|visit)$/i.test(request[1]) ? { service: request[1] } : {};
     if (pick) {
       const [, reference, version, starts, expiry, signature] = pick;
@@ -1068,6 +1068,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       });
       const slots = result.slots.map(slot => format(slot, { weekday: "short", month: "short", day: "numeric",
         hour: "numeric", minute: "2-digit", timeZoneName: "short" }));
+      if (result.more_days) {
+        quickReplies.push({ content_type: "text", title: "More days",
+          payload: "MORE_DAYS " + result.reference + "-" + result.version });
+      }
       return { reply: "Choose a new time for your " + result.service + " appointment. Your current time stays booked until your choice is confirmed.\n" +
         slots.join("\n"), quickReplies };
     }
@@ -1106,9 +1110,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const eventKey = outcomeKey("clinic_messenger_turn", conversationKey, testId || messageId);
     let turn = await ledger.messengerTurn(eventKey);
     let customerMessage = "";
-    const attendanceTap = typeof quickReply === "string" &&
-      /^ATTEND [a-f0-9]{12}-\d{13}$/.test(quickReply);
-    const responseText = attendanceTap ? quickReply : text.trim();
+    const visitResponseTap = typeof quickReply === "string" &&
+      /^(?:ATTEND [a-f0-9]{12}-\d{13}|RATE [a-f0-9]{12}-\d{13} [1-5])$/.test(quickReply);
+    const responseText = visitResponseTap ? quickReply : text.trim();
     const visitResponse = page.selfService && !testId && !hasAttachment &&
       responseText.match(/^(ATTEND|RATE)\s+([a-f0-9]{12})-(\d{13})(?:\s+([1-5]))?[.!]?$/i);
     if (!turn && visitResponse) {
@@ -1123,7 +1127,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
         draft: { intent: "answer", reply, visitResponse: {
-          type, accepted: Boolean(saved), source: attendanceTap ? "quick_reply" : "text"
+          type, accepted: Boolean(saved), source: visitResponseTap ? "quick_reply" : "text"
         } }, case_key: null
       });
     }
@@ -1353,7 +1357,13 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         text: text + " If you need to change the time, contact the clinic in this chat.",
         quick_replies: [attendanceButton(job.event_key.slice(0, 12), job.version)]
       };
-      if (patientRescheduleEnabled(locationId)) {
+      if (job.kind === "feedback") {
+        message.text = "Thanks for visiting. How was your experience? Choose a private rating from 1 (poor) to 5 (excellent).";
+        const reference = job.event_key.slice(0, 12) + "-" + job.version;
+        message.quick_replies = [1, 2, 3, 4, 5].map(score => ({
+          content_type: "text", title: String(score), payload: "RATE " + reference + " " + score
+        }));
+      } else if (patientRescheduleEnabled(locationId)) {
         const options = await ledger.messengerPatientReschedule(route, job.page_id, job.sender_id, {
           reference: job.event_key.slice(0, 12), version: job.version
         }).catch(() => null);

@@ -471,14 +471,17 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
       method: "POST", body: JSON.stringify({
         p_account: route.account_id, p_location: route.location_id, p_page: pageId, p_sender: senderId,
         p_reference: input.reference ?? null, p_version: input.version ?? null, p_service: input.service ?? null,
-        p_event: input.eventKey ?? null, p_slot: input.slot ?? null
+        p_event: input.eventKey ?? null, p_slot: input.slot ?? null,
+        p_other_days: Boolean(input.otherDays)
       })
     });
   }
 
   async function claimMessengerDelivery(locationId, enabledSince) {
     const [job] = await database("rpc/claim_clinic_messenger_delivery", {
-      method: "POST", body: JSON.stringify({ p_location: locationId, p_enabled_since: enabledSince })
+      method: "POST", body: JSON.stringify({
+        p_location: locationId, p_enabled_since: enabledSince, p_include_feedback: true
+      })
     });
     return job;
   }
