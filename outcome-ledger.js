@@ -480,7 +480,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
   async function claimMessengerDelivery(locationId, enabledSince) {
     const [job] = await database("rpc/claim_clinic_messenger_delivery", {
       method: "POST", body: JSON.stringify({
-        p_location: locationId, p_enabled_since: enabledSince, p_include_feedback: true
+        p_location: locationId, p_enabled_since: enabledSince, p_include_feedback: true, p_include_checkin: true
       })
     });
     return job;

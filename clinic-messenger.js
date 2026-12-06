@@ -1031,6 +1031,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     return { content_type: "text", title: "I plan to attend", payload: "ATTEND " + reference + "-" + version };
   }
 
+  function ratingButtons(reference, version) {
+    return [1, 2, 3, 4, 5].map(score => ({
+      content_type: "text", title: String(score), payload: `RATE ${reference}-${version} ${score}`
+    }));
+  }
+
   function slotSignature(thread, choice) {
     return createHmac("sha256", appSecret).update(JSON.stringify(["messenger-reschedule", thread, choice])).digest("hex");
   }
@@ -1111,22 +1117,28 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     let turn = await ledger.messengerTurn(eventKey);
     let customerMessage = "";
     const visitResponseTap = typeof quickReply === "string" &&
-      /^(?:ATTEND [a-f0-9]{12}-\d{13}|RATE [a-f0-9]{12}-\d{13} [1-5])$/.test(quickReply);
+      /^(?:(?:ATTEND|VISITED|MISSED) [a-f0-9]{12}-\d{13}|RATE [a-f0-9]{12}-\d{13} [1-5])$/.test(quickReply);
     const responseText = visitResponseTap ? quickReply : text.trim();
     const visitResponse = page.selfService && !testId && !hasAttachment &&
-      responseText.match(/^(ATTEND|RATE)\s+([a-f0-9]{12})-(\d{13})(?:\s+([1-5]))?[.!]?$/i);
-    if (!turn && visitResponse) {
+      responseText.match(/^(ATTEND|RATE|VISITED|MISSED)\s+([a-f0-9]{12})-(\d{13})(?:\s+([1-5]))?[.!]?$/i);
+    if (!turn && visitResponse && (visitResponseTap || /^(ATTEND|RATE)$/i.test(visitResponse[1]))) {
       const [, action, reference, version, score] = visitResponse;
       const type = action.toLowerCase();
       const saved = await ledger.recordMessengerVisitResponse(route, pageId, senderId, {
         type, reference: reference.toLowerCase(), version: Number(version), score: score ? Number(score) : null
       });
-      const reply = saved
-        ? type === "attend" ? "Thanks. I’ve let the clinic know you plan to attend." : "Thanks for sharing your feedback with the clinic."
-        : "I couldn’t match that reply to a current appointment or feedback request. You can ask the clinic here.";
+      const acknowledgments = {
+        attend: "Thanks. I’ve let the clinic know you plan to attend.",
+        rate: "Thanks for sharing your feedback with the clinic.",
+        visited: "Thanks for letting us know. How was your visit? You can leave a private rating from 1 (poor) to 5 (excellent).",
+        missed: "Thanks for letting us know. If you’d like to book another visit, reply with a day or time that works for you."
+      };
+      const reply = saved ? acknowledgments[type] :
+        "I couldn’t apply that reply to a current appointment or feedback request. You can ask the clinic here.";
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
-        draft: { intent: "answer", reply, visitResponse: {
+        draft: { intent: "answer", reply,
+          ...(saved && type === "visited" && { quickReplies: ratingButtons(reference, version) }), visitResponse: {
           type, accepted: Boolean(saved), source: visitResponseTap ? "quick_reply" : "text"
         } }, case_key: null
       });
@@ -1359,10 +1371,14 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       };
       if (job.kind === "feedback") {
         message.text = "Thanks for visiting. How was your experience? Choose a private rating from 1 (poor) to 5 (excellent).";
+        message.quick_replies = ratingButtons(job.event_key.slice(0, 12), job.version);
+      } else if (job.kind === "checkin") {
         const reference = job.event_key.slice(0, 12) + "-" + job.version;
-        message.quick_replies = [1, 2, 3, 4, 5].map(score => ({
-          content_type: "text", title: String(score), payload: "RATE " + reference + " " + score
-        }));
+        message.text = "Were you able to make your appointment on " + date + "?";
+        message.quick_replies = [
+          { content_type: "text", title: "Yes, I attended", payload: "VISITED " + reference },
+          { content_type: "text", title: "No, I missed it", payload: "MISSED " + reference }
+        ];
       } else if (patientRescheduleEnabled(locationId)) {
         const options = await ledger.messengerPatientReschedule(route, job.page_id, job.sender_id, {
           reference: job.event_key.slice(0, 12), version: job.version

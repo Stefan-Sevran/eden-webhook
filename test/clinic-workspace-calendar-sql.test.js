@@ -52,7 +52,8 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       "supabase/migrations/20261205174000_messenger_visit_responses.sql",
       "supabase/migrations/20261205181000_clinic_messenger_delivery.sql",
       "supabase/migrations/20261205190000_messenger_patient_reschedule.sql",
-      "supabase/migrations/20261206044240_harborlight_visit_followup.sql"]) {
+      "supabase/migrations/20261206044240_harborlight_visit_followup.sql",
+      "supabase/migrations/20261206053211_messenger_patient_checkin.sql"]) {
       await db.exec(readFileSync(resolve(__dirname, "..", path), "utf8"));
     }
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
@@ -252,6 +253,38 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     assert.equal(await rating(1), true);
     assert.equal((await db.query("select details->'privateVisitFeedback'->>'score' as score from public.clinic_outcomes where event_key=$1",
       [key])).rows[0].score, "4");
+
+    const checkinThread = outcomeKey("clinic_messenger_thread", account, location, "123456", "654322");
+    await db.query("insert into public.clinic_messenger_turns values ($1, now() - interval '5 hours')", [checkinThread]);
+    const setCheckinTime = async minutesAgo => (await db.query(`with latest as (
+      update public.clinic_followup_actions set appointment_at=now() - ($2+30) * interval '1 minute'
+      where event_key=$1 and action='rescheduled' returning appointment_at, created_at
+    ) update public.clinic_native_calendar_entries c
+      set starts_at=latest.appointment_at, ends_at=latest.appointment_at + interval '30 minutes'
+      from latest where source_event_key=$1
+      returning floor(extract(epoch from latest.created_at) * 1000)::bigint as version`, [moveKey, minutesAgo])).rows[0].version;
+    await setCheckinTime(119);
+    assert.deepEqual(await claimFeedback(', true, true'), []);
+    const checkinVersion = await setCheckinTime(120);
+    const checkinReply = async (sender, action, score = null, version = checkinVersion) => (await db.query(
+      "select public.record_messenger_visit_response($1,$2,'123456',$3,$4,$5,$6,$7) as saved",
+      [account, location, sender, moveKey.slice(0, 12), version, action, score])).rows[0].saved;
+    assert.equal(await checkinReply("654322", "visited"), false);
+    assert.deepEqual(await claimFeedback(', true'), []);
+    assert.deepEqual(await claimFeedback(', true, true'), ["checkin"]);
+    assert.deepEqual(await claimFeedback(', true, true'), []);
+    assert.equal(await checkinReply("654321", "visited"), false);
+    assert.equal(await checkinReply("654322", "visited", null, Number(checkinVersion) - 1), false);
+    assert.equal(await checkinReply("654322", "rate", 4), false);
+    assert.equal(await checkinReply("654322", "visited"), true);
+    assert.equal(await checkinReply("654322", "visited"), true);
+    assert.equal(await checkinReply("654322", "missed"), false);
+    assert.equal(await checkinReply("654322", "rate", 4), true);
+    assert.equal((await db.query("select * from public.clinic_visit_completions where event_key=$1", [moveKey])).rowCount, 0);
+    await db.query(`insert into public.clinic_visit_completions
+      select event_key,account_id,location_id,appointment_at,now()-interval '2 hours'
+      from public.clinic_followup_states where event_key=$1`, [moveKey]);
+    assert.deepEqual(await claimFeedback(', true, true'), []);
   } finally {
     await db.close();
   }
