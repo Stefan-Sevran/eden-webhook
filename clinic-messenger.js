@@ -7,7 +7,7 @@ const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const recentConversationLimit = 500;
-const messengerRelease = "1.0.2";
+const messengerRelease = "1.0.3";
 const pageNumber = /^\d{5,30}$/;
 const fallback = {
   intent: "handoff", service: "", requestedTime: "",
@@ -53,7 +53,8 @@ const correctionPrefix = /^(?:(?:no|sorry|actually)[,.! ]+)?(?:(?:i meant|i said
 const correctedDate = new RegExp("^(" + dayPattern + ")(?:\\s+at\\s+(" + clockPattern +
   "))?(?:,?\\s+(?:instead|not\\s+(?:" + dayPattern + ")))?[.!?\\s]*$", "i");
 const requestsPerson = /\b(?:speak|talk|chat) (?:to|with) (?:a |the )?(?:human|person|someone|staff|team|dentist|doctor)\b|\b(?:someone|staff|team) (?:please )?(?:check|confirm|call|help)\b|\b(?:call me|contact me|human please|staff please)\b/i;
-const familyBooking = /\bfor (?:my|our) (daughter|son|child|mother|father|mom|dad|wife|husband|partner|sister|brother)\b/i;
+const insuranceTopic = /\b(?:insurance|hmo|coverage|covered)\b/i;
+const familyBooking = /\b(?:for (?:my|our) (daughter|son|child|mother|father|mom|dad|wife|husband|partner|sister|brother)|para sa (?:akong|among|aking|aming) (asawa|anak))\b/i;
 const secondBooking = /\b(?:another|a second|an additional|a separate)\s+(?:appointment|booking|visit)\b/i;
 const confirmedNewRequest = "new_booking";
 const changeActions = new Set(["change_time", "change_service", "cancel"]);
@@ -665,6 +666,16 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
 
   async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false) {
     const needsReview = page.selfService && !calendarGuidance;
+    const lastSentence = text.trim().split(/(?<=[.!?])\s+/).at(-1);
+    const englishQuestion = /^(?:which|what|when|where|how|why|do|does|is|are|can|could|will|would|should|may)\b/i.test(lastSentence) &&
+      /\b(?:you|we|i|the|your|my|is|are|does|can)\b/i.test(lastSentence) &&
+      !/\b(?:ba|mo|nimo|ninyo|ang|nga|moy|po|unsa|pangalan)\b/i.test(lastSentence) && lastSentence.endsWith("?");
+    const asksAboutInsurance = text.includes("?") && insuranceTopic.test(text) && !requestsPerson.test(text);
+    const insuranceFallback = language => ({
+      ceb: "Ang clinic team ang makakumpirma kung magamit ang inyong insurance o HMO. Unsang plan ang inyong gigamit?",
+      tl: "Makukumpirma ng clinic kung magagamit ang insurance o HMO ninyo. Ano ang pangalan ng plan ninyo?",
+      en: "The clinic can check whether your insurance or HMO applies. Which plan do you have?"
+    })[language] || "The clinic can check whether your insurance or HMO applies. Which plan do you have?";
     if (needsReview && /^(?:(?:a )?(?:new|another|separate) (?:booking|appointment)|(?:hi|hello|hey),? again[,.!\s]+(?:can|could|may) (?:i|we) (?:make (?:a booking|an appointment)|book)(?: (?:soon|please))?)[.!?\s]*$/i.test(text.trim())) {
       return { intent: "answer", bookingActive: true, newBooking: true, reply: "Of course. What would you like to come in for?" };
     }
@@ -790,6 +801,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         return fallback;
       }
       const answer = reply => ({ ...previous, intent: "answer", reply });
+      if (asksAboutInsurance) return { ...answer(insuranceFallback(englishQuestion ? "en" : previous?.replyLanguage)),
+        ...(englishQuestion ? { replyLanguage: "en" } : {}) };
       const message = text.trim();
       if (/^(?:ok(?:ay)?|thanks(?: po)?|thank you(?: po)?|got it|salamat(?: po)?)[.!\s]*$/i.test(message)) {
         return answer("Of course. Happy to help.");
@@ -986,6 +999,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           messages: [
             { role: "system", content: `You are the AI receptionist for ${page.clinicName}. ${explainProcedures ? 'Use approved facts for all claims about this clinic.' : 'Use only the approved facts below.'} Never diagnose, prescribe, promise a slot, or say an appointment is confirmed. For urgent concerns direct the visitor to local emergency services and hand off. Hand off questions asking for a person’s clinical assessment, product safety for that person, or a change to an existing appointment, and explicit requests for a staff member. General questions about what a procedure involves or the usual types of ingredients can get brief, neutral educational context. Avoid recommending a method, implying one works better, or guaranteeing safety. Direct personal questions about exposure or risks to a dentist. A visitor saying they are nervous is a cue for reassurance. Do not gather or repeat medical history.
 ${conversationalStyle}
+When the visitor switches languages within one message, answer in the language of their last substantive question. English service or insurance terms alone do not make a Cebuano or Tagalog question English.
+${englishQuestion ? "The visitor ended with a clear English question. Write this reply in English and set replyLanguage to en." : ""}
+If a visitor asks about insurance or HMO while discussing a booking, answer the coverage question first. Use the clinic’s approved terms. If their plan is missing and the answer depends on it, ask which plan they have. Keep any booking details they already gave for later.
 When the visitor gives several booking details together, acknowledge what they supplied and ask only for the next missing detail or permission to send the request. If they are booking for someone else, refer to that person as the patient. For a question about a specific slot, explain that the clinic can check that exact time and keep the date, service, and patient together in your reply.
 ${explainProcedures ? 'For a general treatment question, you may briefly explain what a common procedure usually involves in plain language. Distinguish general information from what this clinic offers. Use approved facts for prices, services, hours and policies. Never assess a specific patient’s symptoms or advise them which treatment they need. Offer to help arrange a consultation if the visitor wants one.' : ''}
 
@@ -1043,12 +1059,23 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         return factsFallback();
       }
       draft.reply = draft.reply.trim().slice(0, 900).replace(/!+$/, ".");
+      if (asksAboutInsurance) {
+        draft.bookingIntent = draft.bookingIntent || draft.intent === "booking";
+        draft.intent = "answer";
+        draft.requestAction = "";
+        if (!insuranceTopic.test(draft.reply) ||
+            (englishQuestion && (draft.replyLanguage !== "en" || /\b(?:kung|unsay|inyong|makapa-check|ninyo|magamit)\b/i.test(draft.reply)))) {
+          draft.reply = insuranceFallback(englishQuestion ? "en" : draft.replyLanguage || previous?.replyLanguage);
+        }
+      }
+      if (englishQuestion) draft.replyLanguage = "en";
       const previousFollowup = previous?.lastFollowup;
       const statedPreference = bookingReply(text, timeZone);
       const completingTimeChange = previous?.pendingAction === "change_time" && draft.intent === "answer" &&
         (statedPreference.requestedDay || statedPreference.requestedClock);
       const requestAction = draft.requestAction || (completingTimeChange ? "change_time" : "");
-      const family = text.match(familyBooking)?.[1]?.toLowerCase();
+      const [, englishRelative, localRelative] = text.match(familyBooking) || [];
+      const family = englishRelative?.toLowerCase() || { asawa: "spouse", anak: "child" }[localRelative?.toLowerCase()];
       const namedRelative = family && statedPatientName(text, family);
       const forOtherPatient = Boolean(family && (directBookingRequest.test(text) || draft.intent === "booking") &&
         submitted && (submitted.details.bookingFor !== family ||
@@ -1077,7 +1104,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         const [first, second] = availability[draft.replyLanguage] || availability.en;
         return { ...previous, intent: "answer", reply: previous?.reply === first ? second : first };
       }
-      if (availableRequest && !newVisit) {
+      if (availableRequest && !newVisit && !asksAboutInsurance) {
         if (draft.intent === "booking" || statedPreference.requestedDay || statedPreference.requestedClock) {
           return { intent: "answer", reply: "The clinic team has your request and will follow up here.",
             ...(previousFollowup ? { lastFollowup: previousFollowup } : {}) };
@@ -1113,6 +1140,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         ...(patientName ? { patientName } : {}),
         ...(asksAboutSlot.test(text) || (continuing && previous.checkAvailability) ? { checkAvailability: true } : {}),
         ...bookingPreference(draft, text, startingSeparateVisit ? null : previous, timeZone, received, bookingActive, shortReply) };
+      if (asksAboutInsurance) {
+        return { ...previous, ...request, bookingActive: continuing || bookingActive, intent: "answer",
+          replyLanguage: draft.replyLanguage || previous?.replyLanguage, reply: draft.reply };
+      }
       if (page.selfService && !calendarGuidance && bookingActive && request.service &&
           request.flexibility && !(request.requestedDay && request.requestedClock) && !deferring.test(text.trim())) {
         const askForTime = {

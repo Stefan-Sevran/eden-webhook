@@ -69,7 +69,9 @@ previously connected website channel. Other channels remain on Eden's pilot
 path until their tenant routing is built and authorized.
 ### Harborlight Messenger delivery on staging
 
-Messenger **1.0.2** uses a family member’s name when the visitor supplies it
+Messenger **1.0.3** answers insurance questions before returning to a booking
+and follows an English question at the end of a bilingual message. **1.0.2**
+uses a family member’s name when the visitor supplies it
 with a booking request. It explains who checks the requested time and asks
 for consent before sending the request. It builds on **1.0.1** (`ca72ef6`),
 which separates new requests from past appointments. Standard chat turns

@@ -1299,7 +1299,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.0.2"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.0.3"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -1335,6 +1335,29 @@ test("uses a named family member from a complete request and answers the availab
   } finally {
     clock.now = timestamp + 1000;
   }
+});
+
+test("answers a Cebuano coverage question before booking and follows the English question at the end", async () => {
+  const f = fixture(null, null, ({message}) => message.startsWith("Gusto")
+    ? { intent: "booking", service: "Cleaning", requestedDay: "Thursday", requestedClock: "3 PM",
+        reply: "Unsay tibuok ngalan sa pasyente para ani nga appointment?", replyLanguage: "ceb" }
+    : { intent: "answer", reply: "Makapa-check ko sa clinic. Unsay ngalan sa inyong HMO plan?", replyLanguage: "ceb" });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Cleaning", bookingMode: "requests" };
+  const make = () => f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  await make().processPayload(payload("insurance-booking", "Gusto unta ko magpa-book para sa akong asawa nga si Ana. " +
+    "Naa ba moy dawaton nga dental insurance o HMO para sa iyang cleaning karong Thursday at 3 PM?"));
+  assert.match(f.sends.at(-1).message.text, /clinic team.*insurance o HMO.*Unsang plan/);
+  await make().processPayload(payload("insurance-switch", "Ipa-check nato sa clinic kung magamit ang inyong insurance o HMO. " +
+    "I can help with her booking too. Which insurance or HMO plan do you have?", timestamp + 100));
+  assert.match(f.sends.at(-1).message.text, /The clinic can check.*Which plan do you have\?/);
+  const draft = [...f.turns.values()].at(-1).draft;
+  assert.equal(draft.replyLanguage, "en");
+  assert.equal(draft.bookingFor, "spouse");
+  assert.equal(draft.requestedClock, "3 PM");
+  assert.equal(f.cases.size, 0);
+  assert.match(f.modelInputs.at(-1).messages[0].content, /ended with a clear English question/);
 });
 
 test("Cebuano and Tagalog retain the same booking validation, same-day backup and verified status", async () => {
