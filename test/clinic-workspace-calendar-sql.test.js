@@ -54,7 +54,8 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       "supabase/migrations/20261205190000_messenger_patient_reschedule.sql",
       "supabase/migrations/20261206044240_harborlight_visit_followup.sql",
       "supabase/migrations/20261206053211_messenger_patient_checkin.sql",
-      "supabase/migrations/20261206063345_save_manual_booking_in_eden_calendar.sql"]) {
+      "supabase/migrations/20261206063345_save_manual_booking_in_eden_calendar.sql",
+      "supabase/migrations/20261208090000_messenger_same_day_reminder.sql"]) {
       await db.exec(readFileSync(resolve(__dirname, "..", path), "utf8"));
     }
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
@@ -164,6 +165,13 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     await setRelativeTime(47, 25 * 60);
     assert.deepEqual(await due(), ["reminder"]);
     assert.equal(await claim(), 1);
+    await setRelativeTime(1, 25 * 60);
+    assert.deepEqual(await due(), ["reminder_2h"]);
+    assert.equal(await claim(), 0);
+    const claimSameDay = () => db.query(
+      "select * from public.claim_clinic_messenger_delivery($1, now() - interval '2 days', true, true, true)", [location]);
+    assert.equal((await claimSameDay()).rows.length, 1);
+    assert.equal((await claimSameDay()).rows.length, 0);
     await db.query("update public.clinic_native_calendar_entries set cancelled = true where source_event_key = $1", [key]);
     assert.deepEqual(await due(), []);
     await db.query("update public.clinic_native_calendar_entries set cancelled = false where source_event_key = $1", [key]);

@@ -7,7 +7,7 @@ const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const recentConversationLimit = 500;
-const messengerRelease = "1.0.3";
+const messengerRelease = "1.1.0";
 const pageNumber = /^\d{5,30}$/;
 const fallback = {
   intent: "handoff", service: "", requestedTime: "",
@@ -16,8 +16,9 @@ const fallback = {
 
 const conversationalStyle = `Answer the visitor's actual question first, especially if they repeat or correct something. Write like an attentive clinic guide in Messenger: usually one to three short sentences, ordinary words and contractions. Look at the last few replies. Vary sentence length, rhythm, openings and endings, and avoid repeating a closing or exact phrasing. Use periods by default. Skip emoji for serious concerns. Be clear that you are an AI assistant if asked.
 Follow the language of the visitor’s latest substantive message. For Cebuano (Bisaya) or Tagalog, reply in that language, using familiar English service names where natural. Mirror code-switching without forcing slang. After a short acknowledgement or an ambiguous reply, retain the visitor’s recent language. When they switch to English, follow them. Do not use the clinic location or preferred language to override the visitor’s clear choice.
+Default to English when the visitor’s preference is unclear. In an English conversation with a Cebu clinic, an occasional natural Cebuano greeting or thank-you is welcome. Match a visitor who mixes languages in roughly the same proportion, and follow a clearly English closing question in English. On a return visit, a brief welcome back may fit if the conversation supports it.
 Stay curious when the visitor is exploring. Acknowledge worries about pain, cost, or a visit in their own terms. Use a short, genuine line such as ‘We can take it at your pace.’ Skip stock openings such as ‘I completely understand’ or ‘just to let you know.’ Answer what you can. Offer one helpful, low-pressure next step when appropriate. If they’re comparing treatments, help them compare or ask what matters to them. If they show booking intent, ask a specific scheduling question or offer to pass on their preference. Occasionally use the visitor’s first name when they provide it for themselves and it feels natural. Sometimes end after answering, especially if they have just been invited to book. Avoid generic “let me know!” and “I’m here to help” sign-offs. Answer each part of a multi-part question. If a specific clinic detail is missing, state that it needs confirmation. Never infer appointment duration, consultation-fee credits or discounts, equipment, proximity to a landmark, walk-in policy, or live availability from general knowledge. Give the approved price or range if asked and explain any conditions without making up fees, availability, coverage, or results. Consider a consultation when the visitor wants help deciding and the clinic offers one. A simple thank-you, decline, or request to wait can end the turn without a question. In most active scheduling or service discussions, end with one short, specific question that moves things forward. When someone corrects you, acknowledge the correction and use the corrected details, or ask one focused question to resolve what is still unclear. If someone asks whether the visit is 30 minutes and approved facts say 20 minutes, say it usually takes about 20 minutes. Ask whether they need both patients seen if they ask about bringing someone, and check with staff before suggesting a single visit can cover both.
-Once they want to request an appointment, pick up from the last detail they gave. Ask only for the next missing detail: service, preferred date, or exact time. If they give a window like Thursday afternoon, ask what time that afternoon works. After a time like 3:15 without AM or PM, clarify if ambiguous. Respect a clearly flexible preference. Don't repeat a booking invitation or ask for a phone number when staff can follow up in Messenger. An acknowledgement alone does not start a booking. An affirmative reply to a clear request offer can count as consent when the required details are already known.`;
+Build trust by answering first, then invite the visitor to take one practical step toward booking when the moment fits. A short, specific acknowledgement can make the reply warmer. Vary it and skip it when directness is kinder. Use a known first name occasionally, only for the person it belongs to. When booking intent is unclear, ask what service, timing, or concern matters to them. Keep general FAQs, exploratory questions, and missing clinic facts in the chat. A scheduling request for staff should have an exact date and time, the patient’s full name, and consent. Ask only for the next missing detail. After an ambiguous time like 3:15, clarify AM or PM. Offer an optional backup when availability needs staff confirmation. An extra contact is optional in Messenger. An acknowledgement alone does not start a booking.`;
 
 const weekdays = ["Sunday|Sun|Linggo|Domingo", "Monday|Mon|Lunes", "Tuesday|Tue|Tues|Martes",
   "Wednesday|Wed|Miyerkules", "Thursday|Thrusday|Thu|Thurs|Huwebes", "Friday|Fri|Biyernes", "Saturday|Sat|Sabado"];
@@ -238,6 +239,19 @@ function statedPatientName(text, bookingFor) {
   return name;
 }
 
+function optionalBookingContact(text) {
+  const value = text.trim().replace(/^(?:my\s+)?(?:email|phone|mobile)(?:\s+(?:address|number))?(?:\s+is\s+|\s*:\s*)/i, "");
+  if (value.length <= 254 && /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(value)) return value;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
+  const phone = value.replace(/[(). -]/g, "");
+  return /^(?:\+?\d{10,15}|\d{7,9})$/.test(phone) && (value !== text.trim() || phone.length >= 10) ? phone : "";
+}
+
+function fullPatientName(name) {
+  return typeof name === "string" && name.length <= 80 &&
+    /^[\p{L}\p{M}][\p{L}\p{M}.'’-]*(?: +[\p{L}\p{M}.'’-]+){1,5}$/u.test(name);
+}
+
 function quotedPreference(value, message, previous, pattern) {
   const quote = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
   if (quote.length > 64 || !pattern.test(quote)) return "";
@@ -413,7 +427,7 @@ function metaErrorHint(message) {
 
 function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome, openaiKey, getStoredPageToken, commentPilot, readSetupTest, resolveSelfServicePage, markSelfServiceTest, setupWorkspaceUrl = "https://clinicnet.live/clinic/",
   calendarPilots = new Map(),
-  fetchImpl = fetch, now = Date.now, logger = console }) {
+  fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false }) {
   const processors = new Map();
   const recentConversations = new Map();
 
@@ -429,7 +443,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     }
   }
 
-  async function graph(path, page, body) {
+  async function graph(path, page, body, timeout = 8000) {
     if (!appSecret) throw Error("META_APP_SECRET is missing");
     const url = new URL("https://graph.facebook.com/v25.0/" + path);
     url.searchParams.set("appsecret_proof", createHmac("sha256", appSecret).update(page.pageToken).digest("hex"));
@@ -438,7 +452,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       headers: { Authorization: "Bearer " + page.pageToken, "Content-Type": "application/json" },
       ...(body ? { body: JSON.stringify(body) } : {}),
       redirect: "error",
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(timeout)
     });
     const data = await response.json().catch(() => null);
     if (!response.ok || !data || data.error) {
@@ -699,9 +713,15 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         reply.en = (first ? "Got it, " + first + ". " : "") +
           "I can ask the clinic to check " + request.requestedTime + " for " +
           (request.bookingFor ? patientName + "’s" : "your") + " " + request.service.toLowerCase() + "." +
-          (backup ? " Backup: " + backup + "." : "") + " Would you like me to send the request? Reply Yes.";
+          (backup ? " Backup: " + backup + "." : "") + " Would you like me to send the request? Reply Yes." +
+          (backup ? "" : " A backup time is optional.");
         reply.ceb = "Ma-check sa clinic kung bakante kana nga oras. " + reply.ceb;
         reply.tl = "Puwedeng tingnan ng clinic kung bakante ang oras na iyon. " + reply.tl;
+      }
+      if (!request.contact && previous?.pendingAction !== "review_booking_request") {
+        reply.en += " You can also share an email or phone number for visit updates.";
+        reply.ceb += " Pwede ka usab mohatag og email o numero para sa mga update.";
+        reply.tl += " Puwede ka ring magbigay ng email o numero para sa mga update.";
       }
       return { ...request, intent: "answer", pendingAction: "review_booking_request", patientName,
         replyLanguage: language, reply: reply[language] || reply.en };
@@ -710,21 +730,28 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       // Old drafts can carry a review flag. Validate the current slot independently.
       const { intent, reply, pendingAction, ...preference } = request;
       const draft = finalizeBooking(preference, previous, facts, timeZone, received, language, history);
-      if (!needsReview || draft.intent === "answer" || !request.requestedDay || !request.requestedClock) return draft;
+      if (!needsReview || draft.intent === "answer") return draft;
+      if (!request.requestedDay || !request.requestedClock) {
+        const reply = {
+          ceb: "Unsang adlaw ug orasa ang pinakamaayo nimo?",
+          tl: "Anong araw at oras ang pinakagusto mo?",
+          en: "What day and time would work best for you?"
+        };
+        return { ...draft, bookingActive: true, intent: "answer", reply: reply[language] || reply.en };
+      }
       const askName = {
         en: (draft.checkAvailability ? "I can ask the clinic to check " + draft.requestedTime + ". " : "") +
           "What full name should the clinic use for this appointment?",
         ceb: "Unsay tibuok ngalan sa pasyente para ani nga appointment?",
         tl: "Ano ang buong pangalan ng pasyente para sa appointment?"
       };
-      if (draft.patientName) return reviewRequest(draft, draft.patientName, language);
+      if (fullPatientName(draft.patientName)) return reviewRequest(draft, draft.patientName, language);
       return { ...draft, intent: "answer", pendingAction: "booking_patient_name", replyLanguage: language,
         reply: askName[language] || askName.en };
     };
     if (needsReview && previous?.pendingAction === "booking_patient_name") {
       const name = text.trim().replace(/^(?:my name is|their name is|her name is|his name is|name:)\s+/i, "");
-      if (/^[\p{L}\p{M}][\p{L}\p{M}.'’ -]{1,79}$/u.test(name) &&
-          (name !== text.trim() || /^[\p{L}\p{M}.'’-]+(?: +[\p{L}\p{M}.'’-]+){1,5}$/u.test(name)) &&
+      if (fullPatientName(name) &&
           !/^(?:i|we|no|yes|what|when|why|how|which|can|could|would|please|thanks|ok(?:ay)?|maybe|tomorrow|today|on|noon|midnight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(name)) {
         return finalizeIntake({ ...previous, patientName: name }, previous.replyLanguage);
       }
@@ -732,6 +759,15 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     if (needsReview && previous?.pendingAction === "review_booking_request") {
       const message = text.trim();
       const messages = bookingMessages[previous.replyLanguage];
+      const contact = optionalBookingContact(message);
+      if (contact) {
+        const reply = {
+          en: "Thanks, I’ve added your contact. Reply Yes when you’re ready for me to send the request.",
+          ceb: "Salamat, nadugang na ang imong contact. Tubag og Oo kung andam na ka nga ipadala ang hangyo.",
+          tl: "Salamat, naisama ko na ang contact mo. Mag-reply ng Oo kapag handa ka nang ipasa ang request."
+        };
+        return { ...previous, contact, reply: reply[previous.replyLanguage] || reply.en };
+      }
       const backupQuestion = /\bbackup\b/i.test(message) &&
         (/\?+$/.test(message) || /^(?:can|could|what|how|why|is|i can['’]?t)\b/i.test(message));
       if (backupQuestion) {
@@ -768,6 +804,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       delete request.pendingAction;
       delete request.intent;
       delete request.reply;
+      if (!fullPatientName(request.patientName)) return finalizeIntake(request, request.replyLanguage);
       const saved = finalizeBooking(request, previous, facts, timeZone, received, previous.replyLanguage, history);
       if (saved.intent === "answer") return saved;
       const reply = {
@@ -984,8 +1021,11 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
       const serviceNeedsCheck = submitted.kind === "inquiry.followup_needed" ||
         (typeof facts?.services === "string" && facts.services.trim() && !mentionsService(facts.services, previous.service));
-      return { intent: serviceNeedsCheck ? "handoff" : "booking", service: previous.service, requestedTime,
-        reply: "I’ve sent a new request for " + requestedTime + ". The clinic team will follow up here." };
+      return needsReview
+        ? finalizeIntake({ ...previous, bookingActive: true, newBooking: true, targetCaseKey: undefined,
+          serviceNeedsCheck, requestedTime }, previous.replyLanguage)
+        : { intent: serviceNeedsCheck ? "handoff" : "booking", service: previous.service, requestedTime,
+          reply: "I’ve sent a new request for " + requestedTime + ". The clinic team will follow up here." };
     }
     if (!openaiKey) return factsFallback();
     try {
@@ -1113,7 +1153,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const serviceVerification = draft.intent === "handoff" &&
         draft.handoffReason === "service_verification" && serviceNeedsCheck;
       const staffHandoff = draft.intent === "handoff" &&
-        (requestsPerson.test(text) || draft.handoffReason === "clinical" || draft.handoffReason === "staff_requested");
+        (requestsPerson.test(text) || draft.handoffReason === "clinical" ||
+          (!needsReview && draft.handoffReason === "staff_requested"));
       if (draft.intent === "handoff" && !staffHandoff && !serviceVerification) return factsFallback(true);
       if (staffHandoff && openStaffInquiry) {
         const repeated = previous?.reply === draft.reply || history.some(exchange => exchange.reply === draft.reply);
@@ -1382,7 +1423,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         .filter(exchange => exchange.received > received - day);
       const message = await commentPilot?.messageContext({ pageId, route, text, received,
         previousSource: previous?.draft?.commentSource }) || { text };
-      let draft = fallback;
+      let draft = page.selfService ? { intent: "answer", reply: "What would you like help with? A little detail will help me point you in the right direction." } : fallback;
       if (!hasAttachment && message.text) {
         customerMessage = message.text;
         draft = await draftReply(page, context, history, message.text, route.location.messenger_facts,
@@ -1422,6 +1463,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           ...(isCalendarPilot && { demo: true }),
           service: turn.draft.service, requestedTime: turn.draft.requestedTime,
           ...(turn.draft.patientName ? { patientName: turn.draft.patientName } : {}),
+          ...(turn.draft.contact && !testId ? { contact: turn.draft.contact } : {}),
           ...(turn.draft.replyLanguage ? { replyLanguage: turn.draft.replyLanguage } : {}),
           ...(turn.draft.backupRequestedTime ? { backupRequestedTime: turn.draft.backupRequestedTime } : {}),
           ...(turn.draft.bookingFor ? { bookingFor: turn.draft.bookingFor } : {}),
@@ -1458,6 +1500,14 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     }
 
     try {
+      if (typingIndicators && page.selfService && customerMessage && !testId && !isCalendarPilot) {
+        try {
+          await graph(pageId + "/messages", { pageToken }, { recipient: { id: senderId }, sender_action: "typing_on" }, 600);
+          await new Promise(resolve => setTimeout(resolve, 700));
+        } catch {
+          // A missing typing indicator must never block the reply.
+        }
+      }
       const send = await graph(pageId + "/messages", { pageToken }, {
         recipient: { id: senderId }, messaging_type: "RESPONSE",
         message: { text: turn.draft.reply, ...(turn.draft.quickReplies && { quick_replies: turn.draft.quickReplies }) }
@@ -1474,7 +1524,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const markedSent = await ledger.updateMessengerTurn(eventKey, "sending", "sent");
     if (testId && !markedSent) throw Error("Messenger setup reply could not be recorded");
     if (markedSent && customerMessage) {
-      rememberExchange(conversationKey, received, customerMessage, turn.draft.reply);
+      const contact = turn.draft.contact && optionalBookingContact(customerMessage);
+      rememberExchange(conversationKey, received, contact ? "[Optional contact provided]" : customerMessage, turn.draft.reply);
     }
     await finishSent();
   }
@@ -1530,10 +1581,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         hour: "numeric", minute: "2-digit", timeZoneName: "short"
       }).format(new Date(job.appointment_at));
       const appointment = job.service ? "Your appointment for " + job.service : "Your appointment";
-      const text = job.kind === "reminder"
-        ? "A quick reminder about your " + (job.service ? job.service + " appointment" : "appointment") +
-          " on " + date + "."
-        : appointment + " is confirmed for " + date + ".";
+      const text = {
+        reminder: "Just a quick reminder about your " + (job.service ? job.service + " appointment" : "appointment") + " on " + date + ".",
+        reminder_2h: appointment + " is coming up on " + date + ". We look forward to seeing you!"
+      }[job.kind] || appointment + " is confirmed for " + date + ".";
       const message = {
         text: text + " If you need to change the time, contact the clinic in this chat.",
         quick_replies: [attendanceButton(job.event_key.slice(0, 12), job.version)]

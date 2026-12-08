@@ -69,6 +69,13 @@ previously connected website channel. Other channels remain on Eden's pilot
 path until their tenant routing is built and authorized.
 ### Harborlight Messenger delivery on staging
 
+Messenger **1.1.0** keeps low-intent conversations in chat, asks for an exact
+slot and full patient name before sending a request, and accepts a separate
+optional contact during review. A contact is visible with the staff request.
+Staff confirmation, 48-hour and two-hour reminders, and after-visit messages
+use the Messenger delivery ledger. The 24-hour reply window still applies.
+The contact field does not trigger automated email or SMS reminders.
+
 Messenger **1.0.3** answers insurance questions before returning to a booking
 and follows an English question at the end of a bilingual message. **1.0.2**
 uses a family member’s name when the visitor supplies it

@@ -1129,6 +1129,8 @@ test("automatic Messenger delivery sends a versioned attendance button and skips
   });
   const enabledSince = "2026-11-05T00:00:00Z";
   await messenger.deliverAppointment(locationId, enabledSince);
+  kind = "reminder_2h";
+  await messenger.deliverAppointment(locationId, enabledSince);
   kind = "feedback";
   await messenger.deliverAppointment(locationId, enabledSince);
   kind = "checkin";
@@ -1138,18 +1140,19 @@ test("automatic Messenger delivery sends a versioned attendance button and skips
   isCurrent = true;
   f.failSend();
   await messenger.deliverAppointment(locationId, enabledSince);
-  assert.equal(f.sends.length, 4);
+  assert.equal(f.sends.length, 5);
   assert.match(f.sends[0].message.text, /Braces is confirmed for Monday, November 9.*3:00 PM/);
   assert.deepEqual(f.sends[0].message.quick_replies, [{
     content_type: "text", title: "I plan to attend", payload: "ATTEND abcdef123456-1794429002000"
   }]);
-  assert.match(f.sends[1].message.text, /private rating/);
-  assert.deepEqual(f.sends[1].message.quick_replies.map(item => item.payload),
-    [1, 2, 3, 4, 5].map(score => "RATE abcdef123456-1794429002000 " + score));
-  assert.match(f.sends[2].message.text, /Were you able to make your appointment/);
+  assert.match(f.sends[1].message.text, /coming up.*look forward to seeing you/);
+  assert.match(f.sends[2].message.text, /private rating/);
   assert.deepEqual(f.sends[2].message.quick_replies.map(item => item.payload),
+    [1, 2, 3, 4, 5].map(score => "RATE abcdef123456-1794429002000 " + score));
+  assert.match(f.sends[3].message.text, /Were you able to make your appointment/);
+  assert.deepEqual(f.sends[3].message.quick_replies.map(item => item.payload),
     ["VISITED abcdef123456-1794429002000", "MISSED abcdef123456-1794429002000"]);
-  assert.deepEqual(results, ["sent", "sent", "sent", "skipped", "needs_review"]);
+  assert.deepEqual(results, ["sent", "sent", "sent", "sent", "skipped", "needs_review"]);
 });
 
 test("only the authenticated staging scheduler can trigger a delivery check", async (t) => {
@@ -1299,7 +1302,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.0.3"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.1.0"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -1327,10 +1330,13 @@ test("uses a named family member from a complete request and answers the availab
     assert.match(reply, /clinic to check Tuesday, December 8, 2026 at 5:00 p.m. for Ana Example’s cleaning/);
     assert.match(reply, /Would you like me to send the request\? Reply Yes/);
     assert.equal(f.cases.size, 0);
+    assert.match(await say("Email: ana@example.test"), /added your contact.*Reply Yes/);
+    assert.equal(f.cases.size, 0);
     assert.match(await say("Yes"), /Request sent for Cleaning.*December 8/);
     const [saved] = f.cases.values();
     assert.equal(saved.details.bookingFor, "wife");
     assert.equal(saved.details.patientName, "Ana Example");
+    assert.equal(saved.details.contact, "ana@example.test");
     assert.equal(f.cases.size, 1);
   } finally {
     clock.now = timestamp + 1000;
