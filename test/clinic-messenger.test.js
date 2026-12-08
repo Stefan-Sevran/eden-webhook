@@ -1306,7 +1306,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.4-rc.1"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.4-rc.2"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -1707,11 +1707,11 @@ test("polite acknowledgments preserve the time and separate booking consent", as
     assert.equal(agreed.requestedClock, "2:00 PM");
     assert.equal(f.cases.size, 0);
     // Start another thread scenario with a known service and a pending review.
-    const g = fixture(null, null, () => ({ intent: "answer", service: "Cleaning", replyLanguage: "en",
+    const g = fixture(null, null, () => ({ intent: "answer", service: "teeth cleaning", replyLanguage: "en",
       reply: "We offer cleaning." }));
     g.route.status = "connected";
     g.route.location.timezone = "Asia/Manila";
-    g.route.location.messenger_facts = { services: "Cleaning", bookingMode: "requests" };
+    g.route.location.messenger_facts = { services: "Standard cleaning ₱1,500. Extended cleaning ₱2,500.", bookingMode: "requests" };
     const other = g.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
     const messages = ["Do you offer cleaning?", "Can do on Friday at 2?", "yep", "Alex Example", "Okay, thank you", "Yes"];
     for (const [index, message] of messages.entries()) {
@@ -1723,7 +1723,9 @@ test("polite acknowledgments preserve the time and separate booking consent", as
       }
     }
     assert.equal(g.cases.size, 1);
-    assert.match([...g.cases.values()][0].details.requestedTime, /Friday.*2:00 PM/);
+    const [request] = g.cases.values();
+    assert.equal(request.kind, "booking.requested");
+    assert.match(request.details.requestedTime, /Friday.*2:00 PM/);
   } finally {
     clock.now = timestamp + 1000;
   }

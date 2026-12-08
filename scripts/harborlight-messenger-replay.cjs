@@ -3,7 +3,7 @@ const { readFileSync } = require("node:fs");
 const { createClinicMessenger } = require("../clinic-messenger");
 
 const source = readFileSync(require.resolve("../clinic-messenger"), "utf8");
-assert.ok(source.includes('const messengerRelease = "1.2.4-rc.1";'), "Use the pinned Messenger replay candidate.");
+assert.ok(source.includes('const messengerRelease = "1.2.4-rc.2";'), "Use the pinned Messenger replay candidate.");
 
 const facts = {
   services: "Standard cleaning ₱1,500. Extended cleaning ₱2,500. Consultation ₱500. Dentist-supervised take-home whitening ₱5,000. In-office light-assisted whitening ₱8,000. Combination package ₱11,000. Composite fillings ₱1,800 small or ₱2,800 large.",
@@ -148,7 +148,8 @@ async function replay(scenario, dryRun, apiKey) {
     assert.equal(replies.length, index + 1, "Each visitor turn should produce one reply.");
     transcript.push({ visitor: message, eden: replies[index], bookingState: {
       pendingAction: draft?.pendingAction || null, requestedTime: draft?.requestedTime || null,
-      bookingActive: Boolean(draft?.bookingActive), newStaffCases: cases.size - count
+      bookingActive: Boolean(draft?.bookingActive), newStaffCases: cases.size - count,
+      newStaffCaseKinds: [...cases.values()].slice(count).map(row => row.kind)
     } });
   }
 
@@ -181,7 +182,7 @@ async function main() {
   if (!dryRun && !apiKey) throw Error("Set OPENAI_API_KEY locally, or pass --dry-run to verify the runner without API calls.");
   const results = [];
   for (const scenario of scenarios) results.push(await replay(scenario, dryRun, apiKey));
-  const reports = [{ group: "1.2.4-rc.1", results }];
+  const reports = [{ group: "1.2.4-rc.2", results }];
   console.log(JSON.stringify({ dryRun, reports }, null, 2));
   for (const report of reports) {
     for (const result of report.results.filter(result => result.incomplete)) {
