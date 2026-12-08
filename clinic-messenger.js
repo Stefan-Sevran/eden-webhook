@@ -1466,6 +1466,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
 
   const deliveryLocation = process.env.CLINIC_MESSENGER_DELIVERY_LOCATION;
   const deliveryStart = Date.parse(process.env.CLINIC_MESSENGER_DELIVERY_START_AT);
+  let dispatchScheduledDelivery;
   if (process.env.RENDER_SERVICE_NAME === "eden-webhook-staging" &&
       resolveSelfServicePage && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(deliveryLocation) &&
       Number.isFinite(deliveryStart)) {
@@ -1476,17 +1477,28 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       dispatching = true;
       try {
         await deliverAppointment(deliveryLocation, enabledSince);
+        return 204;
       } catch {
         logger.warn("Messenger appointment delivery check failed");
+        return 503;
       } finally {
         dispatching = false;
       }
     };
+    const token = process.env.CLINIC_MESSENGER_SCHEDULER_TOKEN;
+    if (/^[a-f0-9]{64}$/i.test(token || "")) {
+      const expected = Buffer.from("Bearer " + token);
+      dispatchScheduledDelivery = async (authorization) => {
+        const supplied = Buffer.from(authorization || "");
+        if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return 401;
+        return (await tick()) ?? 204;
+      };
+    }
     setInterval(tick, 60_000).unref();
     setImmediate(tick).unref();
   }
 
-  return { processPayload, deliverAppointment, verifyPage, verifyPageIdentity, listManagedPages, getPageToken, registerPage, commentGraph };
+  return { processPayload, deliverAppointment, dispatchScheduledDelivery, verifyPage, verifyPageIdentity, listManagedPages, getPageToken, registerPage, commentGraph };
 }
 
 module.exports = { createClinicMessenger, parseClinicPages, pageNumber };

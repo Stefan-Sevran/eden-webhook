@@ -67,3 +67,52 @@ The current tenant API and schema implement only the account/location skeleton,
 connection requests, scoped reads, and server-to-server form events from a
 previously connected website channel. Other channels remain on Eden's pilot
 path until their tenant routing is built and authorized.
+### Harborlight Messenger delivery on staging
+
+The in-process delivery worker can only run while the Render service is awake.
+Supabase Cron can wake it when an unclaimed delivery is due. Use only the
+Harborlight staging Supabase project and staging Render service for this check.
+
+1. Set `CLINIC_MESSENGER_SCHEDULER_TOKEN` on the staging Render service to a
+   separate random 64-character hex secret. Save the same value as
+   `harborlight_messenger_scheduler_token` in the staging database Vault.
+2. Enable Supabase Cron and `pg_net` in staging. Save the full HTTPS URL of
+   the staging service ending in `/internal/clinic/messenger-delivery` as
+   `harborlight_messenger_scheduler_url` in Vault.
+3. Set the timestamp below to the staging service's existing
+   `CLINIC_MESSENGER_DELIVERY_START_AT`. Leave that server setting unchanged.
+   Deploy the scheduler endpoint before registering this job.
+
+```sql
+select cron.schedule('harborlight-messenger-delivery', '* * * * *', $job$
+  select net.http_post(
+    url := endpoint.decrypted_secret,
+    headers := jsonb_build_object('Authorization', 'Bearer ' || token.decrypted_secret),
+    timeout_milliseconds := 90000
+  )
+  from vault.decrypted_secrets endpoint, vault.decrypted_secrets token
+  where endpoint.name = 'harborlight_messenger_scheduler_url'
+    and token.name = 'harborlight_messenger_scheduler_token'
+    and exists (
+      select 1
+      from public.clinic_messenger_due_deliveries(
+        '98db12cc-4f63-4118-83a4-105432924282'::uuid,
+        '<CLINIC_MESSENGER_DELIVERY_START_AT>'::timestamptz
+      ) due
+      where not exists (
+        select 1 from public.clinic_messenger_deliveries sent
+        where sent.event_key = due.event_key and sent.revision = due.revision
+          and sent.kind = due.kind
+      )
+    );
+$job$);
+```
+
+Use a new booking in a controlled Messenger thread with a recent inbound
+reply. Record the completed visit and let the service idle. Verify one
+private rating request in Messenger at two hours after completion and one
+`feedback` row in `sent` state for that booking revision. For the backup
+check, use a separate booked visit without a completion and verify a single
+`checkin` at two hours after the scheduled end. Check the HTTP result as
+well as Cron history because Cron only enqueues the request. To pause the
+external scheduler, run `select cron.unschedule('harborlight-messenger-delivery');`.

@@ -1152,6 +1152,44 @@ test("automatic Messenger delivery sends a versioned attendance button and skips
   assert.deepEqual(results, ["sent", "sent", "sent", "skipped", "needs_review"]);
 });
 
+test("only the authenticated staging scheduler can trigger a delivery check", async (t) => {
+  const token = "a".repeat(64);
+  const enabledSince = "2026-12-05T00:00:00.000Z";
+  const f = fixture();
+  const config = { resolveSelfServicePage: async () => page, logger: { warn() {} } };
+  const env = {
+    RENDER_SERVICE_NAME: "eden-webhook-staging",
+    CLINIC_MESSENGER_DELIVERY_LOCATION: locationId,
+    CLINIC_MESSENGER_DELIVERY_START_AT: enabledSince,
+    CLINIC_MESSENGER_SCHEDULER_TOKEN: token
+  };
+  for (const [key, value] of Object.entries(env)) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
+  let claims = 0;
+  f.ledger.claimMessengerDelivery = async (...args) => {
+    claims += 1;
+    assert.deepEqual(args, [locationId, enabledSince]);
+  };
+  const { dispatchScheduledDelivery } = f.make(config);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(claims, 1);
+  assert.equal(await dispatchScheduledDelivery(undefined), 401);
+  assert.equal(await dispatchScheduledDelivery("Bearer " + "b".repeat(64)), 401);
+  assert.equal(claims, 1);
+  assert.equal(await dispatchScheduledDelivery("Bearer " + token), 204);
+  assert.equal(claims, 2);
+  f.ledger.claimMessengerDelivery = async () => { throw new Error("Database unavailable"); };
+  assert.equal(await dispatchScheduledDelivery("Bearer " + token), 503);
+  process.env.RENDER_SERVICE_NAME = "eden-webhook";
+  assert.equal(f.make(config).dispatchScheduledDelivery, undefined);
+});
+
 test("Harborlight rejects a weekday/date mismatch, keeps the name, and accepts a different time the same day", async () => {
   const start = Date.parse("2026-12-05T11:31:00Z");
   const f = fixture(null, null, () => ({ intent: "booking", service: "Cleaning", reply: "Generic model draft." }));

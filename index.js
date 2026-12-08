@@ -154,6 +154,11 @@ const clinicMessenger = createClinicMessenger({
     setupWorkspaceUrl: messengerStagingWorkspace
   })
 });
+if (clinicMessenger.dispatchScheduledDelivery) {
+  app.post("/internal/clinic/messenger-delivery", async (req, res) => {
+    res.sendStatus(await clinicMessenger.dispatchScheduledDelivery(req.get("authorization")));
+  });
+}
 const clinicTenantApi = createClinicTenantApi({
   url: process.env.SUPABASE_URL,
   publishableKey: process.env.SUPABASE_PUBLISHABLE_KEY
