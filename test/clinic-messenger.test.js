@@ -1306,7 +1306,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.3"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.4-rc.1"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -1569,7 +1569,8 @@ test("Harborlight answers treatment questions without starting a booking", async
     await messenger.processPayload(payload("braces-faq-" + index, message, timestamp + index * 100));
   }
   assert.match(f.sends[1].message.text, /treatment details.*price or timeline/);
-  assert.match(f.sends[2].message.text, /asking about the treatment itself/);
+  assert.equal(f.sends[2].message.text, "Got it. We can stick to the treatment details.");
+  assert.doesNotMatch(f.sends[2].message.text, /\?/);
   assert.equal(f.cases.size, 0);
   assert.ok([...f.turns.values()].every(turn => !turn.draft.bookingActive));
   assert.match(f.modelInputs[0].messages[0].content, /Keep direct billing and reimbursement distinct/);
@@ -1595,27 +1596,134 @@ test("Harborlight answers urgent availability and the visitor's contact follow-u
   assert.equal(f.modelInputs.length, 1);
 });
 
-test("Harborlight reads Friday at 2 and accepts Yep without asking for the time again", async () => {
+test("Harborlight understands casual time confirmations without treating reactions as consent", async () => {
+  const tuesday = Date.parse("2026-12-08T07:10:00Z");
+  for (const affirmative of ["Yep", "yeps", "yepsss", "oh yeah", "yeah", "sure ok", "sure thing"]) {
+    const f = fixture(null, null, () => ({ intent: "answer", service: "Cleaning", replyLanguage: "en",
+      reply: "We do. Is there a specific day and time you’d like to come in?" }));
+    f.route.status = "connected";
+    f.route.location.timezone = "Asia/Manila";
+    f.route.location.messenger_facts = {services: "Cleaning", bookingMode: "requests"};
+    const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+    try {
+      const messages = ["Sure, got some teeth cleaning?", "Can do on Friday at 2?", "lol", affirmative,
+        "Alex Example", "lol", "Yes"];
+      for (const [index, message] of messages.entries()) {
+        clock.now = tuesday + index * 100;
+        await messenger.processPayload(payload("friday-two-" + index, message, clock.now));
+        if (index < messages.length - 1) assert.equal(f.cases.size, 0, affirmative);
+      }
+      assert.match(f.sends[1].message.text, /Did you mean 2:00 PM on Friday/);
+      assert.equal(f.sends[2].message.text, "No rush.");
+      assert.match(f.sends[3].message.text, /name/, affirmative);
+      assert.match(f.sends[4].message.text, /Friday.*2:00 PM.*Alex Example.*Reply Yes/);
+      assert.equal(f.sends[5].message.text, "No rush.");
+      assert.equal(f.cases.size, 1);
+      assert.match([...f.cases.values()][0].details.requestedTime, /Friday.*2:00 PM/);
+    } finally {
+      clock.now = timestamp + 1000;
+    }
+  }
+});
+
+test("chat shorthand keeps a time, a refusal, and a separate visit distinct", async () => {
+  const tuesday = Date.parse("2026-12-08T07:10:00Z");
+  for (const [decline, confirm] of [["nah", "yepsss"], ["nonooh", "yep"], ["hindi po", "opo"],
+    ["dili", "sakto"], ["ไม่ใช่ค่ะ", "ใช่ค่ะ"]]) {
+    const f = fixture(null, null, () => {
+      assert.fail("These context-specific replies should not need a model call");
+    });
+    f.route.status = "connected";
+    f.route.location.timezone = "Asia/Manila";
+    f.route.location.messenger_facts = { services: "Cleaning", bookingMode: "requests" };
+    const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+    let turn = 0;
+    async function say(text) {
+      clock.now = tuesday + 100 * ++turn;
+      await messenger.processPayload(payload("chat-shorthand-" + turn, text, clock.now));
+      const saved = [...f.turns.values()].at(-1).draft;
+      return saved;
+    }
+    try {
+      await say("Do you have any times Friday?");
+      assert.match((await say("2")).reply, /Did you mean 2:00 PM on Friday/);
+      assert.match((await say("me 2")).reply, /a visit for yourself too/);
+      assert.match((await say("noh")).reply, /a different one/);
+      assert.match((await say(decline)).reply, /What time would work better/);
+      assert.match((await say("3")).reply, /Did you mean 3:00 PM on Friday/);
+      const preferred = await say(confirm);
+      assert.equal(preferred.requestedClock, "3:00 PM");
+      assert.equal(f.cases.size, 0);
+      assert.equal(f.modelInputs.length, 0);
+    } finally {
+      clock.now = timestamp + 1000;
+    }
+  }
+});
+
+test("a casual refusal at review cannot be followed by a stale booking approval", async () => {
   const f = fixture(null, null, () => ({ intent: "answer", service: "Cleaning", replyLanguage: "en",
-    reply: "We do. Is there a specific day and time you’d like to come in?" }));
+    reply: "We offer cleaning." }));
   f.route.status = "connected";
   f.route.location.timezone = "Asia/Manila";
-  f.route.location.messenger_facts = {services: "Cleaning", bookingMode: "requests"};
-  const tuesday = Date.parse("2026-12-08T07:10:00Z");
+  f.route.location.messenger_facts = { services: "Cleaning", bookingMode: "requests" };
   const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  const tuesday = Date.parse("2026-12-08T07:10:00Z");
   try {
-    for (const [index, message] of ["Sure, got some teeth cleaning?", "Can do on Friday at 2?", "Yep",
-      "Alex Example"].entries()) {
+    for (const [index, text] of ["Do you offer cleaning?", "Can do on Friday at 2?", "yep",
+      "Alex Example", "nah", "Yes"].entries()) {
       clock.now = tuesday + index * 100;
-      await messenger.processPayload(payload("friday-two-" + index, message, clock.now));
+      await messenger.processPayload(payload("decline-review-" + index, text, clock.now));
     }
-    assert.match(f.sends[1].message.text, /Did you mean 2:00 PM on Friday/);
-    assert.match(f.sends[2].message.text, /name/);
-    assert.match(f.sends[3].message.text, /Friday.*2:00 PM.*Alex Example.*Reply Yes/);
+    assert.match(f.sends[3].message.text, /Reply Yes to send/);
+    assert.match(f.sends[4].message.text, /leave it here/);
     assert.equal(f.cases.size, 0);
-    clock.now = tuesday + 400;
-    await messenger.processPayload(payload("friday-two-confirm", "Yes", clock.now));
-    assert.match([...f.cases.values()][0].details.requestedTime, /Friday.*2:00 PM/);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
+test("polite acknowledgments preserve the time and separate booking consent", async () => {
+  const f = fixture(null, null, () => assert.fail("An acknowledgment does not need a model decision"));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Cleaning", bookingMode: "requests" };
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  const tuesday = Date.parse("2026-12-08T07:10:00Z");
+  let turn = 0;
+  async function say(text) {
+    clock.now = tuesday + 100 * ++turn;
+    await messenger.processPayload(payload("polite-ack-" + turn, text, clock.now));
+    return [...f.turns.values()].at(-1).draft;
+  }
+  try {
+    await say("Do you have any times Friday?");
+    await say("2");
+    const time = await say("ok, thanks");
+    assert.equal(time.pendingAction, "clarify_booking_clock");
+    assert.equal(time.clockToConfirm, "2:00");
+    assert.equal(time.reply, "You’re welcome.");
+    const agreed = await say("yep");
+    assert.equal(agreed.requestedClock, "2:00 PM");
+    assert.equal(f.cases.size, 0);
+    // Start another thread scenario with a known service and a pending review.
+    const g = fixture(null, null, () => ({ intent: "answer", service: "Cleaning", replyLanguage: "en",
+      reply: "We offer cleaning." }));
+    g.route.status = "connected";
+    g.route.location.timezone = "Asia/Manila";
+    g.route.location.messenger_facts = { services: "Cleaning", bookingMode: "requests" };
+    const other = g.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+    const messages = ["Do you offer cleaning?", "Can do on Friday at 2?", "yep", "Alex Example", "Okay, thank you", "Yes"];
+    for (const [index, message] of messages.entries()) {
+      clock.now = tuesday + 100 * index;
+      await other.processPayload(payload("polite-review-" + index, message, clock.now));
+      if (index === 4) {
+        assert.equal(g.cases.size, 0);
+        assert.equal([...g.turns.values()].at(-1).draft.pendingAction, "review_booking_request");
+      }
+    }
+    assert.equal(g.cases.size, 1);
+    assert.match([...g.cases.values()][0].details.requestedTime, /Friday.*2:00 PM/);
   } finally {
     clock.now = timestamp + 1000;
   }

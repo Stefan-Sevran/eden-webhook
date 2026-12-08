@@ -69,6 +69,11 @@ previously connected website channel. Other channels remain on Eden's pilot
 path until their tenant routing is built and authorized.
 ### Harborlight Messenger delivery on staging
 
+Messenger **1.2.4-rc.1** is a replay candidate. It treats short thank-yous as
+acknowledgments, retains the current question, and interprets informal time
+answers and refusals in context. Complete informational replies can end
+without a booking nudge.
+
 Messenger **1.2.3** keeps treatment questions separate from booking, recognizes
 short confirmations of a suggested time, and gives urgent dental follow-ups
 a direct next step. The booking review still requires separate consent.
