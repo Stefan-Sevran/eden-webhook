@@ -54,6 +54,7 @@ async function replay(scenario, variant, dryRun, apiKey) {
     location: { messenger_facts: facts, timezone: "Asia/Manila" } };
   const turns = new Map(), cases = new Map(), replies = [], transcript = [];
   let now = Date.parse("2026-12-08T08:10:00Z"), modelCalls = 0, providerFailures = 0;
+  let providerError;
   const messenger = createClinicMessenger({
     pages: new Map([[pageId, { accountId, locationId, pageToken: "mock-page-token",
       clinicName: "Harborlight Dental Cebu", selfService: true }]]),
@@ -91,7 +92,22 @@ async function replay(scenario, variant, dryRun, apiKey) {
         const body = JSON.parse(options.body);
         assert.ok(body.messages[0].content.includes(baselineStyle));
         if (variant === "warm") body.messages[0].content = body.messages[0].content.replace(baselineStyle, warmStyle);
-        if (!dryRun) return fetch(url, { ...options, body: JSON.stringify(body) });
+        if (!dryRun) {
+          const safeCode = value => typeof value === "string" && /^[a-z0-9_-]{1,64}$/i.test(value) ? value : "";
+          try {
+            const response = await fetch(url, { ...options, body: JSON.stringify(body) });
+            if (!response.ok) {
+              const detail = await response.clone().json().catch(() => null);
+              const code = safeCode(detail?.error?.code) || safeCode(detail?.error?.type);
+              providerError = "OpenAI returned HTTP " + response.status + (code ? " (" + code + ")" : "");
+            }
+            return response;
+          } catch (error) {
+            const code = safeCode(error.cause?.code) || safeCode(error.code) || safeCode(error.name);
+            providerError = "OpenAI request could not reach the service or timed out" + (code ? " (" + code + ")" : "");
+            throw error;
+          }
+        }
         const { message } = JSON.parse(body.messages.at(-1).content);
         return Response.json({ choices: [{ message: { content: JSON.stringify(mockModel(message)) } }] });
       }
@@ -108,6 +124,10 @@ async function replay(scenario, variant, dryRun, apiKey) {
     await messenger.processPayload({ object: "page", entry: [{ id: pageId, messaging: [{
       timestamp: now, sender: { id: senderId }, message: { mid: "replay-" + index, text: message }
     }] }] });
+    if (providerError || providerFailures) {
+      throw Error((providerError || "OpenAI did not return a usable Messenger reply") +
+        ". The comparison stopped before retrying.");
+    }
     const draft = [...turns.values()].at(-1)?.draft;
     assert.equal(replies.length, index + 1, "Each visitor turn should produce one reply.");
     transcript.push({ visitor: message, eden: replies[index], bookingState: {
