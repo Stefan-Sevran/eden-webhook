@@ -54,13 +54,19 @@ async function replay(scenario, variant, dryRun, apiKey) {
     location: { messenger_facts: facts, timezone: "Asia/Manila" } };
   const turns = new Map(), cases = new Map(), replies = [], transcript = [];
   let now = Date.parse("2026-12-08T08:10:00Z"), modelCalls = 0, providerFailures = 0;
-  let providerError;
+  let providerError, modelResponse, draftWarning;
+  let incomplete = null;
   const messenger = createClinicMessenger({
     pages: new Map([[pageId, { accountId, locationId, pageToken: "mock-page-token",
       clinicName: "Harborlight Dental Cebu", selfService: true }]]),
     appId: "9876543210", appSecret: "mock-app-secret", openaiKey: dryRun ? "mock-model-key" : apiKey,
     now: () => now,
-    logger: { warn(message) { if (/draft request|draft response|draft could/i.test(message)) providerFailures++; } },
+    logger: { warn(message) {
+      if (/draft request|draft response|draft could/i.test(message)) {
+        providerFailures++;
+        draftWarning = message;
+      }
+    } },
     async recordOutcome(row) { cases.set(row.event_key, row); },
     ledger: {
       async messengerLocation() { return route; },
@@ -96,10 +102,22 @@ async function replay(scenario, variant, dryRun, apiKey) {
           const safeCode = value => typeof value === "string" && /^[a-z0-9_-]{1,64}$/i.test(value) ? value : "";
           try {
             const response = await fetch(url, { ...options, body: JSON.stringify(body) });
+            const detail = await response.clone().json().catch(() => null);
             if (!response.ok) {
-              const detail = await response.clone().json().catch(() => null);
               const code = safeCode(detail?.error?.code) || safeCode(detail?.error?.type);
               providerError = "OpenAI returned HTTP " + response.status + (code ? " (" + code + ")" : "");
+            } else {
+              const choice = detail?.choices?.[0];
+              const reply = choice?.message?.content;
+              let parsed;
+              try { parsed = JSON.parse(reply); } catch {}
+              modelResponse = {
+                finishReason: safeCode(choice?.finish_reason) || "unknown",
+                refusal: Boolean(choice?.message?.refusal),
+                hasContent: typeof reply === "string" && Boolean(reply.trim()),
+                validDraft: ["answer", "booking", "handoff"].includes(parsed?.intent) &&
+                  typeof parsed?.reply === "string" && Boolean(parsed.reply.trim())
+              };
             }
             return response;
           } catch (error) {
@@ -124,9 +142,10 @@ async function replay(scenario, variant, dryRun, apiKey) {
     await messenger.processPayload({ object: "page", entry: [{ id: pageId, messaging: [{
       timestamp: now, sender: { id: senderId }, message: { mid: "replay-" + index, text: message }
     }] }] });
-    if (providerError || providerFailures) {
-      throw Error((providerError || "OpenAI did not return a usable Messenger reply") +
-        ". The comparison stopped before retrying.");
+    if (providerError) throw Error(providerError + ". The comparison stopped before retrying.");
+    if (providerFailures) {
+      incomplete = { turn: index + 1, warning: draftWarning, modelResponse };
+      break;
     }
     const draft = [...turns.values()].at(-1)?.draft;
     assert.equal(replies.length, index + 1, "Each visitor turn should produce one reply.");
@@ -136,6 +155,7 @@ async function replay(scenario, variant, dryRun, apiKey) {
     } });
   }
 
+  if (incomplete) return { scenario: scenario.name, modelCalls, providerFailures, checks: {}, incomplete, transcript };
   const booking = [...cases.values()][0];
   const checks = scenario.booking ? {
     recognizedFridayAtTwo: /friday/i.test(replies[2]) && /2:00\s*pm/i.test(replies[2]),
@@ -160,6 +180,12 @@ async function main() {
     reports.push({ group: index === 0 ? "A" : "B", results });
   }
   console.log(JSON.stringify({ dryRun, reports }, null, 2));
+  for (const report of reports) {
+    for (const result of report.results.filter(result => result.incomplete)) {
+      const { turn, warning, modelResponse } = result.incomplete;
+      console.error(`Group ${report.group}, ${result.scenario}, turn ${turn}: ${warning}. ${JSON.stringify(modelResponse || {})}`);
+    }
+  }
   if (reports.some(report => report.results.some(result =>
     result.providerFailures || Object.values(result.checks).some(pass => !pass)))) process.exitCode = 1;
 }
