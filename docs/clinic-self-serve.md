@@ -69,6 +69,19 @@ previously connected website channel. Other channels remain on Eden's pilot
 path until their tenant routing is built and authorized.
 ### Harborlight Messenger delivery on staging
 
+Messenger **1.0.1** separates a new request from a past appointment and keeps
+the latest request in view through consent and staff confirmation. Standard
+chat turns record `messengerRelease` so staging and live replies can be checked
+against their deployed commit. The scheduler build at `c7937be` is the parent
+of this release and still has the past-appointment bug.
+
+Use the deployed commit as the starting point for each environment. Record the
+Messenger release, commit, target environment, and database migration status
+when deploying. Run the Messenger tests, including the Cebuano and Tagalog
+booking cases, and verify the staging conversation before promoting the same
+build to live. Use the commit from a verified deployment when rolling back
+and check database compatibility first.
+
 The in-process delivery worker can only run while the Render service is awake.
 Supabase Cron can wake it when an unclaimed delivery is due. Use only the
 Harborlight staging Supabase project and staging Render service for this check.

@@ -7,6 +7,7 @@ const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const recentConversationLimit = 500;
+const messengerRelease = "1.0.1";
 const pageNumber = /^\d{5,30}$/;
 const fallback = {
   intent: "handoff", service: "", requestedTime: "",
@@ -15,7 +16,7 @@ const fallback = {
 
 const conversationalStyle = `Answer the visitor's actual question first, especially if they repeat or correct something. Write like an attentive clinic guide in Messenger: usually one to three short sentences, ordinary words and contractions. Look at the last few replies. Vary sentence length, rhythm, openings and endings, and avoid repeating a closing or exact phrasing. Use periods by default. Skip emoji for serious concerns. Be clear that you are an AI assistant if asked.
 Follow the language of the visitor’s latest substantive message. For Cebuano (Bisaya) or Tagalog, reply in that language, using familiar English service names where natural. Mirror code-switching without forcing slang. After a short acknowledgement or an ambiguous reply, retain the visitor’s recent language. When they switch to English, follow them. Do not use the clinic location or preferred language to override the visitor’s clear choice.
-Stay curious when the visitor is exploring. Acknowledge worries about pain, cost, or a visit in their own terms. Use a short, genuine line such as ‘We can take it at your pace.’ Skip stock openings such as ‘I completely understand’ or ‘just to let you know.’ Answer what you can. Offer one helpful, low-pressure next step when appropriate. If they’re comparing treatments, help them compare or ask what matters to them. If they show booking intent, ask a specific scheduling question or offer to pass on their preference. Sometimes end after answering, especially if they have just been invited to book. Avoid generic “let me know!” and “I’m here to help” sign-offs. Answer each part of a multi-part question. If a specific clinic detail is missing, state that it needs confirmation. Never infer appointment duration, consultation-fee credits or discounts, equipment, proximity to a landmark, walk-in policy, or live availability from general knowledge. Give the approved price or range if asked and explain any conditions without making up fees, availability, coverage, or results. Consider a consultation when the visitor wants help deciding and the clinic offers one. A simple thank-you, decline, or request to wait can end the turn without a question. In most active scheduling or service discussions, end with one short, specific question that moves things forward. When someone corrects you, acknowledge the correction and use the corrected details, or ask one focused question to resolve what is still unclear. If someone asks whether the visit is 30 minutes and approved facts say 20 minutes, say it usually takes about 20 minutes. Ask whether they need both patients seen if they ask about bringing someone, and check with staff before suggesting a single visit can cover both.
+Stay curious when the visitor is exploring. Acknowledge worries about pain, cost, or a visit in their own terms. Use a short, genuine line such as ‘We can take it at your pace.’ Skip stock openings such as ‘I completely understand’ or ‘just to let you know.’ Answer what you can. Offer one helpful, low-pressure next step when appropriate. If they’re comparing treatments, help them compare or ask what matters to them. If they show booking intent, ask a specific scheduling question or offer to pass on their preference. Occasionally use the visitor’s first name when they provide it for themselves and it feels natural. Sometimes end after answering, especially if they have just been invited to book. Avoid generic “let me know!” and “I’m here to help” sign-offs. Answer each part of a multi-part question. If a specific clinic detail is missing, state that it needs confirmation. Never infer appointment duration, consultation-fee credits or discounts, equipment, proximity to a landmark, walk-in policy, or live availability from general knowledge. Give the approved price or range if asked and explain any conditions without making up fees, availability, coverage, or results. Consider a consultation when the visitor wants help deciding and the clinic offers one. A simple thank-you, decline, or request to wait can end the turn without a question. In most active scheduling or service discussions, end with one short, specific question that moves things forward. When someone corrects you, acknowledge the correction and use the corrected details, or ask one focused question to resolve what is still unclear. If someone asks whether the visit is 30 minutes and approved facts say 20 minutes, say it usually takes about 20 minutes. Ask whether they need both patients seen if they ask about bringing someone, and check with staff before suggesting a single visit can cover both.
 Once they want to request an appointment, pick up from the last detail they gave. Ask only for the next missing detail: service, preferred date, or exact time. If they give a window like Thursday afternoon, ask what time that afternoon works. After a time like 3:15 without AM or PM, clarify if ambiguous. Respect a clearly flexible preference. Don't repeat a booking invitation or ask for a phone number when staff can follow up in Messenger. An acknowledgement alone does not start a booking. An affirmative reply to a clear request offer can count as consent when the required details are already known.`;
 
 const weekdays = ["Sunday|Sun|Linggo|Domingo", "Monday|Mon|Lunes", "Tuesday|Tue|Tues|Martes",
@@ -30,7 +31,7 @@ const dayPattern = "(?:(?:(?:" + weekdayNames + "),?\\s+)?" + dateWithMonth +
 const clockPattern = "(?:(?:0?[1-9]|1[0-2])(?::[0-5]\\d)?\\s*[ap]\\.?m\\.?|(?:0\\d|1\\d|2[0-3]):[0-5]\\d|noon|midnight)";
 const dayPreference = new RegExp("^" + dayPattern + "$", "i");
 const clockPreference = new RegExp("^" + clockPattern + "$", "i");
-const completePreference = new RegExp("\\b(" + dayPattern + ")\\s+(?:at\\s+)?(" + clockPattern + ")(?![\\w:])", "gi");
+const completePreference = new RegExp("\\b(" + dayPattern + ")(?:,\\s*|\\s+)(?:at\\s+)?(" + clockPattern + ")(?![\\w:])", "gi");
 const deferring = /^(?:no thanks|not now|maybe later|just looking|just checking|i(?:['’]ll| will) think about it)[.!…\s]*$/i;
 const nextWeekWindow = /^any (day|morning|afternoon|evening) next week(?:\s*,?\s+(?:in the )?(morning|afternoon|evening))?[.!\s]*$/i;
 const asksAvailability = /\b(?:what|which) (?:dates?|days?|times?|slots?|appointments?)\b.{0,80}\b(?:available|open|free|have)\b/i;
@@ -62,6 +63,7 @@ const followupTitles = {
   follow_up: "Messenger follow-up needs staff"
 };
 const asksBookingStatus = /^(?:hi[, ]+)?(?:(?:am i|are we|is (?:my |the |our )?(?:appointment|booking|visit|request)|has (?:my |the |our )?(?:appointment|booking|visit|request) been)\s+(?:booked|confirmed)|(?:did|have) (?:you|they|the clinic) (?:book|confirm|booked|confirmed))\b/i;
+const asksWhetherToCome = /(?:^|[,.!?]\s*)(?:so\s+)?(?:can|should) (?:i|we) (?:come in|visit (?:you|the clinic))\s*(?:now|today|or not)?[?.!\s]*$/i;
 const directBookingRequest = /\b(?:(?:can|could|may) (?:i|we) (?:(?:just|simply) )?(?:book|make (?:a booking|an appointment)|schedule|come in)|i (?:w?ant|need) to (?:book|schedule)|i(?:'d|’d| would) like to (?:book|schedule|come in)|i can book|please (?:book|schedule))\b/i;
 
 const attendanceCopy = {
@@ -102,9 +104,8 @@ function attendanceAcknowledgment(booking, previous, eventKey, version, timeZone
   const lastVariant = previous?.visitResponse?.attendanceVariant;
   const attendanceVariant = Number.isInteger(lastVariant)
     ? (lastVariant + 1) % copy.replies.length : parseInt(eventKey.slice(0, 8), 16) % copy.replies.length;
-  const firstName = !details?.bookingFor && typeof details?.patientName === "string"
-    ? details.patientName.trim().split(/\s+/)[0] : "";
-  const name = firstName && /^[\p{L}\p{M}][\p{L}\p{M}’'-]{0,29}$/u.test(firstName) ? ", " + firstName : "";
+  const firstName = firstPatientName(details || {});
+  const name = firstName ? ", " + firstName : "";
   const tomorrow = current && timeZone && attendanceVariant !== 0 &&
     calendarDay("today", timeZone, Date.parse(booking.staffAction.appointment_at)) === calendarDay("tomorrow", timeZone, received);
   return { reply: copy.replies[attendanceVariant](name) + (tomorrow ? copy.tomorrow : ""), replyLanguage, attendanceVariant };
@@ -138,7 +139,7 @@ const bookingMessages = {
 };
 
 function bookingStatusLanguage(text, previousLanguage) {
-  if (asksBookingStatus.test(text)) return "en";
+  if (asksBookingStatus.test(text) || asksWhetherToCome.test(text)) return "en";
   if (/\b(?:ba ko|na ba ko|akong appointment|ang akong booking)\b/i.test(text) &&
       /\b(?:booked|confirmed|na[- ]?book|na[- ]?confirm|gi[- ]?confirm|naka[- ]?book)\b/i.test(text)) {
     return previousLanguage === "tl" ? "tl" : "ceb";
@@ -218,6 +219,15 @@ function savedRequestDay(submitted, timeZone, received) {
 
 function staffActionOf(submitted) {
   return submitted?.staffAction?.recorded_action || submitted?.staffAction?.action;
+}
+
+function firstPatientName({ patientName, bookingFor } = {}) {
+  const first = typeof patientName === "string" ? patientName.trim().split(/\s+/)[0] : "";
+  return !bookingFor && /^[\p{L}\p{M}][\p{L}\p{M}’'-]{0,29}$/u.test(first) ? first : "";
+}
+
+function statedPatientName(text) {
+  return text.match(/\bmy name is\s+([\p{L}\p{M}][\p{L}\p{M}’'-]*(?: +[\p{L}\p{M}][\p{L}\p{M}’'-]*){1,5})(?=[.!?]|$)/iu)?.[1] || "";
 }
 
 function quotedPreference(value, message, previous, pattern) {
@@ -654,8 +664,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     const reviewRequest = (request, patientName, language) => {
       const summary = request.service + " · " + request.requestedTime + " · " + patientName;
       const backup = request.backupRequestedTime;
+      const first = firstPatientName({ ...request, patientName });
       const reply = {
-        en: "Here’s your request: " + summary + (backup ? ". Backup: " + backup : "") +
+        en: (first ? "Got it, " + first + ". Here’s your request: " : "Here’s your request: ") +
+          summary + (backup ? ". Backup: " + backup : "") +
           ". Reply Yes to send it to the clinic for confirmation." +
           (backup ? "" : " If you’d like to add a backup, reply Backup: [date] at [time]."),
         ceb: "Mao ni ang imong hangyo: " + summary + (backup ? ". Backup: " + backup : "") +
@@ -735,8 +747,11 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         ceb: "Napadala na ang imong hangyo: " + request.service + " · " + request.requestedTime + ". Ang clinic mo-confirm dinhi sa chat.",
         tl: "Naipasa na ang request mo: " + request.service + " · " + request.requestedTime + ". Dito magkukumpirma ang clinic."
       };
-      return { ...saved, replyLanguage: request.replyLanguage, reply: reply[request.replyLanguage] || "Request sent for " + saved.service + " on " +
-        saved.requestedTime + ". The clinic will confirm here in Messenger." };
+      const first = firstPatientName(saved);
+      return { ...saved, replyLanguage: request.replyLanguage, reply: reply[request.replyLanguage] ||
+        "Request sent for " + saved.service + " on " + saved.requestedTime + ". " +
+        (first ? "Please wait for the clinic’s confirmation here before coming in, " + first + "." :
+          "The clinic will confirm here in Messenger.") };
     }
     const openStaffInquiry = submitted?.kind === "inquiry.followup_needed" && !submitted.details.requestedTime &&
       !["handled", "cancelled", "booked"].includes(staffActionOf(submitted));
@@ -829,17 +844,39 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       (previous?.intent === "handoff" && Boolean(previous.requestedTime)) || previous?.requestAction === "change_time";
     const existingDay = savedRequestDay(submitted, timeZone, received);
     const existingClock = savedRequestClock(submitted, timeZone);
-    const statusLanguage = needsReview && availableRequest && bookingStatusLanguage(text.trim(), previous?.replyLanguage);
-    if (statusLanguage) {
+    const status = staffActionOf(submitted);
+    const wasBooked = ["booked", "rescheduled", "restored"].includes(status);
+    const pastBooking = wasBooked && Date.parse(submitted.staffAction.appointment_at) <= received;
+    const statusLanguage = needsReview && bookingStatusLanguage(text.trim(), previous?.replyLanguage);
+    if (statusLanguage && previous?.bookingActive &&
+        previous.pendingAction === "review_booking_request") {
+      const first = firstPatientName(previous);
+      const timing = previous.requestedTime;
+      const reply = {
+        en: "Your " + previous.service.toLowerCase() + " for " + timing + " is still a draft" +
+          (first ? ", " + first : "") + ". Would you like me to send it to the clinic? Reply Yes, then wait for confirmation before coming in.",
+        ceb: "Wala pa mapadala ang imong hangyo para sa " + timing + ". Tubag og Oo aron ipadala, ug hulata ang kumpirmasyon sa clinic.",
+        tl: "Hindi pa naipapasa ang request mo para sa " + timing + ". Mag-reply ng Oo para maipasa, at hintayin ang kumpirmasyon ng clinic."
+      };
+      return { ...previous, reply: reply[statusLanguage] };
+    }
+    if (statusLanguage && availableRequest) {
       const messages = bookingMessages[statusLanguage];
-      const status = staffActionOf(submitted);
-      const confirmed = ["booked", "rescheduled", "restored"].includes(status) && existingDay && existingClock;
+      const confirmed = wasBooked && existingDay && existingClock;
       const change = previous?.lastFollowup?.action === "change_time" &&
         previous.lastFollowup.targetCaseKey === submitted.event_key ? previous.lastFollowup.requestedTime : "";
       const timing = confirmed ? existingDay + " at " + existingClock : change || submitted.details.requestedTime;
       const service = submitted.details.service || "appointment";
       let reply;
-      if (confirmed) {
+      if (confirmed && pastBooking) {
+        const prior = existingDay + " at " + existingClock;
+        reply = {
+          en: "The " + service.toLowerCase() + " I can verify was scheduled for " + prior +
+            ". What date and time would you like me to check for a new visit?",
+          ceb: "Ang nauna nimong appointment kay sa " + prior + ". Unsang adlaw ug oras ang gusto nimo para sa bag-ong appointment?",
+          tl: "Ang dati mong appointment ay noong " + prior + ". Anong araw at oras ang gusto mo para sa bagong appointment?"
+        }[statusLanguage];
+      } else if (confirmed) {
         reply = messages?.confirmed(service, timing) || "The clinic confirmed your " + service + " for " + timing + ".";
         if (change && change !== timing) reply += messages?.pendingChange(change) ||
           " The clinic still needs to confirm your requested change to " + change + ".";
@@ -849,7 +886,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         reply = messages?.closed || "That request is closed. I don’t see a confirmed appointment for it.";
       } else {
         reply = messages?.pending(service, timing) ||
-          "Your " + service + " request" + (timing ? " for " + timing : "") + " is waiting for the clinic to confirm.";
+          "Your " + service.toLowerCase() + " request" + (timing ? " for " + timing : "") +
+            " is waiting for the clinic to confirm. Please wait for their reply before coming in.";
       }
       return { ...previous, intent: "answer", bookingActive: false, replyLanguage: statusLanguage, reply };
     }
@@ -878,12 +916,21 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if (matches.length === 1) {
         const [, requestedDay, requestedClock] = matches[0];
         const proposedDay = concreteChangeDay(requestedDay, timeZone, received);
-        if (proposedDay && ["booked", "rescheduled", "restored"].includes(staffActionOf(submitted)) &&
+        const patientName = statedPatientName(text);
+        if (pastBooking && patientName && /\b(?:cebu|manila|philippine|ph) time\b/i.test(text) &&
+            [...text.matchAll(dayMention)].every(([, date]) => concreteChangeDay(date, timeZone, received) === proposedDay)) {
+          return finalizeIntake({
+            bookingActive: true, newBooking: true, service: submitted.details.service, patientName,
+            serviceNeedsCheck: Boolean(facts?.services && !mentionsService(facts.services, submitted.details.service)),
+            requestedDay, requestedClock, requestedTime: proposedDay + " at " + requestedClock, dayAnchor: received
+          }, "en");
+        }
+        if (proposedDay && wasBooked && !pastBooking &&
             (proposedDay !== existingDay || clockMinutes(requestedClock) !== clockMinutes(existingClock))) {
           return { intent: "answer", reply: "Do you want to move your existing " + submitted.details.service +
             " appointment to " + proposedDay + " at " + requestedClock + ", or make a separate booking?" };
         }
-        return appointmentFollowup({ requestAction: "change_time" }, text, previous, submitted, timeZone, received,
+        if (!pastBooking) return appointmentFollowup({ requestAction: "change_time" }, text, previous, submitted, timeZone, received,
           { requestedDay, requestedClock });
       }
     }
@@ -942,7 +989,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
                 service: submitted.details.service || "",
                 requestedTime: submitted.details.requestedTime || "",
                 previousRequestType: submitted.kind,
-                staffAction: submitted.staffAction?.recorded_action || submitted.staffAction?.action || ""
+                staffAction: staffActionOf(submitted) || "",
+                ...(pastBooking ? { pastAppointment: true } : {})
               } : null,
               openStaffInquiry: Boolean(openStaffInquiry),
               priorServiceNeedsCheck: previous?.serviceNeedsCheck === true,
@@ -984,7 +1032,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const family = text.match(familyBooking)?.[1]?.toLowerCase();
       const forOtherPatient = Boolean(family && (directBookingRequest.test(text) || draft.intent === "booking") &&
         submitted && submitted.details.bookingFor !== family);
-      const separateBooking = forOtherPatient || secondBooking.test(text) ||
+      const separateBooking = forOtherPatient || secondBooking.test(text) || (pastBooking && directBookingRequest.test(text)) ||
         (requestAction === confirmedNewRequest && !family && /\b(?:another|separate|additional|one more|second)\b/i.test(text)) ||
         (previous?.newBooking === true && previous?.bookingActive === true);
       if (requestAction === "cancel" && previousFollowup?.action === "cancel") {
@@ -1033,11 +1081,13 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const visitService = startingSeparateVisit ? (mentionsService(text, proposedService) ? proposedService : "") : service;
       const visitNeedsCheck = startingSeparateVisit
         ? Boolean(visitService && facts?.services && !mentionsService(facts.services, visitService)) : serviceNeedsCheck;
+      const patientName = bookingActive && !forWhom ? statedPatientName(text) : "";
       const request = { service: visitService, serviceNeedsCheck: visitNeedsCheck, bookingActive, ...(newVisit ? { newBooking: true } : {}),
         ...(forWhom ? { bookingFor: forWhom } : {}),
         ...(continuing && !startingSeparateVisit && !serviceChanged && previous.patientName ? {
           patientName: previous.patientName, backupRequestedTime: previous.backupRequestedTime
         } : {}),
+        ...(patientName ? { patientName } : {}),
         ...bookingPreference(draft, text, startingSeparateVisit ? null : previous, timeZone, received, bookingActive, shortReply) };
       if (page.selfService && !calendarGuidance && bookingActive && request.service &&
           request.flexibility && !(request.requestedDay && request.requestedClock) && !deferring.test(text.trim())) {
@@ -1291,7 +1341,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (message.source) draft = { ...draft, commentSource: message.source };
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
-        draft, case_key: draft.intent === "answer" ? null : outcomeKey("clinic_messenger_case", eventKey)
+        draft: { ...draft, messengerRelease }, case_key: draft.intent === "answer" ? null : outcomeKey("clinic_messenger_case", eventKey)
       });
     }
     const commentSource = turn.draft.commentSource;

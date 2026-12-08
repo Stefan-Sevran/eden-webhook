@@ -1258,6 +1258,53 @@ test("Harborlight updates a legacy malformed request and reports real staff stat
   }
 });
 
+test("a new named cleaning request takes precedence over yesterday’s confirmed cleaning", async () => {
+  const start = Date.parse("2026-12-08T08:12:00Z");
+  const f = fixture(null, null, () => ({ intent: "booking", service: "Cleaning", reply: "Generic draft" }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Cleaning", bookingMode: "requests" };
+  const make = () => f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  const oldCase = "old-cleaning";
+  f.cases.set(oldCase, { event_key: oldCase, account_id: accountId, location_id: locationId,
+    kind: "booking.requested", details: { pageId, senderId: sender, service: "Cleaning",
+      requestedTime: "Monday, December 7, 2026 at 10 AM" } });
+  f.touch({ action: "booked", appointment_at: "2026-12-07T02:00:00Z" });
+  const recent = f.ledger.recentMessengerTurn;
+  f.ledger.recentMessengerTurn = async (...args) => await recent(...args) || {
+    case_key: oldCase, received_at: "2026-12-07T11:00:00Z", draft: { intent: "booking" }
+  };
+  let count = 0;
+  const say = async (text) => {
+    const at = start + ++count * 1000;
+    clock.now = at;
+    await make().processPayload(payload("new-cleaning-" + count, text, at));
+    return f.sends.at(-1).message.text;
+  };
+  try {
+    assert.match(await say("Am I booked?"), /was scheduled.*December 7.*new visit/);
+    const reply = await say("Hi! I’d like to book a cleaning today, Tuesday, December 8, at 5:00 p.m. Cebu time. " +
+      "My name is Alex Example. Is that slot available?");
+    assert.match(reply, /Got it, Alex.*Cleaning.*December 8, 2026 at 5:00 p.m.*Reply Yes/);
+    assert.equal(f.cases.size, 1);
+    for (const question of ["Am I booked?", "What happens from here, can I visit the clinic or not?"]) {
+      const status = await say(question);
+      assert.match(status, /December 8.*still a draft.*wait for confirmation/);
+      assert.doesNotMatch(status, /December 7/);
+    }
+    assert.match(await say("Yes"), /Request sent for Cleaning.*December 8.*confirmation here.*Alex/);
+    assert.equal(f.cases.size, 2);
+    f.touch(null);
+    const saved = [...f.cases.values()].at(-1);
+    assert.equal(saved.details.patientName, "Alex Example");
+    assert.equal(saved.details.relatedRequestKey, undefined);
+    assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.0.1"));
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
 test("Cebuano and Tagalog retain the same booking validation, same-day backup and verified status", async () => {
   const start = Date.parse("2026-12-05T11:31:00Z");
   try {
