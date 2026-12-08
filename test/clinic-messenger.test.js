@@ -1306,7 +1306,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.2"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.3"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -1549,5 +1549,74 @@ test("patient rescheduling offers signed times and accepts a choice only from th
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+  }
+});
+
+test("Harborlight answers treatment questions without starting a booking", async () => {
+  const f = fixture(null, null, ({ message }) => {
+    if (message === "What's the starting price for braces?") {
+      return { intent: "answer", service: "Braces", reply: "I don’t have a starting price to share." };
+    }
+    return { intent: "handoff", handoffReason: "service_verification", service: "Braces",
+      serviceNeedsCheck: true, bookingIntent: true, reply: "What date works for you?" };
+  });
+  f.route.status = "connected";
+  f.route.location.messenger_facts = { services: "Cleaning", bookingMode: "requests" };
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  for (const [index, message] of ["What's the starting price for braces?",
+    "Starting prices, typical ending prices, how many visits are needed, how long time from start to all teeth good",
+    "I am just asking about the service"].entries()) {
+    await messenger.processPayload(payload("braces-faq-" + index, message, timestamp + index * 100));
+  }
+  assert.match(f.sends[1].message.text, /treatment details.*price or timeline/);
+  assert.match(f.sends[2].message.text, /asking about the treatment itself/);
+  assert.equal(f.cases.size, 0);
+  assert.ok([...f.turns.values()].every(turn => !turn.draft.bookingActive));
+  assert.match(f.modelInputs[0].messages[0].content, /Keep direct billing and reimbursement distinct/);
+  assert.match(f.modelInputs[0].messages[0].content, /acknowledgment specific to that concern/);
+});
+
+test("Harborlight answers urgent availability and the visitor's contact follow-ups directly", async () => {
+  const f = fixture(null, null, () => ({ intent: "answer", service: "Composite filling", reply: "Small fillings are ₱1,800." }));
+  f.route.status = "connected";
+  f.route.location.messenger_facts = { services: "Composite filling", bookingMode: "requests" };
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  for (const [index, message] of ["How much for Composite filling?", "Got any available ? It is pretty urgent",
+    "Who do i contact? I am in Cebu center", "?", "You mean a hospital? They handle tooth issues?",
+    "I have trouble breathing"].entries()) {
+    await messenger.processPayload(payload("urgent-filling-" + index, message, timestamp + index * 100));
+  }
+  assert.match(f.sends[1].message.text, /nearby dental clinic.*today/);
+  assert.match(f.sends[2].message.text, /dental clinic near you.*can’t verify who’s open/);
+  assert.notEqual(f.sends[3].message.text, f.sends[2].message.text);
+  assert.match(f.sends[4].message.text, /call a dental clinic/);
+  assert.match(f.sends[5].message.text, /emergency department now/);
+  assert.equal(f.cases.size, 0);
+  assert.equal(f.modelInputs.length, 1);
+});
+
+test("Harborlight reads Friday at 2 and accepts Yep without asking for the time again", async () => {
+  const f = fixture(null, null, () => ({ intent: "answer", service: "Cleaning", replyLanguage: "en",
+    reply: "We do. Is there a specific day and time you’d like to come in?" }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {services: "Cleaning", bookingMode: "requests"};
+  const tuesday = Date.parse("2026-12-08T07:10:00Z");
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  try {
+    for (const [index, message] of ["Sure, got some teeth cleaning?", "Can do on Friday at 2?", "Yep",
+      "Alex Example"].entries()) {
+      clock.now = tuesday + index * 100;
+      await messenger.processPayload(payload("friday-two-" + index, message, clock.now));
+    }
+    assert.match(f.sends[1].message.text, /Did you mean 2:00 PM on Friday/);
+    assert.match(f.sends[2].message.text, /name/);
+    assert.match(f.sends[3].message.text, /Friday.*2:00 PM.*Alex Example.*Reply Yes/);
+    assert.equal(f.cases.size, 0);
+    clock.now = tuesday + 400;
+    await messenger.processPayload(payload("friday-two-confirm", "Yes", clock.now));
+    assert.match([...f.cases.values()][0].details.requestedTime, /Friday.*2:00 PM/);
+  } finally {
+    clock.now = timestamp + 1000;
   }
 });

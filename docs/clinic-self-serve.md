@@ -69,6 +69,10 @@ previously connected website channel. Other channels remain on Eden's pilot
 path until their tenant routing is built and authorized.
 ### Harborlight Messenger delivery on staging
 
+Messenger **1.2.3** keeps treatment questions separate from booking, recognizes
+short confirmations of a suggested time, and gives urgent dental follow-ups
+a direct next step. The booking review still requires separate consent.
+
 Messenger **1.2.2** answers name clarifications directly, keeps an agreed
 time while collecting the service, and uses shorter, less scripted replies.
 
