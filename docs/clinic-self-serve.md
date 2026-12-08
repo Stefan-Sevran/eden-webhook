@@ -69,11 +69,11 @@ previously connected website channel. Other channels remain on Eden's pilot
 path until their tenant routing is built and authorized.
 ### Harborlight Messenger delivery on staging
 
-Messenger **1.0.1** separates a new request from a past appointment and keeps
-the latest request in view through consent and staff confirmation. Standard
-chat turns record `messengerRelease` so staging and live replies can be checked
-against their deployed commit. The scheduler build at `c7937be` is the parent
-of this release and still has the past-appointment bug.
+Messenger **1.0.2** uses a family member’s name when the visitor supplies it
+with a booking request. It explains who checks the requested time and asks
+for consent before sending the request. It builds on **1.0.1** (`ca72ef6`),
+which separates new requests from past appointments. Standard chat turns
+record `messengerRelease` so replies can be traced to their deployed commit.
 
 Use the deployed commit as the starting point for each environment. Record the
 Messenger release, commit, target environment, and database migration status

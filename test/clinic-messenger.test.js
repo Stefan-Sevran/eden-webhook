@@ -1285,7 +1285,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.match(await say("Am I booked?"), /was scheduled.*December 7.*new visit/);
     const reply = await say("Hi! I’d like to book a cleaning today, Tuesday, December 8, at 5:00 p.m. Cebu time. " +
       "My name is Alex Example. Is that slot available?");
-    assert.match(reply, /Got it, Alex.*Cleaning.*December 8, 2026 at 5:00 p.m.*Reply Yes/);
+    assert.match(reply, /Got it, Alex.*clinic to check.*December 8, 2026 at 5:00 p.m.*your cleaning.*Reply Yes/);
     assert.equal(f.cases.size, 1);
     for (const question of ["Am I booked?", "What happens from here, can I visit the clinic or not?"]) {
       const status = await say(question);
@@ -1299,7 +1299,39 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.0.1"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.0.2"));
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
+test("uses a named family member from a complete request and answers the availability question", async () => {
+  const start = Date.parse("2026-12-08T08:27:00Z");
+  const f = fixture(null, null, () => ({
+    intent: "answer", service: "Cleaning", reply: "The clinic can check availability.", replyLanguage: "en"
+  }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Cleaning", bookingMode: "requests" };
+  let turn = 0;
+  const say = async (text) => {
+    const at = start + ++turn * 1000;
+    clock.now = at;
+    const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+    await messenger.processPayload(payload("relative-name-" + turn, text, at));
+    return f.sends.at(-1).message.text;
+  };
+  try {
+    const reply = await say("Again, this is a ned booking...so I would like to book cleaning today, Tuesday, " +
+      "December 8, at 5:00 p.m. Cebu time for my wife Ana Example. Is that slot available?");
+    assert.match(reply, /clinic to check Tuesday, December 8, 2026 at 5:00 p.m. for Ana Example’s cleaning/);
+    assert.match(reply, /Would you like me to send the request\? Reply Yes/);
+    assert.equal(f.cases.size, 0);
+    assert.match(await say("Yes"), /Request sent for Cleaning.*December 8/);
+    const [saved] = f.cases.values();
+    assert.equal(saved.details.bookingFor, "wife");
+    assert.equal(saved.details.patientName, "Ana Example");
+    assert.equal(f.cases.size, 1);
   } finally {
     clock.now = timestamp + 1000;
   }
