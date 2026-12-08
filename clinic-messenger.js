@@ -2,12 +2,13 @@ const { createHmac, timingSafeEqual } = require("node:crypto");
 const { createMessengerProcessor } = require("./messenger-events");
 const { outcomeKey } = require("./outcome-ledger");
 const { isUuid } = require("./clinic-tenant");
+const { validReminderContact } = require("./appointment-reminders");
 
 const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const recentConversationLimit = 500;
-const messengerRelease = "1.1.0";
+const messengerRelease = "1.2.0";
 const pageNumber = /^\d{5,30}$/;
 const fallback = {
   intent: "handoff", service: "", requestedTime: "",
@@ -427,9 +428,10 @@ function metaErrorHint(message) {
 
 function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome, openaiKey, getStoredPageToken, commentPilot, readSetupTest, resolveSelfServicePage, markSelfServiceTest, setupWorkspaceUrl = "https://clinicnet.live/clinic/",
   calendarPilots = new Map(),
-  fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false }) {
+  fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false, appointmentReminders }) {
   const processors = new Map();
   const recentConversations = new Map();
+  const reminderChannels = appointmentReminders?.channels ?? [];
 
   function rememberExchange(key, received, message, reply) {
     for (const [thread, exchanges] of recentConversations) {
@@ -719,9 +721,20 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         reply.tl = "Puwedeng tingnan ng clinic kung bakante ang oras na iyon. " + reply.tl;
       }
       if (!request.contact && previous?.pendingAction !== "review_booking_request") {
-        reply.en += " You can also share an email or phone number for visit updates.";
-        reply.ceb += " Pwede ka usab mohatag og email o numero para sa mga update.";
-        reply.tl += " Puwede ka ring magbigay ng email o numero para sa mga update.";
+        const options = [
+          ...(reminderChannels.includes("email") ? ["Email reminders: [email]"] : []),
+          ...(reminderChannels.includes("sms") ? ["SMS reminders: [+country code and number]"] : [])
+        ];
+        if (options.length) {
+          const commands = options.join(" / ");
+          reply.en += " Want optional appointment reminders? Send " + commands + ". Turn them off anytime with STOP REMINDERS.";
+          reply.ceb += " Kung gusto ka og pahinumdom sa appointment, i-send ang " + commands + ". I-send ang STOP REMINDERS para ihunong.";
+          reply.tl += " Kung gusto mo ng appointment reminders, i-send ang " + commands + ". I-send ang STOP REMINDERS para ihinto.";
+        } else {
+          reply.en += " You can also share an email or phone number for visit updates.";
+          reply.ceb += " Pwede ka usab mohatag og email o numero para sa mga update.";
+          reply.tl += " Puwede ka ring magbigay ng email o numero para sa mga update.";
+        }
       }
       return { ...request, intent: "answer", pendingAction: "review_booking_request", patientName,
         replyLanguage: language, reply: reply[language] || reply.en };
@@ -759,14 +772,37 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     if (needsReview && previous?.pendingAction === "review_booking_request") {
       const message = text.trim();
       const messages = bookingMessages[previous.replyLanguage];
+      const optIn = /^(email|sms) reminders?\s*:\s*(.*)$/i.exec(message);
+      if (optIn) {
+        const channel = optIn[1].toLowerCase();
+        const contact = channel === "sms" ? optIn[2].trim().replace(/[(). -]/g, "") : optIn[2].trim();
+        if (!reminderChannels.includes(channel)) {
+          return { ...previous, reply: "That reminder option isn’t available here yet. You can still reply Yes to send your booking request." };
+        }
+        if (!validReminderContact(channel, contact)) {
+          return { ...previous, reply: channel === "email"
+            ? "Please use a full email address after “Email reminders:”. You can also reply Yes to continue without email reminders."
+            : "Please include the + and country code after “SMS reminders:”. You can also reply Yes to continue without SMS reminders." };
+        }
+        const label = channel === "email" ? "Email" : "SMS";
+        const replies = {
+          ceb: "Salamat. Naka-on ang " + label + " reminders kung ma-confirm ang appointment. Tubag og Oo para ipadala ang hangyo.",
+          tl: "Salamat. Naka-on ang " + label + " reminders kapag nakumpirma ang appointment. Mag-reply ng Oo para maipasa ang request."
+        };
+        return {
+          ...previous, contact, appointmentReminder: { channel, contact, consentedAt: new Date(received).toISOString() },
+          reply: replies[previous.replyLanguage] || label + " reminders are on for this visit once the clinic confirms. Reply Yes to send your booking request."
+        };
+      }
       const contact = optionalBookingContact(message);
       if (contact) {
+        const appointmentReminder = previous.appointmentReminder?.contact === contact ? previous.appointmentReminder : undefined;
         const reply = {
           en: "Thanks, I’ve added your contact. Reply Yes when you’re ready for me to send the request.",
           ceb: "Salamat, nadugang na ang imong contact. Tubag og Oo kung andam na ka nga ipadala ang hangyo.",
           tl: "Salamat, naisama ko na ang contact mo. Mag-reply ng Oo kapag handa ka nang ipasa ang request."
         };
-        return { ...previous, contact, reply: reply[previous.replyLanguage] || reply.en };
+        return { ...previous, contact, appointmentReminder, reply: reply[previous.replyLanguage] || reply.en };
       }
       const backupQuestion = /\bbackup\b/i.test(message) &&
         (/\?+$/.test(message) || /^(?:can|could|what|how|why|is|i can['’]?t)\b/i.test(message));
@@ -1176,7 +1212,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const request = { service: visitService, serviceNeedsCheck: visitNeedsCheck, bookingActive, ...(newVisit ? { newBooking: true } : {}),
         ...(forWhom ? { bookingFor: forWhom } : {}),
         ...(continuing && samePatient && !startingSeparateVisit && !serviceChanged && previous.patientName ? {
-          patientName: previous.patientName, backupRequestedTime: previous.backupRequestedTime
+          patientName: previous.patientName, backupRequestedTime: previous.backupRequestedTime,
+          contact: previous.contact, appointmentReminder: previous.appointmentReminder
         } : {}),
         ...(patientName ? { patientName } : {}),
         ...(asksAboutSlot.test(text) || (continuing && previous.checkAvailability) ? { checkAvailability: true } : {}),
@@ -1424,7 +1461,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const message = await commentPilot?.messageContext({ pageId, route, text, received,
         previousSource: previous?.draft?.commentSource }) || { text };
       let draft = page.selfService ? { intent: "answer", reply: "What would you like help with? A little detail will help me point you in the right direction." } : fallback;
-      if (!hasAttachment && message.text) {
+      if (page.selfService && !hasAttachment && /^stop reminders[.!\s]*$/i.test(message.text || "")) {
+        await ledger.stopAppointmentReminders(route, pageId, senderId);
+        const { appointmentReminder, ...remaining } = context || {};
+        draft = { ...remaining, intent: "answer", reply: "Email and SMS reminders are off. You can still get updates here in Messenger." };
+      } else if (!hasAttachment && message.text) {
         customerMessage = message.text;
         draft = await draftReply(page, context, history, message.text, route.location.messenger_facts,
           route.location.timezone, received, submitted);
@@ -1464,6 +1505,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           service: turn.draft.service, requestedTime: turn.draft.requestedTime,
           ...(turn.draft.patientName ? { patientName: turn.draft.patientName } : {}),
           ...(turn.draft.contact && !testId ? { contact: turn.draft.contact } : {}),
+          ...(turn.draft.appointmentReminder && !testId ? { appointmentReminder: turn.draft.appointmentReminder } : {}),
           ...(turn.draft.replyLanguage ? { replyLanguage: turn.draft.replyLanguage } : {}),
           ...(turn.draft.backupRequestedTime ? { backupRequestedTime: turn.draft.backupRequestedTime } : {}),
           ...(turn.draft.bookingFor ? { bookingFor: turn.draft.bookingFor } : {}),
@@ -1524,7 +1566,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const markedSent = await ledger.updateMessengerTurn(eventKey, "sending", "sent");
     if (testId && !markedSent) throw Error("Messenger setup reply could not be recorded");
     if (markedSent && customerMessage) {
-      const contact = turn.draft.contact && optionalBookingContact(customerMessage);
+      const contact = turn.draft.contact && (optionalBookingContact(customerMessage) ||
+        /^(?:email|sms) reminders?\s*:/i.test(customerMessage.trim()));
       rememberExchange(conversationKey, received, contact ? "[Optional contact provided]" : customerMessage, turn.draft.reply);
     }
     await finishSent();
@@ -1560,7 +1603,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
   }
 
   async function deliverAppointment(locationId, enabledSince) {
-    const job = await ledger.claimMessengerDelivery(locationId, enabledSince);
+    const job = reminderChannels.length ? await ledger.claimMessengerDelivery(locationId, enabledSince, reminderChannels) :
+      await ledger.claimMessengerDelivery(locationId, enabledSince);
     if (!job) return;
     let state = "needs_review";
     try {
@@ -1574,12 +1618,24 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         state = "skipped";
         return;
       }
-      const pageToken = await getStoredPageToken?.(job.page_id, { ...route, selfService: true });
-      if (!pageToken) return;
       const date = new Intl.DateTimeFormat("en-US", {
         timeZone: job.timezone, weekday: "long", month: "long", day: "numeric",
         hour: "numeric", minute: "2-digit", timeZoneName: "short"
       }).format(new Date(job.appointment_at));
+      const [channel] = job.kind.split("_");
+      if (channel === "email" || channel === "sms") {
+        const booking = await ledger.messengerCase(route, job.event_key, job.page_id, job.sender_id);
+        const consent = booking?.details.appointmentReminder;
+        if (consent?.channel !== channel || !consent.consentedAt || !await ledger.messengerDeliveryStillDue(job, enabledSince)) {
+          state = "skipped";
+          return;
+        }
+        const accepted = await appointmentReminders?.send({ channel, contact: consent.contact, clinicName: page.clinicName, date, job });
+        if (accepted) state = "sent";
+        return;
+      }
+      const pageToken = await getStoredPageToken?.(job.page_id, { ...route, selfService: true });
+      if (!pageToken) return;
       const appointment = job.service ? "Your appointment for " + job.service : "Your appointment";
       const text = {
         reminder: "Just a quick reminder about your " + (job.service ? job.service + " appointment" : "appointment") + " on " + date + ".",
@@ -1630,6 +1686,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       resolveSelfServicePage && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(deliveryLocation) &&
       Number.isFinite(deliveryStart)) {
     const enabledSince = new Date(deliveryStart).toISOString();
+    logger.info?.("Harborlight alternate reminder channels:", reminderChannels.join(", ") || "none");
     let dispatching = false;
     const tick = async () => {
       if (dispatching) return;

@@ -55,7 +55,8 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       "supabase/migrations/20261206044240_harborlight_visit_followup.sql",
       "supabase/migrations/20261206053211_messenger_patient_checkin.sql",
       "supabase/migrations/20261206063345_save_manual_booking_in_eden_calendar.sql",
-      "supabase/migrations/20261208090000_messenger_same_day_reminder.sql"]) {
+      "supabase/migrations/20261208090000_messenger_same_day_reminder.sql",
+      "supabase/migrations/20261208100000_messenger_reminder_opt_in.sql"]) {
       await db.exec(readFileSync(resolve(__dirname, "..", path), "utf8"));
     }
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
@@ -176,6 +177,21 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     assert.deepEqual(await due(), []);
     await db.query("update public.clinic_native_calendar_entries set cancelled = false where source_event_key = $1", [key]);
     await db.exec("update public.clinic_messenger_turns set received_at = now() - interval '25 hours'");
+    assert.deepEqual(await due(), []);
+    await db.query(`update public.clinic_outcomes set details = details || jsonb_build_object(
+      'appointmentReminder', jsonb_build_object('channel', 'email', 'contact', 'alex@example.test', 'consentedAt', now())
+    ) where event_key=$1`, [key]);
+    assert.deepEqual(await due(), ["email_reminder_2h"]);
+    assert.equal((await claimSameDay()).rows.length, 0);
+    const claimContact = (channels) => db.query(
+      "select * from public.claim_clinic_messenger_delivery($1, now() - interval '2 days', true, true, true, $2::text[])",
+      [location, channels]);
+    assert.equal((await claimContact(["sms"])).rows.length, 0);
+    assert.equal((await claimContact(["email"])).rows.length, 1);
+    assert.equal((await claimContact(["email"])).rows.length, 0);
+    await db.query("select public.stop_clinic_appointment_reminders($1,$2,'123456','654322')", [account, location]);
+    assert.deepEqual(await due(), ["email_reminder_2h"]);
+    await db.query("select public.stop_clinic_appointment_reminders($1,$2,'123456','654321')", [account, location]);
     assert.deepEqual(await due(), []);
     const moveKey = "b".repeat(64);
     await db.query(`insert into public.clinic_outcomes (event_key, account_id, location_id, channel, kind, details)

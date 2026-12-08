@@ -2,6 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const { createMessengerProcessor } = require("./messenger-events");
 const { createClinicMessenger, parseClinicPages, pageNumber } = require("./clinic-messenger");
+const { createAppointmentReminderSender } = require("./appointment-reminders");
 const { createMessengerConnect, parseMessengerPilots, messengerConnectPilot } = require("./clinic-messenger-connect");
 const { createCommentPilot, parseCommentPilot } = require("./clinic-comment-pilot");
 const { hasValidMetaSignature } = require("./meta-signature");
@@ -150,6 +151,11 @@ const clinicMessenger = createClinicMessenger({
   getStoredPageToken: (pageId, route) => messengerConnect.pageToken(pageId, route),
   readSetupTest: (...args) => messengerConnect.readSetupTest(...args),
   ...(stagingMessengerSelfService && {
+    appointmentReminders: createAppointmentReminderSender({
+      resendKey: process.env.RESEND_API_KEY, fromEmail: process.env.RESEND_FROM_EMAIL,
+      smsAccountSid: process.env.TWILIO_REMINDER_ACCOUNT_SID, smsAuthToken: process.env.TWILIO_REMINDER_AUTH_TOKEN,
+      smsServiceSid: process.env.TWILIO_REMINDER_MESSAGING_SERVICE_SID
+    }),
     resolveSelfServicePage: pageId => messengerConnect.resolveSelfServicePage(pageId),
     markSelfServiceTest: (...args) => messengerConnect.markSelfServiceTest(...args),
     setupWorkspaceUrl: messengerStagingWorkspace

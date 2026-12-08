@@ -69,6 +69,20 @@ previously connected website channel. Other channels remain on Eden's pilot
 path until their tenant routing is built and authorized.
 ### Harborlight Messenger delivery on staging
 
+Messenger **1.2.0** offers an opt-in during booking review for one optional
+reminder channel. The visitor can send `Email reminders: [email]` or
+`SMS reminders: [+country code and number]` when that provider is available.
+The separate booking confirmation is still required. Sending
+`STOP REMINDERS` in the clinic’s Messenger thread revokes the extra-channel
+consent. Only appointment reminders at 48 hours and two hours use the extra
+channel. Confirmation and private follow-up stay on Messenger.
+
+Email uses the existing Resend sender. SMS uses a dedicated registered Twilio
+Messaging Service configured with `TWILIO_REMINDER_ACCOUNT_SID`,
+`TWILIO_REMINDER_AUTH_TOKEN`, and `TWILIO_REMINDER_MESSAGING_SERVICE_SID`.
+Apply the opt-in migration before deploying this build. Verify a provider
+delivery with a controlled test recipient before enabling SMS for the pilot.
+
 Messenger **1.1.0** keeps low-intent conversations in chat, asks for an exact
 slot and full patient name before sending a request, and accepts a separate
 optional contact during review. A contact is visible with the staff request.

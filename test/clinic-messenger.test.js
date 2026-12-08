@@ -1302,7 +1302,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.1.0"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.0"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -1317,10 +1317,18 @@ test("uses a named family member from a complete request and answers the availab
   f.route.location.timezone = "Asia/Manila";
   f.route.location.messenger_facts = { services: "Cleaning", bookingMode: "requests" };
   let turn = 0;
+  let stopped = false;
+  f.ledger.stopAppointmentReminders = async (_, candidatePage, candidateSender) => {
+    assert.deepEqual([candidatePage, candidateSender], [pageId, sender]);
+    stopped = true;
+  };
   const say = async (text) => {
     const at = start + ++turn * 1000;
     clock.now = at;
-    const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+    const messenger = f.make({
+      pages: new Map([[pageId, { ...page, selfService: true }]]),
+      appointmentReminders: { channels: ["email"] }
+    });
     await messenger.processPayload(payload("relative-name-" + turn, text, at));
     return f.sends.at(-1).message.text;
   };
@@ -1332,11 +1340,18 @@ test("uses a named family member from a complete request and answers the availab
     assert.equal(f.cases.size, 0);
     assert.match(await say("Email: ana@example.test"), /added your contact.*Reply Yes/);
     assert.equal(f.cases.size, 0);
+    assert.equal([...f.turns.values()].at(-1).draft.appointmentReminder, undefined);
+    assert.match(await say("SMS reminders: +639171234567"), /isn’t available/);
+    assert.match(await say("Email reminders: ana@example.test"), /Email reminders are on.*Reply Yes/);
+    assert.equal(f.cases.size, 0);
     assert.match(await say("Yes"), /Request sent for Cleaning.*December 8/);
     const [saved] = f.cases.values();
     assert.equal(saved.details.bookingFor, "wife");
     assert.equal(saved.details.patientName, "Ana Example");
     assert.equal(saved.details.contact, "ana@example.test");
+    assert.equal(saved.details.appointmentReminder.channel, "email");
+    assert.match(await say("STOP REMINDERS"), /reminders are off/);
+    assert.equal(stopped, true);
     assert.equal(f.cases.size, 1);
   } finally {
     clock.now = timestamp + 1000;

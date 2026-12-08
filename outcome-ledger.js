@@ -479,14 +479,22 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     });
   }
 
-  async function claimMessengerDelivery(locationId, enabledSince) {
+  async function claimMessengerDelivery(locationId, enabledSince, contactChannels) {
     const [job] = await database("rpc/claim_clinic_messenger_delivery", {
       method: "POST", body: JSON.stringify({
         p_location: locationId, p_enabled_since: enabledSince, p_include_feedback: true, p_include_checkin: true,
-        p_include_reminder_2h: true
+        p_include_reminder_2h: true,
+        ...(contactChannels?.length ? { p_contact_channels: contactChannels } : {})
       })
     });
     return job;
+  }
+
+  function stopAppointmentReminders(route, pageId, senderId) {
+    return database("rpc/stop_clinic_appointment_reminders", {
+      method: "POST",
+      body: JSON.stringify({ p_account: route.account_id, p_location: route.location_id, p_page: pageId, p_sender: senderId })
+    });
   }
 
   async function messengerDeliveryStillDue(job, enabledSince) {
@@ -658,7 +666,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     commentDraftForReview, transitionCommentDraft,
     saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,
     updateMessengerSetup, touchMessengerTestConnection, activateMessengerSelfService, saveMessengerPageChoice, messengerPageChoice,
-    messengerPatientReschedule, claimMessengerDelivery, messengerDeliveryStillDue, resolveMessengerDelivery,
+    messengerPatientReschedule, claimMessengerDelivery, messengerDeliveryStillDue, resolveMessengerDelivery, stopAppointmentReminders,
     messengerCase, recordMessengerVisitResponse, amendMessengerRequest, messengerTurn, recentMessengerTurn, prepareMessengerTurn, updateMessengerTurn };
 }
 
