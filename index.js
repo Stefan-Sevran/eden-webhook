@@ -151,6 +151,7 @@ const clinicMessenger = createClinicMessenger({
   getStoredPageToken: (pageId, route) => messengerConnect.pageToken(pageId, route),
   readSetupTest: (...args) => messengerConnect.readSetupTest(...args),
   ...(stagingMessengerSelfService && {
+    freshTestThread: process.env.CLINIC_MESSENGER_FRESH_TEST_THREAD,
     appointmentReminders: createAppointmentReminderSender({
       resendKey: process.env.RESEND_API_KEY, fromEmail: process.env.RESEND_FROM_EMAIL,
       smsAccountSid: process.env.TWILIO_REMINDER_ACCOUNT_SID, smsAuthToken: process.env.TWILIO_REMINDER_AUTH_TOKEN,

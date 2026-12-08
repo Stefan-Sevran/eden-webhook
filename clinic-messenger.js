@@ -8,7 +8,8 @@ const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const recentConversationLimit = 500;
-const messengerRelease = "1.2.0";
+const messengerRelease = "1.2.1";
+const startFreshTest = "EDEN_START_FRESH_TEST";
 const pageNumber = /^\d{5,30}$/;
 const fallback = {
   intent: "handoff", service: "", requestedTime: "",
@@ -428,7 +429,7 @@ function metaErrorHint(message) {
 
 function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome, openaiKey, getStoredPageToken, commentPilot, readSetupTest, resolveSelfServicePage, markSelfServiceTest, setupWorkspaceUrl = "https://clinicnet.live/clinic/",
   calendarPilots = new Map(),
-  fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false, appointmentReminders }) {
+  fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false, appointmentReminders, freshTestThread }) {
   const processors = new Map();
   const recentConversations = new Map();
   const reminderChannels = appointmentReminders?.channels ?? [];
@@ -1348,6 +1349,26 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const eventKey = outcomeKey("clinic_messenger_turn", conversationKey, testId || messageId);
     let turn = await ledger.messengerTurn(eventKey);
     let customerMessage = "";
+    const canStartFresh = page.selfService && !testId && conversationKey === freshTestThread;
+    if (!turn && canStartFresh && !hasAttachment) {
+      const reset = quickReply === startFreshTest;
+      const openControls = /^eden test controls[.!\s]*$/i.test(text.trim());
+      if (reset || openControls) {
+        const draft = reset
+          ? { freshTestControl: "reset", reply: "Fresh test started. Send your next message as a first-time visitor." }
+          : { freshTestControl: "menu", reply: "Ready to test a first-time conversation?",
+            quickReplies: [{ content_type: "text", title: "Start fresh test", payload: startFreshTest }] };
+        turn = await ledger.prepareMessengerTurn({
+          event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
+          draft: { ...draft, intent: "answer", messengerRelease }, case_key: null
+        });
+        if (reset) recentConversations.delete(conversationKey);
+      }
+    }
+    const resetTurn = !turn && canStartFresh && await ledger.recentMessengerTurn(conversationKey, { freshTestOnly: true });
+    const resetAt = resetTurn ? Date.parse(resetTurn.received_at) : -Infinity;
+    if (received <= resetAt) return;
+    const contextOptions = canStartFresh ? { skipTestControls: true, ...(resetTurn && { receivedAfter: resetTurn.received_at }) } : undefined;
     const visitResponseTap = typeof quickReply === "string" &&
       /^(?:(?:ATTEND|VISITED|MISSED) [a-f0-9]{12}-\d{13}|RATE [a-f0-9]{12}-\d{13} [1-5])$/.test(quickReply);
     const responseText = visitResponseTap ? quickReply : text.trim();
@@ -1413,11 +1434,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     }
     const calendarPilot = calendarPilots.get(pageId);
     if (!turn && !testId && calendarPilot?.matches(pageId, route)) {
-      const previous = await ledger.recentMessengerTurn(conversationKey);
+      const previous = await ledger.recentMessengerTurn(conversationKey, contextOptions);
       if (previous && Date.parse(previous.received_at) > received) return;
       const active = previous && Date.parse(previous.received_at) > received - day;
       const history = (recentConversations.get(conversationKey) || [])
-        .filter(exchange => exchange.received > received - day);
+        .filter(exchange => exchange.received > Math.max(resetAt, received - day));
       if (!hasAttachment) customerMessage = text;
       const draft = hasAttachment ? { intent: "answer", reply: "Please send the day and time as text for this booking test.",
         calendarPilot: active ? previous.draft.calendarPilot || {} : {} } : await calendarPilot.respond({
@@ -1434,11 +1455,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       });
     }
     if (!turn) {
-      const previous = await ledger.recentMessengerTurn(conversationKey);
+      const previous = await ledger.recentMessengerTurn(conversationKey, contextOptions);
       if (previous && Date.parse(previous.received_at) > received) return;
+      const caseSince = new Date(Math.max(received - referenceWindow, resetAt + 1)).toISOString();
       const priorCase = previous?.case_key && Date.parse(previous.received_at) > received - referenceWindow
         ? previous : previous && await ledger.recentMessengerTurn(conversationKey, {
-          caseSince: new Date(received - referenceWindow).toISOString()
+          caseSince
         });
       const caseKey = priorCase?.draft?.targetCaseKey || priorCase?.case_key;
       let submitted = caseKey && await ledger.messengerCase(route, caseKey, pageId, senderId);
@@ -1447,7 +1469,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (priorCase && submitted?.kind === "inquiry.followup_needed" && !submitted.details.requestedTime &&
           (explicitChangedClock(text, route.location.timezone) || dateCorrection(text)?.explicit || context?.pendingAction === "change_time")) {
         const datedTurn = await ledger.recentMessengerTurn(conversationKey, {
-          caseSince: new Date(received - referenceWindow).toISOString(), withPreference: true
+          caseSince, withPreference: true
         });
         const datedKey = datedTurn?.draft?.targetCaseKey || datedTurn?.case_key;
         if (datedKey) submitted = await ledger.messengerCase(route, datedKey, pageId, senderId);
@@ -1457,7 +1479,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         submitted = await ledger.messengerCase(route, context.targetCaseKey, pageId, senderId);
       }
       const history = (recentConversations.get(conversationKey) || [])
-        .filter(exchange => exchange.received > received - day);
+        .filter(exchange => exchange.received > Math.max(resetAt, received - day));
       const message = await commentPilot?.messageContext({ pageId, route, text, received,
         previousSource: previous?.draft?.commentSource }) || { text };
       let draft = page.selfService ? { intent: "answer", reply: "What would you like help with? A little detail will help me point you in the right direction." } : fallback;

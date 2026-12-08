@@ -69,6 +69,11 @@ previously connected website channel. Other channels remain on Eden's pilot
 path until their tenant routing is built and authorized.
 ### Harborlight Messenger delivery on staging
 
+Messenger **1.2.1** adds a private staging control for the single configured
+test thread. Send `Eden test controls` and tap **Start fresh test**. Eden starts
+with fresh conversation context on the next message. Bookings, reminders,
+and the visible Messenger transcript remain available.
+
 Messenger **1.2.0** offers an opt-in during booking review for one optional
 reminder channel. The visitor can send `Email reminders: [email]` or
 `SMS reminders: [+country code and number]` when that provider is available.

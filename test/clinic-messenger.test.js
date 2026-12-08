@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createHmac } = require("node:crypto");
 const { createClinicMessenger, parseClinicPages } = require("../clinic-messenger");
+const { outcomeKey } = require("../outcome-ledger");
 const { createCommentPilot, parseCommentPilot } = require("../clinic-comment-pilot");
 const { createPearlSmileMessengerPilot } = require("../pearlsmile-messenger-pilot");
 
@@ -29,10 +30,13 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
     },
     async activateMessengerConnection() { route.status = "connected"; },
     async messengerTurn(key) { return turns.get(key); },
-    async recentMessengerTurn(key, { caseSince, withPreference } = {}) {
+    async recentMessengerTurn(key, { caseSince, withPreference, freshTestOnly, receivedAfter, skipTestControls } = {}) {
       return [...turns.values()].reverse().find(turn => turn.conversation_key === key &&
         (!caseSince || (turn.case_key && turn.received_at >= caseSince)) &&
-        (!withPreference || turn.draft.requestedTime));
+        (!withPreference || turn.draft.requestedTime) &&
+        (!freshTestOnly || turn.draft.freshTestControl === "reset") &&
+        (!receivedAfter || turn.received_at > receivedAfter) &&
+        (!skipTestControls || !turn.draft.freshTestControl));
     },
     async messengerCase(route, key, candidatePage, candidateSender) {
       const event = cases.get(key);
@@ -1302,7 +1306,57 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.0"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.1"));
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
+test("the allowlisted staging tester starts over with a button and keeps old booking records", async () => {
+  const f = fixture(null, null, ({ message }) => message === "Please book cleaning tomorrow at 3 PM"
+    ? { intent: "booking", service: "Cleaning", reply: "Cleanings are available through the clinic." }
+    : { intent: "answer", reply: "How can I help?" });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Cleaning", bookingMode: "requests" };
+  const tester = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+  const make = (freshTestThread = tester) => f.make({
+    pages: new Map([[pageId, { ...page, selfService: true }]]), freshTestThread
+  });
+  const messenger = make();
+  let index = 0;
+  const say = async (text, { quickReply, instance = messenger } = {}) => {
+    clock.now = timestamp + ++index * 100;
+    const event = payload("fresh-test-" + index, text, clock.now);
+    if (quickReply) event.entry[0].messaging[0].message.quick_reply = { payload: quickReply };
+    await instance.processPayload(event);
+    return f.sends.at(-1).message;
+  };
+  try {
+    await say("Please book cleaning tomorrow at 3 PM");
+    await say("Alex Example");
+    await say("Yes");
+    const booked = [...f.cases.values()][0];
+    f.touch({ action: "booked", appointment_at: "2026-11-07T07:00:00Z" });
+    await say("Hello again");
+    const menu = await say("Eden test controls");
+    assert.equal(menu.quick_replies[0].title, "Start fresh test");
+    assert.match((await say("Am I booked?")).text, /confirmed.*November 7/);
+    const button = menu.quick_replies[0].payload;
+    assert.match((await say("Start fresh test", { quickReply: button })).text, /Fresh test started/);
+    await say("Hello there");
+    let messages = f.modelInputs.at(-1).messages;
+    let input = JSON.parse(messages.at(-1).content);
+    assert.equal(messages.length, 2);
+    assert.equal(input.submittedRequest, null);
+    assert.equal(input.priorService, "");
+    await say("How late do you open?", { instance: make() });
+    messages = f.modelInputs.at(-1).messages;
+    assert.equal(JSON.parse(messages.at(-1).content).submittedRequest, null);
+    assert.equal(f.cases.size, 1);
+    assert.deepEqual([...f.cases.values()][0], booked);
+    const denied = await say("Eden test controls", { instance: make("different-thread") });
+    assert.equal(denied.quick_replies, undefined);
   } finally {
     clock.now = timestamp + 1000;
   }

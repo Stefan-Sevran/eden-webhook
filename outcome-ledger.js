@@ -561,12 +561,16 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     return row;
   }
 
-  async function recentMessengerTurn(conversationKey, { caseSince, withPreference = false } = {}) {
+  async function recentMessengerTurn(conversationKey, { caseSince, withPreference = false,
+    freshTestOnly = false, receivedAfter, skipTestControls = false } = {}) {
     const params = new URLSearchParams({
       conversation_key: `eq.${conversationKey}`,
       order: "received_at.desc,updated_at.desc,event_key", limit: "1",
       ...(caseSince ? { case_key: "not.is.null", received_at: `gte.${caseSince}` } : {}),
-      ...(withPreference ? { "draft->>requestedTime": "neq." } : {})
+      ...(withPreference ? { "draft->>requestedTime": "neq." } : {}),
+      ...(freshTestOnly ? { "draft->>freshTestControl": "eq.reset" } : {}),
+      ...(receivedAfter ? { received_at: `gt.${receivedAfter}` } : {}),
+      ...(skipTestControls ? { "draft->>freshTestControl": "is.null" } : {})
     });
     const [row] = await database(`clinic_messenger_turns?${params}`);
     return row;
