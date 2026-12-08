@@ -1306,7 +1306,38 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.1"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.2"));
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
+test("an availability inquiry keeps the clarified time and answers which name to use", async () => {
+  const f = fixture(null, null, ({message}) => {
+    assert.equal(message, "Cleaning");
+    return { intent: "answer", service: "Cleaning", reply: "What time do you prefer?", replyLanguage: "en" };
+  });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Cleaning", bookingMode: "requests" };
+  let index = 0;
+  const say = async text => {
+    clock.now = timestamp + ++index * 100;
+    await f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) })
+      .processPayload(payload("name-clarification-" + index, text, clock.now));
+    return f.sends.at(-1).message.text;
+  };
+  try {
+    assert.match(await say("Do you have any times tomorrow?"), /What time were you hoping for/);
+    assert.match(await say("2 o clock available?"), /Did you mean 2:00 PM/);
+    assert.match(await say("yes"), /Got it, 2:00 PM.*come in for/);
+    assert.match(await say("Cleaning"), /full name/);
+    assert.match(await say("My name?"), /Ah, yes.*first and last name/);
+    assert.match(await say("My name?"), /patient’s first and last name/);
+    assert.match(await say("Alex Example"), /2:00 PM.*Alex Example.*Reply Yes/);
+    assert.equal(f.cases.size, 0);
+    await say("Yes");
+    assert.equal(f.cases.size, 1);
   } finally {
     clock.now = timestamp + 1000;
   }

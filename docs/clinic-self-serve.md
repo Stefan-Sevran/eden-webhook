@@ -69,6 +69,9 @@ previously connected website channel. Other channels remain on Eden's pilot
 path until their tenant routing is built and authorized.
 ### Harborlight Messenger delivery on staging
 
+Messenger **1.2.2** answers name clarifications directly, keeps an agreed
+time while collecting the service, and uses shorter, less scripted replies.
+
 Messenger **1.2.1** adds a private staging control for the single configured
 test thread. Send `Eden test controls` and tap **Start fresh test**. Eden starts
 with fresh conversation context on the next message. Bookings, reminders,
