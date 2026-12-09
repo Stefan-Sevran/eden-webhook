@@ -1732,13 +1732,14 @@ test("polite acknowledgments preserve the time and separate booking consent", as
 });
 
 test("automatic Messenger booking tries approved choices only after consent", async () => {
-  for (const reservationStatus of ["booked", "unavailable", "disabled"]) {
+  for (const reservationStatus of ["booked", "unavailable", "disabled", "other thread"]) {
     const f = fixture(null, null, () => ({ intent: "answer", reply: "We do. What day works?",
       service: "Cleaning", replyLanguage: "en" }));
     f.route.status = "connected";
     f.route.location.timezone = "Asia/Manila";
     f.route.location.messenger_facts = {services:"Standard cleaning ₱1,500.", bookingMode:"requests"};
     f.ledger.messengerAutoBookingAvailable = async (id, service) => {
+      assert.notEqual(reservationStatus, "other thread");
       assert.equal(id, locationId);
       assert.equal(service, "Cleaning");
       return reservationStatus !== "disabled";
@@ -1752,7 +1753,9 @@ test("automatic Messenger booking tries approved choices only after consent", as
       return { status: reservationStatus, starts_at:"2026-12-11T07:00:00Z", timezone:"Asia/Manila",
         reference:key.slice(0, 12), version: clock.now };
     };
-    const messenger = f.make({ automaticBooking: true, pages: new Map([[pageId, {...page, selfService:true}]]) });
+    const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId,
+      reservationStatus === "other thread" ? "another sender" : sender);
+    const messenger = f.make({ automaticBooking: true, freshTestThread, pages: new Map([[pageId, {...page, selfService:true}]]) });
     const tuesday = Date.parse("2026-12-08T07:10:00Z");
     try {
       let last;
@@ -1767,7 +1770,7 @@ test("automatic Messenger booking tries approved choices only after consent", as
         }
       }
       await messenger.processPayload(last);
-      if (reservationStatus === "disabled") {
+      if (reservationStatus === "disabled" || reservationStatus === "other thread") {
         assert.equal(attempts.length, 0);
       } else {
         assert.equal(attempts.length, 1);

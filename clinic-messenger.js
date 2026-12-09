@@ -1519,6 +1519,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     let turn = await ledger.messengerTurn(eventKey);
     let customerMessage = "";
     const canStartFresh = page.selfService && !testId && conversationKey === freshTestThread;
+    const canAutoBook = automaticBooking && canStartFresh;
     if (!turn && canStartFresh && !hasAttachment) {
       const reset = quickReply === startFreshTest;
       const openControls = /^eden test controls[.!\s]*$/i.test(text.trim());
@@ -1659,8 +1660,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       } else if (!hasAttachment && message.text) {
         customerMessage = message.text;
         draft = await draftReply(page, context, history, message.text, route.location.messenger_facts,
-          route.location.timezone, received, submitted, false, route.location_id);
-        if (automaticBooking && draft.tryAutoBooking) {
+          route.location.timezone, received, submitted, false, canAutoBook ? route.location_id : undefined);
+        if (canAutoBook && draft.tryAutoBooking) {
           const primary = localAppointmentTime(draft.requestedTime);
           const backup = localAppointmentTime(draft.backupRequestedTime);
           if (primary) {

@@ -70,7 +70,8 @@ path until their tenant routing is built and authorized.
 ### Harborlight Messenger delivery on staging
 
 Messenger **1.2.5-beta.1** allows enrolled staging locations to select Eden
-Calendar and opt in by service. The patient approves the first choice and
+Calendar and opt in by service. During this test, automatic reservations run
+only in the designated private Messenger thread. The patient approves the first choice and
 optional backup before Eden reserves anything. Eden tries the backup only
 if the first choice cannot be reserved. If both are unavailable, the request
 goes to staff. The reservation and Daily Action state are written together.
