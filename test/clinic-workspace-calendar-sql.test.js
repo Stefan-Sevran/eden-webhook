@@ -59,7 +59,8 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       "supabase/migrations/20261206063345_save_manual_booking_in_eden_calendar.sql",
       "supabase/migrations/20261208090000_messenger_same_day_reminder.sql",
       "supabase/migrations/20261208100000_messenger_reminder_opt_in.sql",
-      "supabase/migrations/20261208141000_messenger_automatic_booking_beta.sql"]) {
+      "supabase/migrations/20261208141000_messenger_automatic_booking_beta.sql",
+      "supabase/migrations/20261209130000_messenger_reminders_after_booking.sql"]) {
       await db.exec(readFileSync(resolve(__dirname, "..", path), "utf8"));
     }
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
@@ -181,9 +182,12 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     await db.query("update public.clinic_native_calendar_entries set cancelled = false where source_event_key = $1", [key]);
     await db.exec("update public.clinic_messenger_turns set received_at = now() - interval '25 hours'");
     assert.deepEqual(await due(), []);
-    await db.query(`update public.clinic_outcomes set details = details || jsonb_build_object(
-      'appointmentReminder', jsonb_build_object('channel', 'email', 'contact', 'alex@example.test', 'consentedAt', now())
-    ) where event_key=$1`, [key]);
+    const optIn = async sender => (await db.query(
+      "select public.set_clinic_appointment_reminder($1,$2,'123456',$3,$4,'email','alex@example.test',now()) as saved",
+      [account, location, sender, key])).rows[0].saved;
+    assert.equal(await optIn("654322"), false);
+    assert.deepEqual(await due(), []);
+    assert.equal(await optIn("654321"), true);
     assert.deepEqual(await due(), ["email_reminder_2h"]);
     assert.equal((await claimSameDay()).rows.length, 0);
     const claimContact = (channels) => db.query(

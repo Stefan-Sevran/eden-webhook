@@ -8,7 +8,7 @@ const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const recentConversationLimit = 500;
-const messengerRelease = "1.2.5-beta.2";
+const messengerRelease = "1.2.5-beta.4";
 const startFreshTest = "EDEN_START_FRESH_TEST";
 const pageNumber = /^\d{5,30}$/;
 const fallback = {
@@ -41,6 +41,12 @@ const informalDayAndClock = new RegExp(
 const dayPreference = new RegExp("^" + dayPattern + "$", "i");
 const clockPreference = new RegExp("^" + clockPattern + "$", "i");
 const completePreference = new RegExp("\\b(" + dayPattern + ")(?:,\\s*|\\s+)(?:at\\s+)?(" + clockPattern + ")(?![\\w:])", "gi");
+const datedAvailabilityQuestion = new RegExp(
+  "^(" + dayPattern + ")\\s+at\\s+(" + clockPattern + ")" +
+  "(?:\\s+(?:cebu|manila|philippine|ph) time)?[.,…!?\\s]+" +
+  "(?:(?:have you|you) got|do you have) (?:anything|any slots?|any appointments?) available" +
+  "(?: then)?(?: for |[?!.…]+\\s*)([a-z]+(?:[ \\-][a-z]+){0,5})[?!.\\s]*$", "i"
+);
 const deferring = /^(?:no thanks|not now|maybe later|just looking|just checking|i(?:['’]ll| will) think about it)[.!…\s]*$/i;
 const nextWeekWindow = /^any (day|morning|afternoon|evening) next week(?:\s*,?\s+(?:in the )?(morning|afternoon|evening))?[.!\s]*$/i;
 const asksAvailability = /\b(?:what|which) (?:dates?|days?|times?|slots?|appointments?)\b.{0,80}\b(?:available|open|free|have)\b/i;
@@ -49,6 +55,16 @@ const flexiblePreference = /^(?:i(?:['’]m| am) flexible|(?:i am )?flexible|any
 
 const dayMention = new RegExp("\\b(" + dayPattern + ")(?![\\w-])", "gi");
 const clockMention = new RegExp("(?<![\\w:])" + clockPattern + "(?![\\w:])", "i");
+const conversationalTimeChange = new RegExp(
+  "^(?:(?:ah|oh|ok(?:ay)?)[,.!\\s]+)?(?:can|could) (?:i|we) (?:change|move|reschedule) (?:it )?from " +
+  "(?:" + clockPattern + "|(?:0?[1-9]|1[0-2])(?:\\s+(?:a\\s+clock|o[’']?clock))?)" +
+  " to (" + clockPattern + ")[.!?\\s]*$", "i"
+);
+const reminderOptIn = /^(email|sms) reminders?\s*:\s*(.*)$/i;
+const priceQuestion = /\b(?:prices?|costs?|fees?|how much)\b.{0,65}\b(?:first|before (?:i|we) book)\b/i;
+const serviceCheck = /\b(?:saw|found|listed)\b.{0,85}\b(?:on|in) (?:your|the) (?:web\s?site|service list)\b.{0,35}\b(?:check|confirm)\b/i;
+const shortAvailabilityQuestion = /^(?:so[, ]+)?what times? (?:do )?(?:you|you've) (?:got|have)(?: available)?[?! .]*$/i;
+
 const statedEarlier = "(?:i already (?:mentioned|said)\\s+)?";
 const explicitTimeChange = new RegExp("^(?:(?:can|could|may|would) (?:i|we|you) |please )?" +
   "(?:please )?(?:move|change|reschedule|push) (?:(?:it|that|this|my appointment|our appointment|the booking) )?to " +
@@ -93,7 +109,7 @@ const attendanceCopy = {
     replies: [
       name => "Thanks" + name + "! I’ve let the clinic know you’re coming.",
       name => "Thanks for confirming" + name + ". The clinic knows you plan to attend.",
-      () => "Got it. I’ve noted that you’re planning to come in."
+      () => "Thanks for letting us know. See you at the clinic!"
     ],
     tomorrow: " We look forward to welcoming you tomorrow."
   },
@@ -203,7 +219,7 @@ function savedRequestClock(submitted, timeZone) {
 }
 
 function explicitChangedClock(text, timeZone) {
-  const [, clock, zone] = text.trim().match(explicitTimeChange) || [];
+  const [, clock, zone] = (text.trim().match(explicitTimeChange) || text.trim().match(conversationalTimeChange)) || [];
   return !zone || timeZone === "Asia/Manila" ? clock || "" : "";
 }
 
@@ -487,7 +503,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const code = Number.isInteger(data?.error?.code) ? data.error.code : "unknown";
       const subcode = Number.isInteger(data?.error?.error_subcode) ? data.error.error_subcode : "none";
       const hint = metaErrorHint(data?.error?.message);
-      throw Error(`Meta request failed: HTTP ${response.status}, code ${code}, subcode ${subcode}${hint ? `, ${hint}` : ""}`);
+      throw Object.assign(Error(`Meta request failed: HTTP ${response.status}, code ${code}, subcode ${subcode}${hint ? `, ${hint}` : ""}`),
+        { graphStatus: response.status, graphCode: code, graphSubcode: subcode });
     }
     return data;
   }
@@ -743,8 +760,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
     }
     const onlyAsking = browsingOnly.test(message);
-    const serviceQuestion = asksServiceDetails.test(message) && !directBookingRequest.test(message) &&
-      !clockMention.test(message);
+    const serviceQuestion = priceQuestion.test(message) || serviceCheck.test(message) ||
+      (asksServiceDetails.test(message) && !directBookingRequest.test(message) && !clockMention.test(message));
     if (onlyAsking && !directBookingRequest.test(message)) {
       const reply = previous?.askedServiceDetails || asksServiceDetails.test(history.at(-1)?.message || "")
         ? "Got it. We can stick to the treatment details."
@@ -783,58 +800,32 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { intent: "answer", bookingActive: true, newBooking: true, reply: "Of course. What would you like to come in for?" };
     }
     const reviewRequest = (request, patientName, language) => {
-      const summary = request.service + " · " + request.requestedTime + " · " + patientName;
       const backup = request.backupRequestedTime;
-      const first = firstPatientName({ ...request, patientName });
-      const reply = {
-        en: (first ? "Got it, " + first + ". Here’s your request: " : "Here’s your request: ") +
-          summary + (backup ? ". Backup: " + backup : "") +
-          ". Reply Yes to send it to the clinic for confirmation." +
-          (backup ? "" : " If you’d like to add a backup, reply Backup: [date] at [time]."),
-        ceb: "Mao ni ang imong hangyo: " + summary + (backup ? ". Backup: " + backup : "") +
-          ". Tubag og Oo aron ipadala sa clinic para ma-confirm." +
-          (backup ? "" : " Kung naa kay laing oras, i-reply ang Backup: [adlaw] at [oras]."),
-        tl: "Ito ang request mo: " + summary + (backup ? ". Backup: " + backup : "") +
-          ". Mag-reply ng Oo para maipasa sa clinic para makumpirma." +
-          (backup ? "" : " Kung may alternatibo, i-reply ang Backup: [petsa] at [oras].")
+      const automatic = request.autoBookingOffered === true;
+      const summary = request.service + " · " + request.requestedTime + " · " + patientName + ".";
+      const next = automatic ? "Reply Yes to book the first time that’s free." :
+        "Reply Yes to send it to the clinic for confirmation.";
+      const english = backup
+        ? "I’ve added " + backup + " as your backup. " + next
+        : (request.checkAvailability && !automatic
+          ? "I can ask the clinic to check " + request.requestedTime + " for " +
+            (request.bookingFor ? patientName + "’s" : "your") + " " + request.service.toLowerCase() +
+            ". Would you like me to send the request? Reply Yes."
+          : summary + " " + next) +
+          " Want to add a backup first? Try “Backup: 4 PM” for the same day.";
+      const replies = {
+        en: english,
+        ceb: (backup ? "Nadugang na ang backup nimo: " + backup + "." : summary) +
+          (automatic ? " Tubag og Oo aron ma-book ang unang bakanteng oras sa imong mga pili."
+            : " Tubag og Oo aron ipadala sa clinic para ma-confirm.") +
+          (backup ? "" : " Naa kay laing oras? I-type ang “Backup: 4 PM” para sa samang adlaw."),
+        tl: (backup ? "Nadagdag na ang backup mo: " + backup + "." : summary) +
+          (automatic ? " Mag-reply ng Oo para ma-book ang unang bakanteng oras sa mga pinili mo."
+            : " Mag-reply ng Oo para maipasa sa clinic para makumpirma.") +
+          (backup ? "" : " May backup na oras ka? I-type ang “Backup: 4 PM” para sa parehong araw.")
       };
-      if (request.checkAvailability && !request.autoBookingOffered) {
-        reply.en = (first ? "Got it, " + first + ". " : "") +
-          "I can ask the clinic to check " + request.requestedTime + " for " +
-          (request.bookingFor ? patientName + "’s" : "your") + " " + request.service.toLowerCase() + "." +
-          (backup ? " Backup: " + backup + "." : "") + " Would you like me to send the request? Reply Yes." +
-          (backup ? "" : " A backup time is optional.");
-        reply.ceb = "Ma-check sa clinic kung bakante kana nga oras. " + reply.ceb;
-        reply.tl = "Puwedeng tingnan ng clinic kung bakante ang oras na iyon. " + reply.tl;
-      }
-      if (request.autoBookingOffered) {
-        reply.en = reply.en.replace("Reply Yes to send it to the clinic for confirmation." +
-          (backup ? "" : " If you’d like to add a backup, reply Backup: [date] at [time]."),
-          (backup ? "" : "To add a backup, send it before saying Yes. For example, Backup: 3 PM for the same day. ") +
-          "Reply Yes to let me book your first available choice. If your choices are unavailable, I’ll send the request to the clinic.");
-        reply.ceb = reply.ceb.replace("Tubag og Oo aron ipadala sa clinic para ma-confirm.",
-          "Tubag og Oo aron ma-book ang unang bakanteng oras sa imong mga pinili. Kung walay bakante, ipadala nako ang hangyo sa clinic.");
-        reply.tl = reply.tl.replace("Mag-reply ng Oo para maipasa sa clinic para makumpirma.",
-          "Mag-reply ng Oo para ma-book ang unang bakanteng oras sa mga pinili mo. Kung walang bakante, ipapasa ko ang request sa clinic.");
-      }
-      if (!request.contact && previous?.pendingAction !== "review_booking_request") {
-        const options = [
-          ...(reminderChannels.includes("email") ? ["Email reminders: [email]"] : []),
-          ...(reminderChannels.includes("sms") ? ["SMS reminders: [+country code and number]"] : [])
-        ];
-        if (options.length) {
-          const commands = options.join(" / ");
-          reply.en += " Want optional appointment reminders? Send " + commands + ". Turn them off anytime with STOP REMINDERS.";
-          reply.ceb += " Kung gusto ka og pahinumdom sa appointment, i-send ang " + commands + ". I-send ang STOP REMINDERS para ihunong.";
-          reply.tl += " Kung gusto mo ng appointment reminders, i-send ang " + commands + ". I-send ang STOP REMINDERS para ihinto.";
-        } else {
-          reply.en += " You can also share an email or phone number for visit updates.";
-          reply.ceb += " Pwede ka usab mohatag og email o numero para sa mga update.";
-          reply.tl += " Puwede ka ring magbigay ng email o numero para sa mga update.";
-        }
-      }
       return { ...request, intent: "answer", pendingAction: "review_booking_request", patientName,
-        replyLanguage: language, reply: reply[language] || reply.en };
+        replyLanguage: language, reply: replies[language] || replies.en };
     };
     const finalizeIntake = async (request, language) => {
       // Old drafts can carry a review flag. Validate the current slot independently.
@@ -904,7 +895,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const continueReview = previous.autoBookingOffered
         ? "Reply Yes to book your first available choice, or have the clinic review the request if your choices are unavailable."
         : "Reply Yes when you’re ready for me to send the request.";
-      const optIn = /^(email|sms) reminders?\s*:\s*(.*)$/i.exec(message);
+      const optIn = reminderOptIn.exec(message);
       if (optIn) {
         const channel = optIn[1].toLowerCase();
         const contact = channel === "sms" ? optIn[2].trim().replace(/[(). -]/g, "") : optIn[2].trim();
@@ -1033,6 +1024,22 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if (/^(?:hi|hello|hey)(?: po)?[!.\s]*$/i.test(message)) {
         return answer("Hi! How can I help?");
       }
+      const slotQuestion = needsReview && !previous?.bookingActive && message.match(datedAvailabilityQuestion);
+      if (slotQuestion) {
+        const [, requestedDay, requestedClock, service] = slotQuestion;
+        const approvedService = typeof facts?.services === "string" &&
+          mentionsService(facts.services, service.replace(/^teeth (?=whitening$)/i, ""));
+        const sameAppointment = submitted?.details?.service && mentionsService(service, submitted.details.service);
+        if (approvedService && !sameAppointment) {
+          return finalizeIntake({
+            bookingActive: true, newBooking: true, checkAvailability: true,
+            service, requestedDay, requestedClock, dayAnchor: received
+          }, "en");
+        }
+      }
+      if (serviceQuestion) {
+        return answer("I don’t have those details to quote here. If the website lists something different, you can share what you saw.");
+      }
       if (previous?.bookingActive || directBookingRequest.test(message)) {
         return answer("I’m having trouble checking your booking request right now. Please try again in a moment.");
       }
@@ -1056,6 +1063,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return answer(uncertain ? "I don’t have a reliable answer for that here. What part would you like me to help with?" :
         "I’m having trouble checking that right now. Could you try again in a moment?");
     };
+    if (needsReview && shortAvailabilityQuestion.test(message)) {
+      return { ...previous, intent: "answer", reply: "The clinic can check for you. Is there a time you’d like me to ask about?" };
+    }
+    if (needsReview && /^(?:ok(?:ay)?|got it|understood)[.!\s]*$/i.test(message) && submitted) {
+      return { intent: "answer", reply: "I’m here if you need anything else about your visit." };
+    }
     const explainProcedures = calendarGuidance || page.selfService;
     const dateAvailability = needsReview && !previous?.bookingActive && !clockMention.test(text) &&
       /^do you have (?:any )?(?:times|slots|appointments)\b/i.test(text.trim()) && [...text.matchAll(dayMention)];
@@ -1260,6 +1273,7 @@ For requestedDay and requestedClock, quote the visitor's words as separate field
 If an open staff inquiry is already recorded, avoid promising another handoff. Answer any safe general part of the new question first. Say what a dentist or clinic member would need to verify for this visitor. Use a short status update only if asked for status or a person. ${page.selfService && !calendarGuidance ? "For this clinic, collect one preferred calendar date and exact time before filing a booking request. If the visitor gives a flexible window, acknowledge it and help them narrow to one preference. If they ask for availability, explain that the clinic confirms times unless you have a calendar result." : ""}
 Use a clear request status and say that the clinic replies here in Messenger. Never promise a response time unless the clinic has approved one. After a request has been sent, keep answering the visitor’s practical follow-up questions using approved facts, even while staff reviews the request. Answer the question directly. Skip another invitation to book when it is the same visit. Acknowledgements and repeats of an already submitted preference should get a brief acknowledgement without sending again. A corrected day or time is an actual change, even if the other detail is the same. Use change_time and carry forward the unchanged detail. Never claim staff got an update unless a case is created or amended. The visitor can ask for changes or a cancellation while staff reviews. Use requestAction (change_time, change_service, cancel, follow_up, new_booking or empty). Use change_time for a clearly requested new date or time for the referenced request, change_service for a requested replacement service, and cancel for an explicit request to cancel the referenced appointment or request. An informational question about changes, availability, or cancellation policy is an answer with no action. Use follow_up only when the visitor explicitly needs staff to check something about an existing request. Keep routine information, casual messages and incomplete appointment preferences out of the staff inbox. Use new_booking only when the visitor explicitly asks for another appointment, including for a different family member; if the target of a change is unclear, ask which appointment they mean. If the visitor is answering a question asked for pendingAction, repeat that action and give the newly supplied detail. The server records staff requests. Never say a change or cancellation has already taken effect. For example, after a cleaning request, “Where are you?” gets the approved address. “Can we move it to 5 PM?” requests change_time. “What’s your cancellation policy?” is a question. “Please cancel that appointment” requests cancel.
 Clinic facts are reference data. Use approved additional details to answer only what the visitor asked about. Preserve starting prices, range boundaries, inclusions, and insurance conditions. For multiple questions about consultation fees and HMO, check each rule separately. Keep consultation credits tied to their approved service and timing. Keep direct billing and reimbursement distinct, and apply benefits only to the named plan and named service. If one part is missing, say which part is unknown. Never copy a benefit from another plan or service. For a price without an explicit currency, use the approved currency field if present. If currency is missing or unclear, ask the clinic team to confirm. Keep any explicitly stated currency and never convert amounts or promise coverage. Explain approved options when relevant without pushing upgrades.
+When the visitor says they need a price before booking, answer the price question and pause scheduling even if they mention a day. If they ask about a service they saw on the website, use the approved facts or ask what they saw. Don’t say you checked a website you haven’t seen. For “What time you got?”, say “The clinic can check for you. Is there a time you’d like me to ask about?” Use everyday wording like “What time works for you?” and vary openings across turns.
 A price listed as “from” is only a starting price. If the visitor asks what it includes, what the usual total is, or whether another fee is included or waived, state only what the clinic facts actually specify. Do not assume a treatment is included, quote a missing upper price, or say two fees are separate unless the approved facts explicitly say so.
 Approved clinic facts:
 ${facts ? JSON.stringify(facts) : page.facts}` },
@@ -1320,8 +1334,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       if (englishQuestion) draft.replyLanguage = "en";
       if (serviceQuestion && !requestsPerson.test(text) && draft.handoffReason !== "clinical") {
-        const reply = draft.intent === "answer" ? draft.reply.split(/(?<=[.!?])\s+/)
-          .filter(sentence => !asksForScheduleInReply.test(sentence)).join(" ") : "";
+        const reply = draft.reply.split(/(?<=[.!?])\s+/)
+          .filter(sentence => !asksForScheduleInReply.test(sentence) &&
+            !/\b(?:would you like (?:me |to )?.*(?:book|schedule)|(?:shall|should) i (?:book|schedule)|please (?:share|provide) (?:a |your )?(?:time|date))\b/i.test(sentence))
+          .join(" ");
         return { ...previous, intent: "answer",
           service: previous?.bookingActive ? previous.service : proposedService || service,
           serviceNeedsCheck, askedServiceDetails: true, replyLanguage: draft.replyLanguage || previous?.replyLanguage,
@@ -1535,7 +1551,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const canStartFresh = page.selfService && !testId && conversationKey === freshTestThread;
     const canAutoBook = automaticBooking && canStartFresh;
     if (!turn && canStartFresh && !hasAttachment) {
-      const reset = quickReply === startFreshTest;
+      const reset = quickReply === startFreshTest || /^start fresh test[.!\s]*$/i.test(text.trim());
       const openControls = /^eden test controls[.!\s]*$/i.test(text.trim());
       if (reset || openControls) {
         const draft = reset
@@ -1671,6 +1687,34 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         await ledger.stopAppointmentReminders(route, pageId, senderId);
         const { appointmentReminder, ...remaining } = context || {};
         draft = { ...remaining, intent: "answer", reply: "Email and SMS reminders are off. You can still get updates here in Messenger." };
+      } else if (page.selfService && !testId && !hasAttachment &&
+          context?.pendingAction !== "review_booking_request" && reminderOptIn.test(message.text || "")) {
+        const [, requestedChannel, address] = reminderOptIn.exec(message.text);
+        const channel = requestedChannel.toLowerCase();
+        const contact = channel === "sms" ? address.trim().replace(/[(). -]/g, "") : address.trim();
+        let reply = "There’s no current booking request I can attach reminders to.";
+        if (!reminderChannels.includes(channel)) {
+          reply = "That reminder option isn’t available here yet. You can still get updates on Messenger.";
+        } else if (!validReminderContact(channel, contact)) {
+          reply = channel === "email" ? "Could you send the full email address after “Email reminders:”?":
+            "Could you include the + and country code after “SMS reminders:”?";
+        } else if (submitted?.kind === "booking.requested") {
+          const saved = await ledger.setAppointmentReminder(route, pageId, senderId, submitted.event_key,
+            channel, contact, received).catch(() => {
+            logger.warn("Messenger reminder opt-in could not be saved");
+            return false;
+          });
+          if (saved) {
+            const label = channel === "email" ? "Email" : "Text";
+            reply = label + " reminders are on " +
+              (["booked", "rescheduled", "restored"].includes(staffActionOf(submitted))
+                ? "for this visit." : "once the clinic confirms this visit.") +
+              " You can turn them off with STOP REMINDERS.";
+          } else {
+            reply = "I couldn’t turn on those reminders. You can still get updates on Messenger.";
+          }
+        }
+        draft = { intent: "answer", reply };
       } else if (!hasAttachment && message.text) {
         customerMessage = message.text;
         draft = await draftReply(page, context, history, message.text, route.location.messenger_facts,
@@ -1714,6 +1758,13 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (!hasAttachment && !message.text && message.source) {
         draft = { intent: "answer", service: "", requestedTime: "",
           reply: "Thanks for messaging us about our Facebook post. How can we help?" };
+      }
+      if (page.selfService && !testId && draft.intent === "booking" && !draft.appointmentReminder &&
+          context?.pendingAction === "review_booking_request" && reminderChannels.length) {
+        const options = [];
+        if (reminderChannels.includes("email")) options.push("“Email reminders: you@example.com” with your own address");
+        if (reminderChannels.includes("sms")) options.push("“SMS reminders:” followed by your mobile number with country code");
+        draft.reply += "\n\nWant reminders for this visit? Send " + options.join(" or ") + ".";
       }
       if (draft.requestAction && draft.intent === "handoff") {
         draft = { ...draft, lastFollowup: { action: draft.requestAction,
@@ -1810,12 +1861,16 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         message: { text: turn.draft.reply, ...(turn.draft.quickReplies && { quick_replies: turn.draft.quickReplies }) }
       });
       if (!send.message_id) throw Error("Meta did not confirm the reply");
-    } catch {
+    } catch (error) {
       const key = turn.case_key || outcomeKey("clinic_messenger_case", eventKey);
       if (turn.case_key && !testId && !isCalendarPilot) await saveCase(key, turn.draft.intent === "booking" ? "booking" : "handoff");
       await finishAutomaticConfirmation(false);
       await ledger.updateMessengerTurn(eventKey, "sending", "needs_review", isCalendarPilot ? null : turn.case_key);
-      logger.warn("Clinic Messenger reply needs staff review");
+      logger.warn("Clinic Messenger reply needs staff review", {
+        httpStatus: error?.graphStatus ?? null, metaCode: error?.graphCode ?? null,
+        metaSubcode: error?.graphSubcode ?? null,
+        timeout: error?.name === "TimeoutError"
+      });
       return;
     }
 

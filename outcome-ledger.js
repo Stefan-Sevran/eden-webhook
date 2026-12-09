@@ -513,6 +513,15 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     return job;
   }
 
+  function setAppointmentReminder(route, pageId, senderId, eventKey, channel, contact, received) {
+    return database("rpc/set_clinic_appointment_reminder", {
+      method: "POST", body: JSON.stringify({
+        p_account: route.account_id, p_location: route.location_id, p_page: pageId, p_sender: senderId,
+        p_event: eventKey, p_channel: channel, p_contact: contact, p_received: new Date(received).toISOString()
+      })
+    });
+  }
+
   function stopAppointmentReminders(route, pageId, senderId) {
     return database("rpc/stop_clinic_appointment_reminders", {
       method: "POST",
@@ -693,7 +702,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     commentDraftForReview, transitionCommentDraft,
     saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,
     updateMessengerSetup, touchMessengerTestConnection, activateMessengerSelfService, saveMessengerPageChoice, messengerPageChoice,
-    messengerPatientReschedule, messengerAutoBookingAvailable, reserveMessengerAutoBooking, finishMessengerAutoBookingConfirmation, claimMessengerDelivery, messengerDeliveryStillDue, resolveMessengerDelivery, stopAppointmentReminders,
+    messengerPatientReschedule, messengerAutoBookingAvailable, reserveMessengerAutoBooking, finishMessengerAutoBookingConfirmation, claimMessengerDelivery, messengerDeliveryStillDue, resolveMessengerDelivery, setAppointmentReminder, stopAppointmentReminders,
     messengerCase, recordMessengerVisitResponse, amendMessengerRequest, messengerTurn, recentMessengerTurn, prepareMessengerTurn, updateMessengerTurn };
 }
 
