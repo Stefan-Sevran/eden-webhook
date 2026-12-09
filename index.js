@@ -147,6 +147,7 @@ const clinicMessenger = createClinicMessenger({
   pages: clinicMessengerPages, appId: process.env.META_APP_ID, appSecret: META_APP_SECRET,
   ledger: outcomeLedger, recordOutcome: recordClinicOutcome, openaiKey: OPENAI_API_KEY, commentPilot,
   typingIndicators: stagingMessengerSelfService,
+  automaticBooking: stagingMessengerSelfService,
   calendarPilots: messengerCalendarPilots,
   getStoredPageToken: (pageId, route) => messengerConnect.pageToken(pageId, route),
   readSetupTest: (...args) => messengerConnect.readSetupTest(...args),

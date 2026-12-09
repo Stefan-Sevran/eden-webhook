@@ -8,7 +8,7 @@ const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const recentConversationLimit = 500;
-const messengerRelease = "1.2.4-rc.2";
+const messengerRelease = "1.2.5-beta.1";
 const startFreshTest = "EDEN_START_FRESH_TEST";
 const pageNumber = /^\d{5,30}$/;
 const fallback = {
@@ -302,6 +302,14 @@ function calendarDay(quote, timeZone, received) {
   return new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" }).format(date);
 }
 
+function localAppointmentTime(label) {
+  const [date, clock] = (label || "").split(" at ");
+  const day = Date.parse(date + " UTC");
+  const minutes = clockMinutes(clock);
+  if (!Number.isFinite(day) || !Number.isFinite(minutes)) return null;
+  return new Date(day + minutes * 60_000).toISOString().slice(0, 19);
+}
+
 function pilotCalendarPreference(text, received) {
   const zone = "Asia/Manila";
   const dates = [...text.matchAll(dayMention)].map(match => {
@@ -446,7 +454,7 @@ function metaErrorHint(message) {
 
 function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome, openaiKey, getStoredPageToken, commentPilot, readSetupTest, resolveSelfServicePage, markSelfServiceTest, setupWorkspaceUrl = "https://clinicnet.live/clinic/",
   calendarPilots = new Map(),
-  fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false, appointmentReminders, freshTestThread }) {
+  fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false, appointmentReminders, freshTestThread, automaticBooking = false }) {
   const processors = new Map();
   const recentConversations = new Map();
   const reminderChannels = appointmentReminders?.channels ?? [];
@@ -698,7 +706,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     return { intent: "booking", reply: localized, ...request };
   }
 
-  async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false) {
+  async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false, locationId) {
     const needsReview = page.selfService && !calendarGuidance;
     const message = text.trim();
     if (needsReview && thanksAcknowledgment.test(message)) {
@@ -790,7 +798,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           ". Mag-reply ng Oo para maipasa sa clinic para makumpirma." +
           (backup ? "" : " Kung may alternatibo, i-reply ang Backup: [petsa] at [oras].")
       };
-      if (request.checkAvailability) {
+      if (request.checkAvailability && !request.autoBookingOffered) {
         reply.en = (first ? "Got it, " + first + ". " : "") +
           "I can ask the clinic to check " + request.requestedTime + " for " +
           (request.bookingFor ? patientName + "’s" : "your") + " " + request.service.toLowerCase() + "." +
@@ -798,6 +806,14 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           (backup ? "" : " A backup time is optional.");
         reply.ceb = "Ma-check sa clinic kung bakante kana nga oras. " + reply.ceb;
         reply.tl = "Puwedeng tingnan ng clinic kung bakante ang oras na iyon. " + reply.tl;
+      }
+      if (request.autoBookingOffered) {
+        reply.en = reply.en.replace("Reply Yes to send it to the clinic for confirmation.",
+          "Reply Yes to let me book your first available choice. If your choices are unavailable, I’ll send the request to the clinic.");
+        reply.ceb = reply.ceb.replace("Tubag og Oo aron ipadala sa clinic para ma-confirm.",
+          "Tubag og Oo aron ma-book ang unang bakanteng oras sa imong mga pinili. Kung walay bakante, ipadala nako ang hangyo sa clinic.");
+        reply.tl = reply.tl.replace("Mag-reply ng Oo para maipasa sa clinic para makumpirma.",
+          "Mag-reply ng Oo para ma-book ang unang bakanteng oras sa mga pinili mo. Kung walang bakante, ipapasa ko ang request sa clinic.");
       }
       if (!request.contact && previous?.pendingAction !== "review_booking_request") {
         const options = [
@@ -818,7 +834,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { ...request, intent: "answer", pendingAction: "review_booking_request", patientName,
         replyLanguage: language, reply: reply[language] || reply.en };
     };
-    const finalizeIntake = (request, language) => {
+    const finalizeIntake = async (request, language) => {
       // Old drafts can carry a review flag. Validate the current slot independently.
       const { intent, reply, pendingAction, ...preference } = request;
       const draft = finalizeBooking(preference, previous, facts, timeZone, received, language, history);
@@ -836,7 +852,14 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         ceb: ["Unsay tibuok ngalan sa pasyente para ani nga appointment?", "Kinsay moanhi? Palihog ihatag ang tibuok ngalan."],
         tl: ["Ano ang buong pangalan ng pasyente para sa appointment?", "Sino ang pupunta? Pakibigay ang buong pangalan niya."]
       };
-      if (fullPatientName(draft.patientName)) return reviewRequest(draft, draft.patientName, language);
+      if (fullPatientName(draft.patientName)) {
+        const autoBookingOffered = automaticBooking && locationId && draft.intent === "booking" &&
+          await ledger.messengerAutoBookingAvailable(locationId, draft.service).catch(() => {
+            logger.warn("Messenger automatic booking settings unavailable");
+            return false;
+          });
+        return reviewRequest({ ...draft, autoBookingOffered: Boolean(autoBookingOffered) }, draft.patientName, language);
+      }
       const names = askName[language] || askName.en;
       const question = previous?.reply?.endsWith(names[0]) ? names[1] : names[0];
       const acknowledgment = (language === "en" || !language) && draft.checkAvailability
@@ -876,12 +899,15 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     if (needsReview && previous?.pendingAction === "review_booking_request") {
       const message = text.trim();
       const messages = bookingMessages[previous.replyLanguage];
+      const continueReview = previous.autoBookingOffered
+        ? "Reply Yes to book your first available choice, or have the clinic review the request if your choices are unavailable."
+        : "Reply Yes when you’re ready for me to send the request.";
       const optIn = /^(email|sms) reminders?\s*:\s*(.*)$/i.exec(message);
       if (optIn) {
         const channel = optIn[1].toLowerCase();
         const contact = channel === "sms" ? optIn[2].trim().replace(/[(). -]/g, "") : optIn[2].trim();
         if (!reminderChannels.includes(channel)) {
-          return { ...previous, reply: "That reminder option isn’t available here yet. You can still reply Yes to send your booking request." };
+          return { ...previous, reply: "That reminder option isn’t available here yet. " + continueReview };
         }
         if (!validReminderContact(channel, contact)) {
           return { ...previous, reply: channel === "email"
@@ -895,22 +921,26 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         };
         return {
           ...previous, contact, appointmentReminder: { channel, contact, consentedAt: new Date(received).toISOString() },
-          reply: replies[previous.replyLanguage] || label + " reminders are on for this visit once the clinic confirms. Reply Yes to send your booking request."
+          reply: previous.autoBookingOffered
+            ? label + " reminders are on once the visit is booked. " + continueReview
+            : replies[previous.replyLanguage] || label + " reminders are on for this visit once the clinic confirms. Reply Yes to send your booking request."
         };
       }
       const contact = optionalBookingContact(message);
       if (contact) {
         const appointmentReminder = previous.appointmentReminder?.contact === contact ? previous.appointmentReminder : undefined;
         const reply = {
-          en: "Thanks, I’ve added your contact. Reply Yes when you’re ready for me to send the request.",
+          en: "Thanks, I’ve added your contact. " + continueReview,
           ceb: "Salamat, nadugang na ang imong contact. Tubag og Oo kung andam na ka nga ipadala ang hangyo.",
           tl: "Salamat, naisama ko na ang contact mo. Mag-reply ng Oo kapag handa ka nang ipasa ang request."
         };
-        return { ...previous, contact, appointmentReminder, reply: reply[previous.replyLanguage] || reply.en };
+        return { ...previous, contact, appointmentReminder,
+          reply: previous.autoBookingOffered ? reply.en : reply[previous.replyLanguage] || reply.en };
       }
       const backupQuestion = /\bbackup\b/i.test(message) &&
         (/\?+$/.test(message) || /^(?:can|could|what|how|why|is|i can['’]?t)\b/i.test(message));
       if (backupQuestion) {
+        if (previous.autoBookingOffered) return { ...previous, reply: "Yes, your backup can be a different time on the same day. Try “Backup: 3 PM”. " + continueReview };
         return { ...previous, reply: messages?.backupQuestion() || "Yes, your backup can be a different time on the same day. " +
           "Try “Backup: 3 PM” or reply Yes to send just your first choice." };
       }
@@ -923,6 +953,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         const requestedClock = sameDay?.[1] || clock;
         if (!dayLabel || !requestedClock || dateAlreadyPassed({ dayLabel, requestedClock }, timeZone, received) ||
             (dayLabel === primaryDay && clockMinutes(requestedClock) === clockMinutes(previous.requestedClock))) {
+          if (previous.autoBookingOffered) return { ...previous, reply: "Choose a different future time for your backup. " + continueReview };
           return { ...previous, reply: messages?.invalidBackup() || "Choose a different future time. It can be on the same day. " +
             "You can also reply Yes to send just your first choice." };
         }
@@ -952,7 +983,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         tl: "Naipasa na ang request mo: " + request.service + " · " + request.requestedTime + ". Dito magkukumpirma ang clinic."
       };
       const first = firstPatientName(saved);
-      return { ...saved, replyLanguage: request.replyLanguage, reply: reply[request.replyLanguage] ||
+      return { ...saved, tryAutoBooking: request.autoBookingOffered === true && saved.intent === "booking",
+        replyLanguage: request.replyLanguage, reply: reply[request.replyLanguage] ||
         "Request sent for " + saved.service + " on " + saved.requestedTime +
         (saved.bookingFor && saved.patientName ? " for " + saved.patientName : "") + ". " +
         (first ? "Please wait for the clinic’s confirmation here before coming in, " + first + "." :
@@ -1054,7 +1086,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         const request = { ...previous, bookingActive: true,
           requestedDay: date, dayLabel: date, dayAnchor: received, requestedClock: confirmedClock,
           requestedTime: date + " at " + confirmedClock };
-        const next = finalizeIntake(request, previous.replyLanguage);
+        const next = await finalizeIntake(request, previous.replyLanguage);
         return { ...next, reply: previous.replyLanguage === "en" && !previous.service
           ? "Got it, " + confirmedClock + ". " + next.reply : next.reply };
       }
@@ -1627,7 +1659,39 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       } else if (!hasAttachment && message.text) {
         customerMessage = message.text;
         draft = await draftReply(page, context, history, message.text, route.location.messenger_facts,
-          route.location.timezone, received, submitted);
+          route.location.timezone, received, submitted, false, route.location_id);
+        if (automaticBooking && draft.tryAutoBooking) {
+          const primary = localAppointmentTime(draft.requestedTime);
+          const backup = localAppointmentTime(draft.backupRequestedTime);
+          if (primary) {
+            const caseKey = outcomeKey("clinic_messenger_case", eventKey);
+            const details = { pageId, senderId, service: draft.service, requestedTime: draft.requestedTime,
+              patientName: draft.patientName,
+              ...(draft.contact && { contact: draft.contact }),
+              ...(draft.appointmentReminder && { appointmentReminder: draft.appointmentReminder }),
+              ...(draft.bookingFor && { bookingFor: draft.bookingFor }),
+              ...(draft.replyLanguage && { replyLanguage: draft.replyLanguage }),
+              ...(draft.backupRequestedTime && { backupRequestedTime: draft.backupRequestedTime }) };
+            const reservation = await ledger.reserveMessengerAutoBooking(route, caseKey, eventKey, details, primary, backup);
+            if (reservation.status === "booked") {
+              const slot = new Intl.DateTimeFormat("en-US", {
+                dateStyle: "full", timeStyle: "short", timeZone: reservation.timezone
+              }).format(new Date(reservation.starts_at));
+              const replies = {
+                en: "You’re booked for " + draft.service.toLowerCase() + " on " + slot + " (clinic time). See you then!",
+                ceb: "Kumpirmado ang imong " + draft.service + " sa " + slot + " (oras sa clinic).",
+                tl: "Kumpirmado ang " + draft.service + " mo sa " + slot + " (oras ng clinic)."
+              };
+              draft = { ...draft, automaticBookingConfirmed: true, bookingActive: false,
+                reply: replies[draft.replyLanguage] || replies.en,
+                quickReplies: [attendanceButton(reservation.reference, reservation.version)] };
+            } else if (reservation.status === "unavailable") {
+              draft.reply = "I couldn’t reserve a time from your choices. " + draft.reply;
+            } else if (reservation.status === "changed") {
+              draft = { intent: "answer", reply: "This appointment has already changed. Please check your latest confirmation here." };
+            }
+          }
+        }
       }
       if (!hasAttachment && !message.text && message.source) {
         draft = { intent: "answer", service: "", requestedTime: "",
@@ -1648,6 +1712,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const isCalendarPilot = Boolean(turn.draft.calendarPilot);
     const canActivate = !page.selfService && route.status === "verifying" && Boolean(turn.case_key || isCalendarPilot);
     const saveCase = async (key, intent) => {
+      if (turn.draft.automaticBookingConfirmed) return;
       const { requestAction, targetCaseKey } = turn.draft;
       const related = requestAction && targetCaseKey;
       if (related && ["change_time", "change_service"].includes(requestAction) &&
@@ -1676,7 +1741,14 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         notify_to: testId || isCalendarPilot ? null : route.location.alert_email
       });
     };
+    const finishAutomaticConfirmation = async sent => {
+      if (!turn.draft.automaticBookingConfirmed) return;
+      await ledger.finishMessengerAutoBookingConfirmation(route, turn.case_key, eventKey, sent).catch(() => {
+        logger.warn("Messenger automatic booking confirmation state unavailable");
+      });
+    };
     const finishSent = async () => {
+      await finishAutomaticConfirmation(true);
       if (testId) {
         await saveCase(turn.case_key, "booking");
         if (page.selfService) await markSelfServiceTest(route, page, received);
@@ -1691,6 +1763,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       const key = turn.case_key || outcomeKey("clinic_messenger_case", eventKey);
       if (turn.case_key && !testId && !isCalendarPilot) await saveCase(key, turn.draft.intent === "booking" ? "booking" : "handoff");
+      await finishAutomaticConfirmation(false);
       await ledger.updateMessengerTurn(eventKey, turn.state, "needs_review", isCalendarPilot ? null : turn.case_key);
       return;
     }
@@ -1717,6 +1790,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     } catch {
       const key = turn.case_key || outcomeKey("clinic_messenger_case", eventKey);
       if (turn.case_key && !testId && !isCalendarPilot) await saveCase(key, turn.draft.intent === "booking" ? "booking" : "handoff");
+      await finishAutomaticConfirmation(false);
       await ledger.updateMessengerTurn(eventKey, "sending", "needs_review", isCalendarPilot ? null : turn.case_key);
       logger.warn("Clinic Messenger reply needs staff review");
       return;

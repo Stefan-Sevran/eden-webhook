@@ -468,6 +468,29 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     });
   }
 
+  function messengerAutoBookingAvailable(locationId, service) {
+    return database("rpc/messenger_auto_booking_available", {
+      method: "POST", body: JSON.stringify({ p_location: locationId, p_service: service })
+    });
+  }
+
+  function reserveMessengerAutoBooking(route, caseKey, turnKey, details, primary, backup) {
+    return database("rpc/reserve_messenger_auto_booking", {
+      method: "POST", body: JSON.stringify({
+        p_account: route.account_id, p_location: route.location_id, p_event: caseKey, p_turn: turnKey,
+        p_details: details, p_primary: primary, p_backup: backup
+      })
+    });
+  }
+
+  function finishMessengerAutoBookingConfirmation(route, caseKey, turnKey, sent) {
+    return database("rpc/finish_messenger_auto_booking_confirmation", {
+      method: "POST", body: JSON.stringify({
+        p_account: route.account_id, p_location: route.location_id, p_event: caseKey, p_turn: turnKey, p_sent: sent
+      })
+    });
+  }
+
   function messengerPatientReschedule(route, pageId, senderId, input) {
     return database("rpc/messenger_patient_reschedule", {
       method: "POST", body: JSON.stringify({
@@ -670,7 +693,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     commentDraftForReview, transitionCommentDraft,
     saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,
     updateMessengerSetup, touchMessengerTestConnection, activateMessengerSelfService, saveMessengerPageChoice, messengerPageChoice,
-    messengerPatientReschedule, claimMessengerDelivery, messengerDeliveryStillDue, resolveMessengerDelivery, stopAppointmentReminders,
+    messengerPatientReschedule, messengerAutoBookingAvailable, reserveMessengerAutoBooking, finishMessengerAutoBookingConfirmation, claimMessengerDelivery, messengerDeliveryStillDue, resolveMessengerDelivery, stopAppointmentReminders,
     messengerCase, recordMessengerVisitResponse, amendMessengerRequest, messengerTurn, recentMessengerTurn, prepareMessengerTurn, updateMessengerTurn };
 }
 

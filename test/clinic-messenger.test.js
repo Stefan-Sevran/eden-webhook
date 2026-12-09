@@ -1306,7 +1306,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.4-rc.2"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.1"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -1728,5 +1728,67 @@ test("polite acknowledgments preserve the time and separate booking consent", as
     assert.match(request.details.requestedTime, /Friday.*2:00 PM/);
   } finally {
     clock.now = timestamp + 1000;
+  }
+});
+
+test("automatic Messenger booking tries approved choices only after consent", async () => {
+  for (const reservationStatus of ["booked", "unavailable", "disabled"]) {
+    const f = fixture(null, null, () => ({ intent: "answer", reply: "We do. What day works?",
+      service: "Cleaning", replyLanguage: "en" }));
+    f.route.status = "connected";
+    f.route.location.timezone = "Asia/Manila";
+    f.route.location.messenger_facts = {services:"Standard cleaning ₱1,500.", bookingMode:"requests"};
+    f.ledger.messengerAutoBookingAvailable = async (id, service) => {
+      assert.equal(id, locationId);
+      assert.equal(service, "Cleaning");
+      return reservationStatus !== "disabled";
+    };
+    const attempts = [], confirmationResults = [];
+    f.ledger.finishMessengerAutoBookingConfirmation = async (_route, key, turn, sent) => {
+      confirmationResults.push({key, turn, sent});
+    };
+    f.ledger.reserveMessengerAutoBooking = async (_route, key, turn, details, primary, backup) => {
+      attempts.push({ key, turn, details, primary, backup });
+      return { status: reservationStatus, starts_at:"2026-12-11T07:00:00Z", timezone:"Asia/Manila",
+        reference:key.slice(0, 12), version: clock.now };
+    };
+    const messenger = f.make({ automaticBooking: true, pages: new Map([[pageId, {...page, selfService:true}]]) });
+    const tuesday = Date.parse("2026-12-08T07:10:00Z");
+    try {
+      let last;
+      for (const [index, message] of ["Do you offer cleaning?", "Can do on Friday at 2?", "yep",
+        "Alex Example", "Backup: 3 PM", "ok, thanks", "Yes"].entries()) {
+        clock.now = tuesday + index * 100;
+        last = payload("auto-booking-" + index, message, clock.now);
+        await messenger.processPayload(last);
+        if (message !== "Yes") {
+          assert.equal(attempts.length, 0);
+          assert.equal(f.cases.size, 0);
+        }
+      }
+      await messenger.processPayload(last);
+      if (reservationStatus === "disabled") {
+        assert.equal(attempts.length, 0);
+      } else {
+        assert.equal(attempts.length, 1);
+        assert.equal(attempts[0].primary, "2026-12-11T14:00:00");
+        assert.equal(attempts[0].backup, "2026-12-11T15:00:00");
+        assert.equal(attempts[0].details.patientName, "Alex Example");
+        assert.match(f.sends[4].message.text, /let me book your first available choice/);
+      }
+      if (reservationStatus === "booked") {
+        assert.ok(confirmationResults.length);
+        assert.ok(confirmationResults.every(result => result.sent && result.key === attempts[0].key));
+        assert.equal(f.cases.size, 0, "The reservation already writes the Daily Action item");
+        assert.match(f.sends.at(-1).message.text, /You’re booked.*3:00 PM/);
+        assert.equal(f.sends.at(-1).message.quick_replies[0].title, "I plan to attend");
+      } else {
+        assert.equal(f.cases.size, 1);
+        assert.match(f.sends.at(-1).message.text, /Request sent.*confirmation/);
+        assert.equal([...f.cases.values()][0].status, "AWAITING_CLINIC");
+      }
+    } finally {
+      clock.now = timestamp + 1000;
+    }
   }
 });

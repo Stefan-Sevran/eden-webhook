@@ -35,7 +35,9 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
         constraint clinic_followup_appointment_check check (appointment_at is null or action = 'booked')
       );
       create table public.clinic_google_calendars (location_id uuid primary key);
-      create table public.clinic_eden_schedule (location_id uuid primary key);
+      create table public.pearlsmile_calendar_claims (
+        location_id uuid, attempt_until timestamptz, ends_at timestamptz, slot_at timestamptz
+      );
       create table public.clinic_visit_completions (
         event_key text primary key, account_id uuid, location_id uuid, appointment_at timestamptz, completed_at timestamptz
       );
@@ -47,7 +49,7 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
           null::timestamptz as previous_appointment_at
         from public.clinic_followup_actions order by event_key, created_at desc, id desc;
      `);
-    for (const path of ["sql/clinic-native-calendar.sql", "supabase/migrations/20261205133000_clinic_workspace_calendar.sql",
+    for (const path of ["sql/clinic-native-calendar.sql", "sql/clinic-shared-calendar.sql", "supabase/migrations/20261205133000_clinic_workspace_calendar.sql",
       "supabase/migrations/20261205145000_allow_agreed_inquiry_bookings.sql",
       "supabase/migrations/20261205174000_messenger_visit_responses.sql",
       "supabase/migrations/20261205181000_clinic_messenger_delivery.sql",
@@ -56,7 +58,8 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       "supabase/migrations/20261206053211_messenger_patient_checkin.sql",
       "supabase/migrations/20261206063345_save_manual_booking_in_eden_calendar.sql",
       "supabase/migrations/20261208090000_messenger_same_day_reminder.sql",
-      "supabase/migrations/20261208100000_messenger_reminder_opt_in.sql"]) {
+      "supabase/migrations/20261208100000_messenger_reminder_opt_in.sql",
+      "supabase/migrations/20261208141000_messenger_automatic_booking_beta.sql"]) {
       await db.exec(readFileSync(resolve(__dirname, "..", path), "utf8"));
     }
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
@@ -330,6 +333,61 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       select event_key,account_id,location_id,appointment_at,now()-interval '2 hours'
       from public.clinic_followup_states where event_key=$1`, [moveKey]);
     assert.deepEqual(await claimFeedback(', true, true'), []);
+
+    await db.query("insert into public.clinic_messenger_auto_booking_pilots values ($1)", [location]);
+    const settings = async (service, enabled) => (await db.query(
+      "select public.workspace_messenger_auto_booking($1,$2,$3,array[0,1,2,3,4,5,6]::smallint[],'10:00','19:00',30,30) as value",
+      [location,service,enabled])).rows[0].value;
+    await authenticate(outsider);
+    await assert.rejects(settings("Cleaning", true), { code: "42501" });
+    await authenticate(owner);
+    await assert.rejects(settings("Cleaning", true), { code: "22023" });
+    await db.query("select public.workspace_messenger_auto_booking($1,p_select_eden => true)", [location]);
+    assert.equal((await settings("Standard Cleaning", true)).rules[0].service, "cleaning");
+    assert.deepEqual((await settings("Consultation", true)).rules.map(rule=>rule.service), ["cleaning","consultation"]);
+    assert.deepEqual((await settings("Consultation", false)).rules.map(rule=>rule.service), ["cleaning"]);
+
+    const reserve = async (label, service, primary, backup = null, betaAccount = account) => (await db.query(
+      "select public.reserve_messenger_auto_booking($1,$2,$3,$4,$5,$6,$7) as value",
+      [betaAccount,location,outcomeKey("beta-case",label),outcomeKey("beta-turn",label),
+        { service, patientName:"Test Patient", pageId:"123456", senderId:"654322" },
+        primary,backup])).rows[0].value;
+    await assert.rejects(reserve("forbidden","Cleaning","2099-12-28 11:00"), { code:"42501" });
+    await db.exec("reset role");
+    assert.equal((await reserve("not opted","Consultation","2099-12-28 11:00")).status, "disabled");
+    assert.equal((await reserve("different service","Extended cleaning","2099-12-28 11:00")).status, "disabled");
+    assert.equal((await reserve("after hours","Cleaning","2099-12-28 19:00")).status, "unavailable");
+    assert.equal((await reserve("both taken","Cleaning","2099-12-28 11:00","2099-12-28 11:15")).status, "unavailable");
+    await assert.rejects(reserve("wrong account","Cleaning","2099-12-28 11:00",null,outsider), { code:"22023" });
+    const primary = await reserve("first choice","Cleaning","2099-12-28 13:00","2099-12-28 15:00");
+    assert.equal(primary.status, "booked");
+    assert.equal(new Date(primary.starts_at).toISOString(), "2099-12-28T05:00:00.000Z");
+    const backup = await reserve("backup choice","teeth cleaning","2099-12-28 11:00","2099-12-28 15:00");
+    assert.equal(backup.status, "booked");
+    assert.equal(new Date(backup.starts_at).toISOString(), "2099-12-28T07:00:00.000Z");
+    assert.deepEqual(await reserve("backup choice","teeth cleaning","2099-12-28 11:00","2099-12-28 15:00"),backup);
+    const finishConfirmation = (label, turnLabel, sent) => db.query(
+      "select public.finish_messenger_auto_booking_confirmation($1,$2,$3,$4,$5)",
+      [account,location,outcomeKey("beta-case",label),outcomeKey("beta-turn",turnLabel),sent]);
+    const deliveryState = async label => (await db.query(
+      "select state from public.clinic_messenger_deliveries where event_key=$1 and kind='confirmation'",
+      [outcomeKey("beta-case",label)])).rows[0].state;
+    await finishConfirmation("backup choice", "wrong turn", true);
+    assert.equal(await deliveryState("backup choice"), "skipped");
+    await finishConfirmation("backup choice", "backup choice", false);
+    assert.equal(await deliveryState("backup choice"), "needs_review");
+    await finishConfirmation("backup choice", "backup choice", true);
+    await finishConfirmation("backup choice", "backup choice", false);
+    assert.equal(await deliveryState("backup choice"), "sent");
+    const { rows: beta } = await db.query(`select e.channel, f.action,
+        c.starts_at, c.source_event_key
+      from public.clinic_outcomes e join public.clinic_followup_states f on f.event_key=e.event_key
+        join public.clinic_native_calendar_entries c on c.source_event_key=e.event_key
+      where e.details ? 'automaticBookingTurn' order by c.starts_at`);
+    assert.deepEqual(beta.map(row=>[row.channel,row.action,row.starts_at.toISOString(),row.source_event_key]), [
+      ["facebook_messenger","booked","2099-12-28T05:00:00.000Z",outcomeKey("beta-case","first choice")],
+      ["facebook_messenger","booked","2099-12-28T07:00:00.000Z",outcomeKey("beta-case","backup choice")]
+    ]);
   } finally {
     await db.close();
   }
