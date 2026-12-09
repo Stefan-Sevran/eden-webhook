@@ -8,7 +8,7 @@ const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const recentConversationLimit = 500;
-const messengerRelease = "1.2.5-beta.1";
+const messengerRelease = "1.2.5-beta.2";
 const startFreshTest = "EDEN_START_FRESH_TEST";
 const pageNumber = /^\d{5,30}$/;
 const fallback = {
@@ -808,7 +808,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         reply.tl = "Puwedeng tingnan ng clinic kung bakante ang oras na iyon. " + reply.tl;
       }
       if (request.autoBookingOffered) {
-        reply.en = reply.en.replace("Reply Yes to send it to the clinic for confirmation.",
+        reply.en = reply.en.replace("Reply Yes to send it to the clinic for confirmation." +
+          (backup ? "" : " If you’d like to add a backup, reply Backup: [date] at [time]."),
+          (backup ? "" : "To add a backup, send it before saying Yes. For example, Backup: 3 PM for the same day. ") +
           "Reply Yes to let me book your first available choice. If your choices are unavailable, I’ll send the request to the clinic.");
         reply.ceb = reply.ceb.replace("Tubag og Oo aron ipadala sa clinic para ma-confirm.",
           "Tubag og Oo aron ma-book ang unang bakanteng oras sa imong mga pinili. Kung walay bakante, ipadala nako ang hangyo sa clinic.");
@@ -989,6 +991,18 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         (saved.bookingFor && saved.patientName ? " for " + saved.patientName : "") + ". " +
         (first ? "Please wait for the clinic’s confirmation here before coming in, " + first + "." :
           "The clinic will confirm here in Messenger.") };
+    }
+    if (needsReview && submitted?.kind === "booking.requested" &&
+        /^backup(?: time)?(?:\s*[:,-]|\s+|$)/i.test(message) && submitted.details.requestedTime) {
+      const status = staffActionOf(submitted);
+      if (["handled", "cancelled"].includes(status)) {
+        return { intent: "answer", reply: "That booking request is closed. Say New booking if you’d like to start another request." };
+      }
+      const booked = ["booked", "rescheduled", "restored"].includes(status);
+      return { intent: "answer", reply: booked
+        ? "This appointment is already booked. Reply Reschedule to check options for an upcoming visit."
+        : "Your request for " + submitted.details.requestedTime +
+          " has already been sent. It’s still waiting for clinic confirmation. If you need to change the requested time, send the new date and time here." };
     }
     const openStaffInquiry = submitted?.kind === "inquiry.followup_needed" && !submitted.details.requestedTime &&
       !["handled", "cancelled", "booked"].includes(staffActionOf(submitted));
@@ -1661,7 +1675,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         customerMessage = message.text;
         draft = await draftReply(page, context, history, message.text, route.location.messenger_facts,
           route.location.timezone, received, submitted, false, canAutoBook ? route.location_id : undefined);
-        if (canAutoBook && draft.tryAutoBooking) {
+        const shouldReserve = canAutoBook && draft.intent === "booking" && draft.tryAutoBooking === true &&
+          context?.pendingAction === "review_booking_request" &&
+          (approveNewRequest.test(message.text.trim()) || /^oo(?: po)?[.!\s]*$/i.test(message.text.trim()));
+        if (shouldReserve) {
           const primary = localAppointmentTime(draft.requestedTime);
           const backup = localAppointmentTime(draft.backupRequestedTime);
           if (primary) {
@@ -1701,6 +1718,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (draft.requestAction && draft.intent === "handoff") {
         draft = { ...draft, lastFollowup: { action: draft.requestAction,
           targetCaseKey: draft.targetCaseKey, requestedTime: draft.requestedTime } };
+      }
+      // Reservation permission belongs to the current consent turn only.
+      if (Object.hasOwn(draft, "tryAutoBooking")) {
+        const { tryAutoBooking, ...savedDraft } = draft;
+        draft = savedDraft;
       }
       if (message.source) draft = { ...draft, commentSource: message.source };
       turn = await ledger.prepareMessengerTurn({

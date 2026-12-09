@@ -1306,7 +1306,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.1"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.2"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -1793,5 +1793,45 @@ test("automatic Messenger booking tries approved choices only after consent", as
     } finally {
       clock.now = timestamp + 1000;
     }
+  }
+});
+
+test("a backup sent after a staff request never retries automatic booking", async () => {
+  const f = fixture(null, null, ({ message }) => message === "Can you check?"
+    ? new Response(null, { status: 503 })
+    : { intent:"answer", service:"Cleaning", reply:"We offer cleaning.", replyLanguage:"en" });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services:"Cleaning", bookingMode:"requests" };
+  const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+  f.ledger.messengerAutoBookingAvailable = async () => true;
+  let attempts = 0;
+  f.ledger.reserveMessengerAutoBooking = async () => { attempts++; return { status:"unavailable" }; };
+  const messenger = f.make({ automaticBooking:true, freshTestThread, pages:new Map([[pageId, {...page, selfService:true}]]) });
+  const tuesday = Date.parse("2026-12-08T07:10:00Z");
+  try {
+    for (const [index, text] of ["Do you offer cleaning?", "Can do Friday at 2?", "Yep", "Eden Beta Test", "Yes"].entries()) {
+      clock.now = tuesday + index * 100;
+      await messenger.processPayload(payload("late-backup-" + index, text, clock.now));
+    }
+    assert.match(f.sends[3].message.text, /send it before saying Yes/);
+    assert.equal(attempts, 1);
+    assert.equal(f.cases.size, 1);
+    const submitted = [...f.turns.values()].at(-1);
+    assert.equal(submitted.draft.tryAutoBooking, undefined);
+    // Older persisted drafts may still carry this field.
+    submitted.draft.tryAutoBooking = true;
+    clock.now += 100;
+    await messenger.processPayload(payload("late-backup-after-request", "Backup: [december 11] at [15:00].", clock.now));
+    assert.match(f.sends.at(-1).message.text, /already been sent.*waiting for clinic confirmation/);
+    assert.equal(attempts, 1);
+    assert.equal(f.cases.size, 1);
+    [...f.turns.values()].at(-1).draft.tryAutoBooking = true;
+    clock.now += 100;
+    await messenger.processPayload(payload("late-backup-provider-failure", "Can you check?", clock.now));
+    assert.equal(attempts, 1);
+    assert.equal(f.cases.size, 1);
+  } finally {
+    clock.now = timestamp + 1000;
   }
 });
