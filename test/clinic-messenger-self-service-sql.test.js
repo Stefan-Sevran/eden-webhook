@@ -52,3 +52,44 @@ test("the database reserves one live location per Page and requires a finished t
     await db.close();
   }
 });
+
+test("a Messenger backup updates only the same untouched pending request", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      create role anon; create role authenticated; create role service_role;
+      create table public.clinic_outcomes (
+        event_key text primary key, account_id uuid, location_id uuid,
+        channel text, kind text, status text, details jsonb
+      );
+      create table public.clinic_followup_actions (event_key text, account_id uuid, location_id uuid);
+    `);
+    for (const migration of ["20261116134500_amend_untouched_messenger_requests.sql",
+      "20261211111500_messenger_pending_request_backup.sql"]) {
+      await db.exec(readFileSync(resolve(__dirname, "../supabase/migrations", migration), "utf8"));
+    }
+    const key = "a".repeat(64);
+    const account = "15eb601b-014d-4297-b5b0-701039d1ce85";
+    const location = "77156f08-d6ea-417e-90ac-9f52e830ca28";
+    const primary = "Monday, December 14, 2026 at 2 PM";
+    const backup = "Monday, December 14, 2026 at 3 PM";
+    await db.query(`insert into public.clinic_outcomes values
+      ($1,$2,$3,'facebook_messenger','booking.requested','AWAITING_CLINIC',$4)`,
+    [key, account, location, {pageId: "page", senderId: "patient", requestedTime: primary}]);
+    const amend = async (sender, change, time) => (await db.query(`select public.amend_untouched_messenger_request(
+      $1,$2,'page',$3,$4,$5,'add_backup',null,$6) as saved`, [account, location, sender, key, change.repeat(64), time])).rows[0].saved;
+    assert.equal(await amend("other-patient", "b", backup), false);
+    assert.equal(await amend("patient", "b", primary), false);
+    assert.equal(await amend("patient", "b", backup), true);
+    assert.equal(await amend("patient", "b", backup), true);
+    await db.query("insert into public.clinic_followup_actions values ($1,$2,$3)", [key, account, location]);
+    assert.equal(await amend("patient", "c", "Tuesday, December 15, 2026 at 3 PM"), false);
+    const { rows } = await db.query("select details from public.clinic_outcomes");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].details.requestedTime, primary);
+    assert.equal(rows[0].details.backupRequestedTime, backup);
+    assert.equal(rows[0].details.messengerAmendments.length, 1);
+  } finally {
+    await db.close();
+  }
+});

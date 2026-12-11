@@ -51,6 +51,7 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
         changes.push(changeKey);
         if (draft.requestAction === "change_time") event.details.requestedTime = draft.requestedTime;
         if (draft.requestAction === "change_service") event.details.service = draft.service;
+        if (draft.requestAction === "add_backup") event.details.backupRequestedTime = draft.requestedTime;
       }
       return true;
     },
@@ -1004,7 +1005,7 @@ test("self-service Messenger asks for an exact time before filing a flexible boo
   assert.match(f.sends[2].message.text, /full name/);
   await messenger.processPayload(payload("flex-name", "Alex Example", timestamp + 300));
   assert.equal(f.cases.size, 0);
-  assert.match(f.sends[3].message.text, /Thursday.*3 PM.*Alex Example.*Reply Yes/);
+  assert.match(f.sends[3].message.text, /Thursday.*3 PM.*Alex Example.*Would you like/);
   await messenger.processPayload(payload("flex-invalid-backup", "Backup: sometime next week", timestamp + 350));
   assert.match(f.sends.at(-1).message.text, /different future time.*same day/);
   await messenger.processPayload(payload("flex-backup", "Backup: Friday, November 13 at 2 PM", timestamp + 400));
@@ -1218,7 +1219,7 @@ test("Harborlight rejects a weekday/date mismatch, keeps the name, and accepts a
     assert.match(await say("Alex Example"), /Monday, December 7, 2026 at 4 pm.*Alex Example/);
     assert.match(await say("Backup: Dec 7 at 16:00"), /different future time/);
     assert.match(await say("I cant have a backup at the same date but another time??"), /backup can be a different time on the same day/);
-    assert.match(await say("I ant to book cleaning on Monday Dec 7 at 4 pm"), /Alex Example.*Reply Yes/);
+    assert.match(await say("I ant to book cleaning on Monday Dec 7 at 4 pm"), /Alex Example.*Would you like/);
     assert.match(await say("Backup: Monday Dec 7 at 3 pm"), /Monday, December 7, 2026 at 3 pm as your backup/);
     assert.match(await say("Backup: same day at 2 PM"), /Monday, December 7, 2026 at 2 PM as your backup/);
     assert.equal(f.cases.size, 0);
@@ -1292,7 +1293,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.match(await say("Am I booked?"), /was scheduled.*December 7.*new visit/);
     const reply = await say("Hi! I’d like to book a cleaning today, Tuesday, December 8, at 5:00 p.m. Cebu time. " +
       "My name is Alex Example. Is that slot available?");
-    assert.match(reply, /clinic to check.*December 8, 2026 at 5:00 p.m.*your cleaning.*Reply Yes/);
+    assert.match(reply, /clinic to check.*December 8, 2026 at 5:00 p.m.*your cleaning.*Would you like/);
     assert.equal(f.cases.size, 1);
     for (const question of ["Am I booked?", "What happens from here, can I visit the clinic or not?"]) {
       const status = await say(question);
@@ -1306,7 +1307,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.5"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.6"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -1334,7 +1335,7 @@ test("an availability inquiry keeps the clarified time and answers which name to
     assert.match(await say("Cleaning"), /full name/);
     assert.match(await say("My name?"), /Ah, yes.*first and last name/);
     assert.match(await say("My name?"), /patient’s first and last name/);
-    assert.match(await say("Alex Example"), /2:00 PM.*Alex Example.*Reply Yes/);
+    assert.match(await say("Alex Example"), /2:00 PM.*Alex Example.*Would you like/);
     assert.equal(f.cases.size, 0);
     await say("Yes");
     assert.equal(f.cases.size, 1);
@@ -1421,13 +1422,13 @@ test("uses a named family member from a complete request and answers the availab
     const reply = await say("Again, this is a ned booking...so I would like to book cleaning today, Tuesday, " +
       "December 8, at 5:00 p.m. Cebu time for my wife Ana Example. Is that slot available?");
     assert.match(reply, /clinic to check Tuesday, December 8, 2026 at 5:00 p.m. for Ana Example’s cleaning/);
-    assert.match(reply, /Would you like me to send the request\? Reply Yes/);
+    assert.match(reply, /Would you like me to send the request\?/);
     assert.equal(f.cases.size, 0);
-    assert.match(await say("Email: ana@example.test"), /added your contact.*Reply Yes/);
+    assert.match(await say("Email: ana@example.test"), /added your contact.*Would you like me to send the request/);
     assert.equal(f.cases.size, 0);
     assert.equal([...f.turns.values()].at(-1).draft.appointmentReminder, undefined);
     assert.match(await say("SMS reminders: +639171234567"), /isn’t available/);
-    assert.match(await say("Email reminders: ana@example.test"), /Email reminders are on.*Reply Yes/);
+    assert.match(await say("Email reminders: ana@example.test"), /Email reminders are on.*Would you like me to send the request/);
     assert.equal(f.cases.size, 0);
     assert.match(await say("Yes"), /Request sent for Cleaning.*December 8/);
     const [saved] = f.cases.values();
@@ -1616,7 +1617,7 @@ test("Harborlight understands casual time confirmations without treating reactio
       assert.match(f.sends[1].message.text, /Did you mean 2:00 PM on Friday/);
       assert.equal(f.sends[2].message.text, "No rush.");
       assert.match(f.sends[3].message.text, /name/, affirmative);
-      assert.match(f.sends[4].message.text, /Friday.*2:00 PM.*Alex Example.*Reply Yes/);
+      assert.match(f.sends[4].message.text, /Friday.*2:00 PM.*Alex Example.*Would you like/);
       assert.equal(f.sends[5].message.text, "No rush.");
       assert.equal(f.cases.size, 1);
       assert.match([...f.cases.values()][0].details.requestedTime, /Friday.*2:00 PM/);
@@ -1675,7 +1676,7 @@ test("a casual refusal at review cannot be followed by a stale booking approval"
       clock.now = tuesday + index * 100;
       await messenger.processPayload(payload("decline-review-" + index, text, clock.now));
     }
-    assert.match(f.sends[3].message.text, /Reply Yes to send/);
+    assert.match(f.sends[3].message.text, /Would you like me to send/);
     assert.match(f.sends[4].message.text, /leave it here/);
     assert.equal(f.cases.size, 0);
   } finally {
@@ -1737,7 +1738,7 @@ test("automatic Messenger booking tries approved choices only after consent", as
       service: "Cleaning", replyLanguage: "en" }));
     f.route.status = "connected";
     f.route.location.timezone = "Asia/Manila";
-    f.route.location.messenger_facts = {services:"Standard cleaning ₱1,500.", bookingMode:"requests"};
+    f.route.location.messenger_facts = {services:"Standard cleaning ₱1,500.", address:"2 Great Street", bookingMode:"requests"};
     f.ledger.messengerAutoBookingAvailable = async (id, service) => {
       assert.notEqual(reservationStatus, "other thread");
       assert.equal(id, locationId);
@@ -1759,12 +1760,13 @@ test("automatic Messenger booking tries approved choices only after consent", as
     const tuesday = Date.parse("2026-12-08T07:10:00Z");
     try {
       let last;
+      const consent = reservationStatus === "booked" ? "Oh yeh I wanna book" : "Yes";
       for (const [index, message] of ["Do you offer cleaning?", "Can do on Friday at 2?", "yep",
-        "Alex Example", "Backup: 3 PM", "ok, thanks", "Yes"].entries()) {
+        "Alex Example", "Backup: 3 PM", "ok, thanks", consent].entries()) {
         clock.now = tuesday + index * 100;
         last = payload("auto-booking-" + index, message, clock.now);
         await messenger.processPayload(last);
-        if (message !== "Yes") {
+        if (message !== consent) {
           assert.equal(attempts.length, 0);
           assert.equal(f.cases.size, 0);
         }
@@ -1777,7 +1779,7 @@ test("automatic Messenger booking tries approved choices only after consent", as
         assert.equal(attempts[0].primary, "2026-12-11T14:00:00");
         assert.equal(attempts[0].backup, "2026-12-11T15:00:00");
         assert.equal(attempts[0].details.patientName, "Alex Example");
-        assert.match(f.sends[4].message.text, /book the first time that’s free/);
+        assert.match(f.sends[4].message.text, /book your first available choice/);
       }
       if (reservationStatus === "booked") {
         assert.ok(confirmationResults.length);
@@ -1785,6 +1787,21 @@ test("automatic Messenger booking tries approved choices only after consent", as
         assert.equal(f.cases.size, 0, "The reservation already writes the Daily Action item");
         assert.match(f.sends.at(-1).message.text, /You’re booked.*3:00 PM/);
         assert.equal(f.sends.at(-1).message.quick_replies[0].title, "I plan to attend");
+        assert.doesNotMatch(f.sends.at(-1).message.text, /backup/i);
+        const [reservation] = attempts;
+        const originalTime = reservation.details.requestedTime;
+        f.cases.set(reservation.key, { event_key: reservation.key, account_id: accountId,
+          location_id: locationId, kind: "booking.requested", details: reservation.details });
+        f.touch({ action: "booked", appointment_at: "2026-12-11T07:00:00Z" });
+        const offlineModel = f.make({ openaiKey: undefined,
+          pages: new Map([[pageId, { ...page, selfService: true }]]) });
+        await offlineModel.processPayload(payload("after-auto-directions", "Where are you located?", ++clock.now));
+        assert.match(f.sends.at(-1).message.text, /2 Great Street/);
+        assert.equal(f.cases.size, 1, "Directions do not need staff follow-up");
+        await offlineModel.processPayload(payload("after-auto-change", "Can we move it to 4 PM?", ++clock.now));
+        assert.match(f.sends.at(-1).message.text, /4 PM.*clinic team/i);
+        assert.equal(attempts.length, 1);
+        assert.equal(f.cases.get(reservation.key).details.requestedTime, originalTime);
       } else {
         assert.equal(f.cases.size, 1);
         assert.match(f.sends.at(-1).message.text, /Request sent.*confirmation/);
@@ -1796,13 +1813,38 @@ test("automatic Messenger booking tries approved choices only after consent", as
   }
 });
 
+test("one natural confirmation can include the reviewed time and a backup", async () => {
+  const f = fixture(null, null, () => ({ intent: "answer", service: "Cleaning", reply: "We offer cleaning." }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Cleaning", hours: "Open daily 10:00 to 17:00", bookingMode: "requests" };
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  const start = Date.parse("2026-12-11T04:00:00Z");
+  const messages = ["Can I book cleaning on Monday at 2 PM? My name is Claes Testson.",
+    "Do I reply Yes or Backup? I want both. I can book for 2 pm, and add a backup for 3 pm. Ok?"];
+  try {
+    for (const [index, message] of messages.entries()) {
+      clock.now = start + index * 100;
+      await messenger.processPayload(payload("compound-consent-" + index, message, clock.now));
+    }
+    assert.equal(f.cases.size, 1);
+    const [request] = f.cases.values();
+    assert.match(request.details.requestedTime, /Monday, December 14, 2026 at 2 PM/i);
+    assert.match(request.details.backupRequestedTime, /Monday, December 14, 2026 at 3 PM/i);
+    assert.match(f.sends.at(-1).message.text, /Request sent/);
+    assert.doesNotMatch(f.sends.at(-1).message.text, /Is there a backup/);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
 test("a backup sent after a staff request never retries automatic booking", async () => {
   const f = fixture(null, null, ({ message }) => message === "Can you check?"
     ? new Response(null, { status: 503 })
     : { intent:"answer", service:"Cleaning", reply:"We offer cleaning.", replyLanguage:"en" });
   f.route.status = "connected";
   f.route.location.timezone = "Asia/Manila";
-  f.route.location.messenger_facts = { services:"Cleaning", bookingMode:"requests" };
+  f.route.location.messenger_facts = { services:"Cleaning", hours:"Open daily 10:00 to 17:00", bookingMode:"requests" };
   const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
   f.ledger.messengerAutoBookingAvailable = async () => true;
   let attempts = 0;
@@ -1814,7 +1856,8 @@ test("a backup sent after a staff request never retries automatic booking", asyn
       clock.now = tuesday + index * 100;
       await messenger.processPayload(payload("late-backup-" + index, text, clock.now));
     }
-    assert.match(f.sends[3].message.text, /Want to add a backup first/);
+    assert.doesNotMatch(f.sends[3].message.text, /backup/i);
+    assert.match(f.sends[4].message.text, /Is there a backup time/);
     assert.equal(attempts, 1);
     assert.equal(f.cases.size, 1);
     const submitted = [...f.turns.values()].at(-1);
@@ -1822,8 +1865,8 @@ test("a backup sent after a staff request never retries automatic booking", asyn
     // Older persisted drafts may still carry this field.
     submitted.draft.tryAutoBooking = true;
     clock.now += 100;
-    await messenger.processPayload(payload("late-backup-after-request", "Backup: [december 11] at [15:00].", clock.now));
-    assert.match(f.sends.at(-1).message.text, /already been sent.*waiting for clinic confirmation/);
+    await messenger.processPayload(payload("late-backup-after-request", "Sure a reserve time at 3 same day works!", clock.now));
+    assert.match(f.sends.at(-1).message.text, /added.*3 PM.*backup/);
     assert.equal(attempts, 1);
     assert.equal(f.cases.size, 1);
     [...f.turns.values()].at(-1).draft.tryAutoBooking = true;
@@ -1854,7 +1897,7 @@ test("an incomplete AI reply preserves a dated availability question without sen
       await messenger.processPayload(payload("dated-availability-" + index, message, clock.now));
       if (index < 2) assert.equal(f.cases.size, 0);
       if (index === 0) assert.match(f.sends.at(-1).message.text, /clinic to check Thursday, December 10, 2026 at 3:00 PM.*full name/);
-      if (index === 1) assert.match(f.sends.at(-1).message.text, /3:00 PM.*teeth whitening.*Reply Yes/is);
+      if (index === 1) assert.match(f.sends.at(-1).message.text, /3:00 PM.*teeth whitening.*Would you like/is);
     }
     assert.equal(f.cases.size, 1);
     const [request] = f.cases.values();
@@ -1920,7 +1963,7 @@ test("a Messenger request stays open for directions, time changes and optional r
       await messenger.processPayload(payload("book-then-follow-up-" + index, message, clock.now));
       const reply = f.sends.at(-1).message.text;
       if (index === 0) {
-        assert.match(reply, /Reply Yes/);
+        assert.match(reply, /Would you like/);
         assert.doesNotMatch(reply, /email|phone/i);
       }
       if (index === 1) assert.match(reply, /Request sent[\s\S]*Want reminders/);
@@ -1996,14 +2039,14 @@ test("Harborlight handles a later time outside the saved hours without losing an
   try {
     assert.match(await say("Hi, can i book some cleaning on Monday at 4 pm?"), /full name/);
     const review = await say("Claes Testson");
-    assert.match(review, /4 pm.*different time/i);
+    assert.match(review, /4 pm.*Would you like/i);
     assert.doesNotMatch(review, /Backup: 4 PM/i);
     assert.match(await say("Backup: 4 PM"), /different future time/);
     assert.match(await say("Ah, by the way, can I do cleaning at 6 pm instead?"),
       /closed at 6 pm.*5:00 p\.m\..*keep 4 pm/i);
     assert.equal([...f.turns.values()].at(-1).draft.requestedClock, "4 pm");
     assert.match(await say("Backup: 6 PM"), /closed at 6 pm/i);
-    assert.match(await say("Can I do cleaning at 3 pm instead?"), /Monday, December 14, 2026 at 3 pm.*Reply Yes/i);
+    assert.match(await say("Can I do cleaning at 3 pm instead?"), /Monday, December 14, 2026 at 3 pm.*Would you like/i);
     assert.equal(reserved, undefined);
     assert.equal(f.cases.size, 0);
     assert.match(await say("Yes"), /You’re booked/);
