@@ -1306,7 +1306,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.4"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.5"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -1960,4 +1960,56 @@ test("test controls recover on a new message after Meta rejects a send", async (
   assert.equal([...f.turns.values()].at(-1).state, "sent");
   assert.equal(f.modelInputs.length, 0);
   assert.equal(f.cases.size, 0);
+});
+
+test("Harborlight handles a later time outside the saved hours without losing an unconfirmed draft", async () => {
+  const f = fixture(null, null, ({ message }) => {
+    if (message === "Hi, can i book some cleaning on Monday at 4 pm?") {
+      return { intent:"booking", service:"Cleaning", requestedDay:"Monday", requestedClock:"4 pm",
+        replyLanguage:"en", reply:"Sure." };
+    }
+    return new Response(null, { status:503 });
+  });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {
+    services:"Cleaning", hours:"Open daily, 10:00 a.m.–5:00 p.m. Cebu time.", bookingMode:"requests"
+  };
+  f.ledger.messengerAutoBookingAvailable = async () => true;
+  let reserved;
+  f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+  f.ledger.reserveMessengerAutoBooking = async (_route, key, _turn, details, primary, backup) => {
+    reserved = { details, primary, backup };
+    return { status:"booked", starts_at:"2026-12-14T07:00:00Z", timezone:"Asia/Manila",
+      reference:key.slice(0,12), version:clock.now };
+  };
+  const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+  const messenger = f.make({ automaticBooking:true, freshTestThread,
+    pages:new Map([[pageId, {...page, selfService:true}]]) });
+  const friday = Date.parse("2026-12-11T09:27:00Z");
+  let i = 0;
+  async function say(message) {
+    clock.now = friday + i * 100;
+    await messenger.processPayload(payload("opening-hours-" + i++, message, clock.now));
+    return f.sends.at(-1).message.text;
+  }
+  try {
+    assert.match(await say("Hi, can i book some cleaning on Monday at 4 pm?"), /full name/);
+    const review = await say("Claes Testson");
+    assert.match(review, /4 pm.*different time/i);
+    assert.doesNotMatch(review, /Backup: 4 PM/i);
+    assert.match(await say("Backup: 4 PM"), /different future time/);
+    assert.match(await say("Ah, by the way, can I do cleaning at 6 pm instead?"),
+      /closed at 6 pm.*5:00 p\.m\..*keep 4 pm/i);
+    assert.equal([...f.turns.values()].at(-1).draft.requestedClock, "4 pm");
+    assert.match(await say("Backup: 6 PM"), /closed at 6 pm/i);
+    assert.match(await say("Can I do cleaning at 3 pm instead?"), /Monday, December 14, 2026 at 3 pm.*Reply Yes/i);
+    assert.equal(reserved, undefined);
+    assert.equal(f.cases.size, 0);
+    assert.match(await say("Yes"), /You’re booked/);
+    assert.equal(reserved.primary, "2026-12-14T15:00:00");
+    assert.equal(reserved.backup, null);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
 });

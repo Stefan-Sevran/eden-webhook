@@ -8,7 +8,7 @@ const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const recentConversationLimit = 500;
-const messengerRelease = "1.2.5-beta.4";
+const messengerRelease = "1.2.5-beta.5";
 const startFreshTest = "EDEN_START_FRESH_TEST";
 const pageNumber = /^\d{5,30}$/;
 const fallback = {
@@ -153,7 +153,7 @@ const bookingMessages = {
   ceb: {
     invalidDate: time => "Dili magtugma ang adlaw ug petsa. Unsang petsaha ang gamiton para sa " + time + "?",
     pastTime: () => "Nilabay na kana nga oras. Unsang laing adlaw ug oras ang angay nimo?",
-    backupQuestion: () => "Pwede ang laing oras sa samang adlaw. I-type ang “Backup: 3 PM”, o tubag og Oo kung ang una ra nimong pili ang ipadala.",
+    backupQuestion: () => "Pwede ang laing oras sa samang adlaw. I-type ang “Backup:” ug ang laing oras, o tubag og Oo kung ang una ra nimong pili ang ipadala.",
     invalidBackup: () => "Pili og laing oras nga wala pa molabay. Pwede ra sa samang adlaw, o tubag og Oo kung ang una ra nimong pili ang ipadala.",
     changed: time => "Gipasa na nako sa clinic ang imong bag-ong gusto nga oras: " + time + ". Dinhi sila mo-confirm.",
     pending: (service, time) => "Ang imong hangyo para sa " + service + (time ? " (" + time + ")" : "") + " naghulat pa sa kumpirmasyon sa clinic.",
@@ -165,7 +165,7 @@ const bookingMessages = {
   tl: {
     invalidDate: time => "Magkaiba ang araw at petsa. Anong petsa ang gagamitin natin para sa " + time + "?",
     pastTime: () => "Lumipas na ang oras na iyon. Anong ibang araw at oras ang puwede sa iyo?",
-    backupQuestion: () => "Puwede ang ibang oras sa parehong araw. I-type ang “Backup: 3 PM”, o mag-reply ng Oo kung unang pili mo lang ang ipapasa.",
+    backupQuestion: () => "Puwede ang ibang oras sa parehong araw. I-type ang “Backup:” at ibang oras, o mag-reply ng Oo kung unang pili mo lang ang ipapasa.",
     invalidBackup: () => "Pumili ng ibang oras na hindi pa lumilipas. Puwede sa parehong araw, o mag-reply ng Oo kung unang pili mo lang ang ipapasa.",
     changed: time => "Naipasa ko na sa clinic ang bago mong gustong oras: " + time + ". Dito sila magkukumpirma.",
     pending: (service, time) => "Naghihintay pa ng kumpirmasyon ng clinic ang request mo para sa " + service + (time ? " (" + time + ")" : "") + ".",
@@ -426,6 +426,34 @@ function clockMinutes(value) {
   const hourOfDay = clock === "noon" ? 12 : clock === "midnight" ? 0 :
     meridiem ? Number(hour) % 12 + (meridiem === "pm" ? 12 : 0) : Number(hour);
   return hourOfDay * 60 + Number(minute || 0);
+}
+
+// Use simple daily hours as an outer boundary. Leave varied schedules to the calendar.
+const dailyHoursPattern = new RegExp(
+  "^(?:open\\s+)?(?:(?:daily|every day),?\\s+)?(" + clockPattern + ")\\s*(?:to|[-–—])\\s*(" +
+  clockPattern + ")(?:\\s+(?:daily|every day))?(?:\\s+(?:cebu|manila|philippine|ph) time)?[.\\s]*$", "i"
+);
+
+function outsideClinicHours(hours, clock) {
+  const stated = typeof hours === "string" ? hours.trim().replace(/(\d)\.(?=[0-5]\d(?:\s|[-–—]|$))/g, "$1:") : "";
+  const range = stated.match(dailyHoursPattern);
+  const minutes = clockMinutes(clock);
+  if (!range || !Number.isFinite(minutes)) return null;
+  const [, opens, closes] = range;
+  const start = clockMinutes(opens);
+  const end = clockMinutes(closes);
+  return start < end && (minutes < start || minutes >= end) ? { opens, closes, tooLate: minutes >= end } : null;
+}
+
+function closedTimeReply(clock, range, language, retained = "") {
+  const { opens, closes, tooLate } = range;
+  const action = retained ? "Would you like to keep " + retained + " as your first choice, or try another time during opening hours?"
+    : tooLate ? "What earlier time would work for you?" : "What time after opening would work for you?";
+  if (language === "ceb") return "Sirado ang clinic sa " + clock + ". Abli kami gikan " + opens + " hangtod " + closes +
+    ". Unsang oras sulod sa among oras sa pag-abli ang angay nimo?";
+  if (language === "tl") return "Sarado ang clinic sa " + clock + ". Bukas kami mula " + opens + " hanggang " + closes +
+    ". Anong oras sa loob ng opening hours ang puwede sa iyo?";
+  return "The clinic is closed at " + clock + ". We’re open from " + opens + " to " + closes.replace(/\.$/, "") + ". " + action;
 }
 
 function serviceLabel(value) {
@@ -689,12 +717,20 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
             "That weekday and date don’t match, or the date is invalid. Which date should I use for " + requestedClock + "?"
         };
       }
+      const closed = outsideClinicHours(facts?.hours, requestedClock);
+      if (closed) {
+        return {
+          ...request, intent: "answer", bookingActive: true, requestedClock: "", requestedTime: "", backupRequestedTime: "",
+          replyLanguage, reply: closedTimeReply(requestedClock, closed, replyLanguage)
+        };
+      }
       request = { ...request, dayLabel: concreteDay, requestedTime: concreteDay + " at " + requestedClock };
     }
     const { requestedTime } = request;
     if (request.backupRequestedTime) {
       const [backupDay, backupClock] = request.backupRequestedTime.split(" at ");
-      if (dateAlreadyPassed({ dayLabel: backupDay, requestedClock: backupClock }, timeZone, received) ||
+      if (outsideClinicHours(facts?.hours, backupClock) ||
+          dateAlreadyPassed({ dayLabel: backupDay, requestedClock: backupClock }, timeZone, received) ||
           (backupDay === request.dayLabel && clockMinutes(backupClock) === clockMinutes(requestedClock))) {
         request = { ...request, backupRequestedTime: "" };
       }
@@ -812,17 +848,17 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
             (request.bookingFor ? patientName + "’s" : "your") + " " + request.service.toLowerCase() +
             ". Would you like me to send the request? Reply Yes."
           : summary + " " + next) +
-          " Want to add a backup first? Try “Backup: 4 PM” for the same day.";
+          " Want to add a backup first? Send “Backup:” followed by a different time.";
       const replies = {
         en: english,
         ceb: (backup ? "Nadugang na ang backup nimo: " + backup + "." : summary) +
           (automatic ? " Tubag og Oo aron ma-book ang unang bakanteng oras sa imong mga pili."
             : " Tubag og Oo aron ipadala sa clinic para ma-confirm.") +
-          (backup ? "" : " Naa kay laing oras? I-type ang “Backup: 4 PM” para sa samang adlaw."),
+          (backup ? "" : " Naa kay laing oras? I-type ang “Backup:” ug ang laing oras."),
         tl: (backup ? "Nadagdag na ang backup mo: " + backup + "." : summary) +
           (automatic ? " Mag-reply ng Oo para ma-book ang unang bakanteng oras sa mga pinili mo."
             : " Mag-reply ng Oo para maipasa sa clinic para makumpirma.") +
-          (backup ? "" : " May backup na oras ka? I-type ang “Backup: 4 PM” para sa parehong araw.")
+          (backup ? "" : " May backup na oras ka? I-type ang “Backup:” at ibang oras.")
       };
       return { ...request, intent: "answer", pendingAction: "review_booking_request", patientName,
         replyLanguage: language, reply: replies[language] || replies.en };
@@ -933,9 +969,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const backupQuestion = /\bbackup\b/i.test(message) &&
         (/\?+$/.test(message) || /^(?:can|could|what|how|why|is|i can['’]?t)\b/i.test(message));
       if (backupQuestion) {
-        if (previous.autoBookingOffered) return { ...previous, reply: "Yes, your backup can be a different time on the same day. Try “Backup: 3 PM”. " + continueReview };
+        if (previous.autoBookingOffered) return { ...previous, reply: "Yes, your backup can be a different time on the same day. Send “Backup:” followed by that time. " + continueReview };
         return { ...previous, reply: messages?.backupQuestion() || "Yes, your backup can be a different time on the same day. " +
-          "Try “Backup: 3 PM” or reply Yes to send just your first choice." };
+          "Send “Backup:” followed by that time, or reply Yes to send just your first choice." };
       }
       if (/^backup\b/i.test(message)) {
         const proposal = message.replace(/^backup(?: time)?\s*[:,-]?\s*/i, "").replace(/[.!]+$/, "");
@@ -950,7 +986,21 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           return { ...previous, reply: messages?.invalidBackup() || "Choose a different future time. It can be on the same day. " +
             "You can also reply Yes to send just your first choice." };
         }
+        const closed = outsideClinicHours(facts?.hours, requestedClock);
+        if (closed) return { ...previous, reply: closedTimeReply(requestedClock, closed, previous.replyLanguage, previous.requestedClock) };
         return finalizeIntake({ ...previous, backupRequestedTime: dayLabel + " at " + requestedClock }, previous.replyLanguage);
+      }
+      if (!serviceQuestion) {
+        const instead = new RegExp("^(?:(?:ah|oh|actually|by the way)[,\\s]+)*(?:(?:can|could) (?:i|we) (?:do|come in for|have) ([^?]+?) at |(?:at )?)(" +
+          clockPattern + ")\\s+instead[.!?\\s]*$", "i").exec(message);
+        const changedClock = explicitChangedClock(message, timeZone) ||
+          (instead && (!instead[1] || mentionsService(instead[1], previous.service)) ? instead[2] : "") ||
+          bookingReply(message, timeZone).requestedClock;
+        if (changedClock) {
+          const closed = outsideClinicHours(facts?.hours, changedClock);
+          if (closed) return { ...previous, reply: closedTimeReply(changedClock, closed, previous.replyLanguage, previous.requestedClock) };
+          return finalizeIntake({ ...previous, requestedClock: changedClock }, previous.replyLanguage);
+        }
       }
     }
     if (needsReview && /^reschedule[.!\s]*$/i.test(text.trim()) &&
