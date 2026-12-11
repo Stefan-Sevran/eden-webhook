@@ -1307,7 +1307,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.6"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.7"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -2054,5 +2054,54 @@ test("Harborlight handles a later time outside the saved hours without losing an
     assert.equal(reserved.backup, null);
   } finally {
     clock.now = timestamp + 1000;
+  }
+});
+
+test("Harborlight replay separates walk-ins, checks the revised Monday, and accepts natural consent", async () => {
+  for (const consent of ["Yep please", "Yep, please!", "Yes for chrissake i said yes, let us book"]) {
+    const f = fixture(null, null, () => ({ intent: "booking", service: "cleaning", requestedDay: "Monday",
+      requestedClock: "6 pm", replyLanguage: "en", reply: "You can drop by at 4!" }));
+    f.route.status = "connected";
+    f.route.location.timezone = "Asia/Manila";
+    f.route.location.messenger_facts = { services: "Cleaning", bookingMode: "requests",
+      hours: "Open daily, 10:00 a.m.–5:00 p.m. Cebu time.",
+      bookingRules: "Message us for a preferred date and time. Walk-ins for consultations and cleaning are accepted daily 10 a.m.–3 p.m., subject to availability. Online rescheduling closes 24 hours before the visit." };
+    const attempts = [];
+    f.ledger.messengerAutoBookingAvailable = async () => true;
+    f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+    f.ledger.reserveMessengerAutoBooking = async (_route, key, _turn, _details, primary) => {
+      attempts.push(primary);
+      return { status: "booked", starts_at: "2026-12-14T08:00:00Z", timezone: "Asia/Manila",
+        reference: key.slice(0, 12), version: clock.now };
+    };
+    const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+    const messenger = f.make({ automaticBooking: true, freshTestThread,
+      pages: new Map([[pageId, { ...page, selfService: true }]]) });
+    const start = Date.parse("2026-12-11T10:35:00Z");
+    let index = 0;
+    async function say(message) {
+      clock.now = start + index * 100;
+      await messenger.processPayload(payload("revised-Monday-" + index++, message, clock.now));
+      return f.sends.at(-1).message.text;
+    }
+    try {
+      assert.match(await say("Hey, when you open today? Can i drop by?"), /^Hey!.*5:00 p\.m.*walk-ins.*3 p\.m/i);
+      assert.match(await say("I can drop by at 4 today?"), /walk-ins wrap up at 3 p\.m/i);
+      assert.match(await say("So you got dropin around 4 pm? Maybe i drop by at 15.30"), /Neither of those times/);
+      assert.equal(f.modelInputs.length, 0);
+      assert.match(await say("Or maybe I can book Cleaning on Monday at 6 pm instead"), /closed at 6 pm/i);
+      assert.match(await say("Ok, 5 pm on monday"), /5:00 p\.m.*when we close.*earlier/i);
+      assert.match(await say("Ok, 4 pm can work"), /did you mean Monday, December 14 at 4 pm/i);
+      assert.match(await say("Yep"), /full name/);
+      assert.match(await say("Doris Decker"), /^Cleaning · Monday, December 14, 2026 at 4 pm · Doris Decker\. Would you like/i);
+      assert.match(await say("Okay"), /Should I go ahead/);
+      assert.match(await say("Okay"), /Would you like me to book that time for you/);
+      assert.deepEqual(attempts, []);
+      assert.equal(f.cases.size, 0);
+      assert.match(await say(consent), /You’re booked.*4:00 PM/);
+      assert.deepEqual(attempts, ["2026-12-14T16:00:00"]);
+    } finally {
+      clock.now = timestamp + 1000;
+    }
   }
 });
