@@ -2100,6 +2100,40 @@ test("Harborlight handles a later time outside the saved hours without losing an
   }
 });
 
+test("keeps a corrected morning time and the active intake through an older appointment reminder", async () => {
+  const f = fixture(null, null, () => ({ intent: "booking", service: "Cleaning", reply: "I can help.", replyLanguage: "en" }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Cleaning", hours: "Open daily 10:00 to 17:00", bookingMode: "requests" };
+  f.ledger.claimMessengerDelivery = async () => ({ account_id: accountId, location_id: locationId, page_id: pageId,
+    sender_id: sender, event_key: "a".repeat(64), version: timestamp, kind: "reminder", service: "braces",
+    appointment_at: "2026-12-15T06:00:00Z", timezone: "Asia/Manila" });
+  f.ledger.messengerDeliveryStillDue = async () => true;
+  f.ledger.resolveMessengerDelivery = async (_, state) => assert.equal(state, "sent");
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]),
+    resolveSelfServicePage: async () => ({ ...page, selfService: true }), getStoredPageToken: async () => "page-key" });
+  try {
+    clock.now = Date.parse("2026-12-13T06:00:00Z");
+    let turn = 0;
+    async function say(text) {
+      await messenger.processPayload(payload("corrected-morning-" + turn++, text, ++clock.now));
+      return f.sends.at(-1).message.text;
+    }
+    await say("Can I book a cleaning?");
+    assert.match(await say("Tuesday at 10"), /Did you mean 10:00 AM on Tuesday, December 15, 2026/);
+    assert.match(await say("10 pm"), /closed at 10 pm/i);
+    assert.match(await say("Oh, I meant 10 am"), /full name/);
+    const draft = [...f.turns.values()].at(-1);
+    await messenger.deliverAppointment(locationId, "2026-12-01T00:00:00Z");
+    assert.match(f.sends.at(-1).message.text, /braces appointment/);
+    assert.equal([...f.turns.values()].at(-1), draft);
+    assert.match(await say("Eden Morning Test"), /^Cleaning · Tuesday, December 15, 2026 at 10 am · Eden Morning Test/i);
+    assert.equal(f.cases.size, 0);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
 test("Harborlight replay separates walk-ins, checks the revised Monday, and accepts natural consent", async () => {
   for (const consent of ["Yep please", "Yep, please!", "Yes for chrissake i said yes, let us book", "Heck yeah!"]) {
     const f = fixture(null, null, () => ({ intent: "booking", service: "cleaning", requestedDay: "Monday",

@@ -866,6 +866,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
   async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false, locationId) {
     const needsReview = page.selfService && !calendarGuidance;
     const message = text.trim();
+    const correctedTime = message.replace(/^(?:(?:oh|ah|no|sorry|actually)[,\s]+)?(?:i meant|i said|make it|change it to|move it to|it should be)[,\s]+/i, "");
     if (needsReview && thanksAcknowledgment.test(message)) {
       const replies = { en: "You’re welcome.", ceb: "Walay sapayan.", tl: "Walang anuman." };
       const language = /\bpo[.!…\s]*$/i.test(message) ? "tl" : previous?.replyLanguage;
@@ -1035,7 +1036,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
     }
     if (needsReview && previous?.revisingClosedTime && !serviceQuestion) {
-      const revised = message.replace(/^(?:ok(?:ay)?|sure|how about)[,\s]+/i, "")
+      const revised = correctedTime.replace(/^(?:ok(?:ay)?|sure|how about)[,\s]+/i, "")
         .replace(/\s+(?:can work|works(?: for me)?|is fine|please)[.!?]*$/i, "").trim();
       const timeFirst = new RegExp("^(" + clockPattern + ")\\s+on\\s+(" + dayPattern + ")[.!?]*$", "i").exec(revised);
       const preference = timeFirst ? {requestedClock: timeFirst[1], requestedDay: timeFirst[2]} : bookingReply(revised, timeZone);
@@ -1306,6 +1307,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       };
     }
     const pendingClock = previous?.pendingAction === "clarify_booking_clock" && previous.clockToConfirm;
+    const suggestedPeriod = clock => outsideClinicHours(facts?.hours, clock + " PM") &&
+      !outsideClinicHours(facts?.hours, clock + " AM") ? "AM" : "PM";
     const pairedClock = needsReview && !serviceQuestion &&
       (previous?.bookingActive || previous?.service) && message.match(informalDayAndClock);
     if (pairedClock) {
@@ -1319,10 +1322,11 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
       const uncertainClock = clarifyingClock(clock);
       if (date && uncertainClock) {
+        const period = suggestedPeriod(uncertainClock);
         return { ...previous, intent: "answer", bookingActive: true, requestedDay: date,
           dayAnchor: received, dayLabel: date, requestedClock: "", requestedTime: date, flexibility: "",
-          pendingAction: "clarify_booking_clock", clockToConfirm: uncertainClock, clockNeedsMeridiem: false,
-          reply: "Did you mean " + uncertainClock + " PM on " + date + "?" };
+          pendingAction: "clarify_booking_clock", clockToConfirm: uncertainClock, clockSuggestedPeriod: period,
+          clockNeedsMeridiem: false, reply: "Did you mean " + uncertainClock + " " + period + " on " + date + "?" };
       }
     }
     if (previous?.bookingActive && !previous.requestedClock && previous.requestedDay) {
@@ -1330,17 +1334,19 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const date = concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
       if (date && uncertainClock) {
         const repeated = pendingClock === uncertainClock;
+        const period = suggestedPeriod(uncertainClock);
         const reply = repeated
           ? "For " + date + ", is that " + uncertainClock + " PM or " + uncertainClock + " AM?"
-          : "Did you mean " + uncertainClock + " PM on " + date + "?";
+          : "Did you mean " + uncertainClock + " " + period + " on " + date + "?";
         return { ...previous, intent: "answer", pendingAction: "clarify_booking_clock",
-          clockToConfirm: uncertainClock, clockNeedsMeridiem: repeated, requestedTime: date, reply };
+          clockToConfirm: uncertainClock, clockSuggestedPeriod: period, clockNeedsMeridiem: repeated, requestedTime: date, reply };
       }
-      const answer = bookingReply(text, timeZone);
+      const answer = bookingReply(correctedTime, timeZone);
       const meridiem = text.trim().match(/^([ap])\.?m\.?[.!]?$/i)?.[1]?.toUpperCase();
       const confirmedClock = pendingClock && (answer.requestedClock ||
         (meridiem ? pendingClock + " " + meridiem + "M" :
-          !previous.clockNeedsMeridiem && agreesToSuggestedTime.test(message) ? pendingClock + " PM" : ""));
+          !previous.clockNeedsMeridiem && agreesToSuggestedTime.test(message)
+            ? pendingClock + " " + (previous.clockSuggestedPeriod || "PM") : ""));
       if (date && confirmedClock) {
         const request = { ...previous, bookingActive: true,
           requestedDay: date, dayLabel: date, dayAnchor: received, requestedClock: confirmedClock,
