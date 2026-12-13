@@ -75,9 +75,15 @@ const clearBookingConsent = /^(?:(?:oh|ah)[,\s]+)?(?:(?:yeps*|yeah+|yeh|yup+|yes
 const bookingObjection = /\b(?:no|not|don['’]t|can['’]t|cannot|maybe|unless|if|instead|hold off)\b/i;
 const backupDetails = /\b(?:add (?:a |my )?)?(?:backup|reserve)(?: (?:time|slot))?(?:\s*(?::|,|-)\s*|\s+(?:(?:at|for|on|is)\s+)?)(?=\d|noon\b|midnight\b|same day\b|(?:sun|mon|tue|wed|thu|fri|sat|tomorrow|today|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\b)/i;
 
-function reviewConsent(text, primaryClock, proposedBackup = false) {
+const confirmsConsultationOnly = /^(?:(?:yes|yeah|yeh|yeps*|yup)(?:[,\s]+ok(?:ay)?)?[,\s]+)?(?:but\s+)?(?:(?:it(?:['’]s| is)|that(?:['’]s| is)|this(?:['’]s| is)|i (?:only|just) want)\s+)?(?:(?:just|only)\s+)?(?:a\s+)?consult(?:ation|ing)?(?:\s+only)?(?:[,\s]+right)?[.?!\s]*$/i;
+const consultationLabel = /^(?:dental )?consult(?:ation|ing)$/i;
+const directBookingQuestion = /\b(?:can|could|may) (?:i|we) (?:book|confirm)\b[^.!?]*\b(?:directly|with you|here (?:on|in) messenger)\b[^.!?]*\?/i;
+
+function reviewConsent(text, primaryClock, proposedBackup = false, service = "") {
   const message = text.trim();
   if (approveNewRequest.test(message) || clearBookingConsent.test(message)) return true;
+  if (/^(?:(?:yes|yeah|yeh|yeps*|yup)[,\s]+(?:ok(?:ay)?|go ahead|that works(?: for me)?|sounds good)|sure|go for it|sounds good)(?:,? please)?[.!\s]*$/i.test(message)) return true;
+  if (consultationLabel.test(service) && /^(?:yes|yeah|yeh|yeps*|yup)\b/i.test(message) && confirmsConsultationOnly.test(message)) return true;
   if (bookingObjection.test(message)) return false;
   if (/^yes\b[^?]*\bi (?:already )?said yes[,\s]+let(?:['’]s| us) book[.!\s]*$/i.test(message) &&
       !clockMention.test(message) && !/\b(?:but|wait|different|change|earlier|later)\b/i.test(message)) return true;
@@ -1058,6 +1064,26 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     if (needsReview && previous?.pendingAction === "review_booking_request") {
       const message = text.trim();
       const messages = bookingMessages[previous.replyLanguage];
+      if (confirmsConsultationOnly.test(message) && !consultationLabel.test(previous.service)) {
+        const amended = await finalizeIntake({ ...previous, service: "Consultation",
+          serviceNeedsCheck: typeof facts?.services !== "string" ||
+            !/^\s*(?:[•*-]\s*)?(?:dental )?consultation\s*(?=[:—–-]|$)/im.test(facts.services),
+          backupRequestedTime: "", checkAvailability: false }, previous.replyLanguage);
+        if (amended.pendingAction !== "review_booking_request") return amended;
+        const topic = /^braces$/i.test(previous.service) ? " about braces" : "";
+        const next = amended.autoBookingOffered ? "I can check that slot and book it here if it’s free. Shall I go ahead?"
+          : "Would you like me to ask the clinic to confirm that time?";
+        return { ...amended, reply: "Of course, just a consultation" + topic + " at " + amended.requestedTime + ". " + next };
+      }
+      if (directBookingQuestion.test(message)) {
+        const label = previous.service?.toLowerCase() || "this visit";
+        const explanation = previous.autoBookingOffered
+          ? "Yes, I can book your " + label + " here if the slot is free."
+          : "I can send your request for " + label + " here. The clinic will confirm the time.";
+        const question = previous.reply?.endsWith("Shall I go ahead with that time?")
+          ? "Would you like me to go ahead?" : "Shall I go ahead with that time?";
+        return { ...previous, reply: explanation + " " + question };
+      }
       const continueReview = previous.autoBookingOffered
         ? "Would you like me to book your first available choice?"
         : "Would you like me to send the request?";
@@ -1102,7 +1128,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const primaryText = backupMarker ? message.slice(0, backupMarker.index) : message;
       const changesDay = [...primaryText.matchAll(dayMention)].some(([, date]) =>
         concreteChangeDay(date, timeZone, received) !== primaryDay);
-      confirmedReview = !changesDay && reviewConsent(message, previous.requestedClock, Boolean(reviewBackup?.time));
+      confirmedReview = !changesDay && reviewConsent(message, previous.requestedClock, Boolean(reviewBackup?.time), previous.service);
       if (reviewBackup?.closed) return { ...previous,
         reply: closedTimeReply(reviewBackup.clock, reviewBackup.closed, previous.replyLanguage, previous.requestedClock) };
       if (reviewBackup?.reply) return { ...previous, reply: reviewBackup.reply };
@@ -1160,7 +1186,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           "The clinic will confirm here in Messenger.")) + backupOffer };
     }
     if (needsReview && previous?.pendingAction === "review_booking_request" &&
-        /^(?:ok(?:ay)?|sure|alright|right|yes|yeps*|yeah|yeh|yup)(?:,? please)?[.!?\s]*$/i.test(message)) {
+        /^(?:ok(?:ay)?|sure|alright|right|yes|yeps*|yeah|yeh|yup)\b/i.test(message) && !serviceQuestion &&
+        !/\b(?:no|not|don['’]t|wait|stop|cancel|change|hold|another|instead|if|unless|when|where|what|how|why|which|price|cost)\b/i.test(message) &&
+        [...message.matchAll(dayMention)].length === 0 && !clockMention.test(message)) {
       const followups = previous.autoBookingOffered ? ["Should I go ahead with that time if it’s free?", "Would you like me to book that time for you?"] :
         ["Should I go ahead and send that request?", "Would you like the clinic to check that time for you?"];
       return { ...previous, reply: followups[previous.reply === followups[0] ? 1 : 0] };
@@ -1455,6 +1483,7 @@ When the visitor gives several booking details together, acknowledge what they s
 ${explainProcedures ? 'For a general treatment question, you may briefly explain what a common procedure usually involves in plain language. Distinguish general information from what this clinic offers. Use approved facts for prices, services, hours and policies. Never assess a specific patient’s symptoms or advise them which treatment they need. Offer to help arrange a consultation if the visitor wants one.' : ''}
 
 Return JSON with intent (answer, booking, or handoff), reply, handoffReason (clinical, staff_requested, existing_appointment, service_verification, or other), bookingIntent (true when the visitor has asked to make a new booking and is still giving details), service, serviceSelected, serviceNeedsCheck, requestedDay, requestedClock, flexibility, and replyLanguage (en, tl, or ceb). Use answer while clarifying or answering questions. Use booking when the visitor clearly wants a request submitted and has provided the service and a specific day/date and exact clock time, or explicitly authorizes a flexible request. If their preferred time has already passed, ask for a new preference. Do not treat an availability question as consent by itself. The clinic team confirms the appointment.
+Distinguish the appointment the patient wants from the treatment they want to discuss. When the patient explicitly selects a consultation about braces or another treatment, use Consultation as the service and set serviceSelected to true. A question about braces alone does not select a braces procedure. A free walk-in consultation offer does not establish the price of a scheduled consultation. When a patient asks a question during booking review, answer it directly and ask only for whatever approval or detail is still missing.
 Service is the appointment the visitor wants now. If they explicitly ask to schedule a consultation to discuss braces, use consultation as the service rather than braces treatment. Keep priorService until they clearly request or choose another specific service in their own words. Set serviceSelected to true only if they name and choose that service in this message. A time, a generic yes, or a question about an alternative does not choose a different service. When a service is absent from approved facts, set serviceNeedsCheck to true, say you can check with the team, and keep the original service. Don't assume the clinic doesn't offer it. If they want to come in, use answer while collecting their preferred day and exact time. Service verification alone must keep the conversation open while appointment details are missing. For “Could I come in for a cleaning Thursday afternoon?” when cleaning is unlisted, a good reply is “We can take it at your pace. I can ask the team about a cleaning. What time Thursday afternoon works for you?” Carry Thursday forward after they give the clock time. Once the request is complete, use booking so the server can route it for staff verification. Reserve handoffReason service_verification for an appointment request about an unlisted service. Use handoff for specific clinical concerns and explicit requests for a person. General questions about services, hours, prices and policies should be answered with approved facts. If a general detail is missing, say exactly what you cannot quote or verify. A question about a service’s price range, number of visits or treatment timeline is informational, even if the visitor mentions visits. Do not ask for a date or time for an informational question without a separate request to schedule. When an informational detail is missing, name the missing detail. Do not offer to ask the team, gather details, or get back to the visitor unless they ask for staff help or explicitly want to submit a visit request. Offer alternatives only when asked and keep any alternative out of the service field until they choose it.
 For requestedDay and requestedClock, quote the visitor's words as separate fields, for example "Thursday, November 19" and "3:15 PM". Read the recent exchanges and priorPreference together. Carry forward the known details if they still apply. The latest correction wins. If they supply a time after you asked for one, keep their earlier day. Never ask for a day or time they already gave. Quote day and time only, excluding names and other private details. Keep the year exactly as supplied. Treat “day after tomorrow” as a single phrase and keep it verbatim. If someone says “2 o’clock,” ask whether they mean 2 PM on the full calendar date instead of asking for the time again. Leave AM or PM out until the visitor confirms it. Use flexibility only for a direct statement like "I'm flexible", "any time works", or "any day next week, in the afternoon" during a booking request. Preserve the stated window. A window alone without an active request is a preference, not consent. If asked which dates or times are available and you have no authoritative calendar result, say the team confirms available times. Do not substitute another request for the same detail. If the date, time zone or time is ambiguous or the visitor named a different time zone, ask what clinic-local date and time they prefer. Treat "next Thursday" and similar phrases as ambiguous until the visitor specifies the calendar date. Return empty strings for unknown or withdrawn details. The message arrived at ${new Date(received).toISOString()}. The clinic time zone is ${timeZone || "unspecified"}.
 If an open staff inquiry is already recorded, avoid promising another handoff. Answer any safe general part of the new question first. Say what a dentist or clinic member would need to verify for this visitor. Use a short status update only if asked for status or a person. ${page.selfService && !calendarGuidance ? "For this clinic, collect one preferred calendar date and exact time before filing a booking request. If the visitor gives a flexible window, acknowledge it and help them narrow to one preference. If they ask for availability, explain that the clinic confirms times unless you have a calendar result." : ""}
@@ -1499,7 +1528,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const proposedService = typeof draft.service === "string" ? draft.service.trim().slice(0, 100) : "";
       const priorService = previous?.service || "";
       const differentService = priorService && proposedService && serviceLabel(priorService) !== serviceLabel(proposedService);
-      const serviceChanged = differentService && draft.serviceSelected === true && mentionsService(text, proposedService);
+      const explicitlySelectedConsultation = consultationLabel.test(proposedService) &&
+        /\b(?:book|schedule|arrange)\s+(?:just\s+)?(?:an?\s+)?consult(?:ation|ing)?\b/i.test(text);
+      const serviceChanged = differentService && draft.serviceSelected === true &&
+        (explicitlySelectedConsultation || mentionsService(text, proposedService));
       const service = priorService && !serviceChanged ? priorService : proposedService;
       const serviceNeedsCheck = Boolean(service && (draft.serviceNeedsCheck === true ||
         (!serviceChanged && previous?.serviceNeedsCheck === true) ||
@@ -1510,6 +1542,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         return factsFallback();
       }
       draft.reply = draft.reply.trim().slice(0, 900).replace(/!+$/, ".");
+      if (needsReview && previous?.pendingAction === "review_booking_request" && draft.reply === previous.reply) {
+        const question = previous.autoBookingOffered ? "Should I check that time and book it if it’s free?" :
+          "Should I ask the clinic to confirm that time?";
+        return { ...previous, reply: "I still have your details. " + question };
+      }
       if (asksAboutInsurance) {
         draft.bookingIntent = draft.bookingIntent || draft.intent === "booking";
         draft.intent = "answer";
@@ -1916,7 +1953,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         }
         const shouldReserve = canAutoBook && draft.intent === "booking" && draft.tryAutoBooking === true &&
           context?.pendingAction === "review_booking_request" &&
-          reviewConsent(message.text, context.requestedClock, Boolean(draft.backupRequestedTime));
+          reviewConsent(message.text, context.requestedClock, Boolean(draft.backupRequestedTime), context.service);
         if (shouldReserve) {
           const primary = localAppointmentTime(draft.requestedTime);
           const backup = localAppointmentTime(draft.backupRequestedTime);

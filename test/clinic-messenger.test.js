@@ -1841,6 +1841,46 @@ test("one natural confirmation can include the reviewed time and a backup", asyn
   }
 });
 
+test("a braces inquiry can become an automatic consultation without booking the wrong service", async () => {
+  const attempts = [];
+  const f = fixture(null, null, () => ({ intent: "booking", service: "braces", requestedDay: "Tuesday",
+    requestedClock: "2:00 PM", replyLanguage: "en", reply: "I can help." }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Consultation: ₱500.\n• Braces — free consultation dropin", bookingMode: "requests" };
+  f.ledger.messengerAutoBookingAvailable = async (_id, service) => service === "Consultation";
+  f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+  f.ledger.reserveMessengerAutoBooking = async (_route, key, _turn, details, primary) => {
+    attempts.push({ details, primary });
+    return { status: "booked", starts_at: "2026-12-15T06:00:00Z", timezone: "Asia/Manila",
+      reference: key.slice(0, 12), version: clock.now };
+  };
+  const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+  const messenger = f.make({ automaticBooking: true, freshTestThread,
+    pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  const start = Date.parse("2026-12-13T04:00:00Z");
+  let index = 0;
+  async function say(message) {
+    clock.now = start + index * 100;
+    await messenger.processPayload(payload("consultation-review-" + index++, message, clock.now));
+    return f.sends.at(-1).message.text;
+  }
+  try {
+    assert.match(await say("Can I book braces on Tuesday at 2:00 PM? My name is Eric Diaz."), /^Braces ·/);
+    assert.match(await say("Yes, or can i book it directly with you now?"), /clinic will confirm/);
+    assert.match(await say("Yes ok, but it is just consultation, right?"), /just a consultation about braces.*book it here/i);
+    assert.deepEqual(attempts, []);
+    assert.equal(f.cases.size, 0);
+    assert.match(await say("Yes ok, but it is just consultation, right?"), /You’re booked for consultation/i);
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].details.service, "Consultation");
+    assert.equal(attempts[0].details.patientName, "Eric Diaz");
+    assert.equal(attempts[0].primary, "2026-12-15T14:00:00");
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
 test("a backup sent after a staff request never retries automatic booking", async () => {
   const f = fixture(null, null, ({ message }) => message === "Can you check?"
     ? new Response(null, { status: 503 })
