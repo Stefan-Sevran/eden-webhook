@@ -2313,8 +2313,7 @@ async function exerciseServiceRegressions(t, liveKey = "") {
             requestedDay: "Tuesday", requestedClock: "2 PM", replyLanguage: "en" };
         }
         if (message === scenario.ambiguous?.text) {
-          return { intent: "answer", reply: "Did you mean " + scenario.ambiguous.choices.join(" or ") + "?",
-            replyLanguage: "en" };
+          assert.fail("The booking handler should clarify the shared service label before asking the model");
         }
         return { intent: "booking", reply: "I can help with that.", service: scenario.service,
           serviceSelected: true, requestedDay: "Tuesday, November 10", requestedClock: "2 PM", replyLanguage: "en" };
@@ -2348,8 +2347,11 @@ async function exerciseServiceRegressions(t, liveKey = "") {
       try {
         if (scenario.ambiguous) {
           const clarification = await say(scenario.ambiguous.text);
-          for (const choice of scenario.ambiguous.choices) assert.ok(clarification.toLowerCase().includes(choice.toLowerCase()));
+          for (const choice of scenario.ambiguous.choices) {
+            assert.ok(clarification.toLowerCase().includes(choice.toLowerCase()), clarification);
+          }
           assert.match(clarification, /\?/);
+          assert.match(await say("Yes"), /Which should I put on the request/i);
           assert.equal(f.cases.size, 0);
         }
 

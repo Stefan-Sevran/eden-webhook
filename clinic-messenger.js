@@ -576,6 +576,30 @@ function mentionsService(text, service) {
   return new RegExp("(?<![\\p{L}\\p{N}])" + escaped + "s?(?![\\p{L}\\p{N}])", "u").test(serviceLabel(text));
 }
 
+function ambiguousBookingServices(message, facts) {
+  const request = directBookingRequest.exec(message);
+  if (!request || typeof facts?.services !== "string") return [];
+  const subject = message.slice(request.index + request[0].length).trim()
+    .replace(/^(?:(?:me|us)\s+)?(?:(?:a|an|the)\s+)?/i, "")
+    .split(/\s+(?:on|at|for)\s+|[.!?,]/, 1)[0].trim();
+  const generic = subject.replace(/\s+(?:treatment|procedure|appointment|service|session|visit)$/i, "");
+  if (!/^[\p{L}][\p{L}\p{N} -]{1,70}$/u.test(generic)) return [];
+
+  const choices = new Map();
+  const selected = serviceLabel(subject).replace(/^(?:dental|teeth) (?=cleaning$)/, "");
+  for (const line of facts.services.split(/\r?\n/)) {
+    const entry = line.trim().replace(/^[•*-]\s+/, "");
+    const label = entry.split(/[:：]|\s+[—–-]\s+|\s+(?:[₱฿€£$]\s*|(?:PHP|THB|USD)\s*)\d/, 1)[0].trim();
+    const key = serviceLabel(label);
+    if (key === selected || key === serviceLabel(subject)) return [];
+    if (label && label.length <= 100 && mentionsService(label, generic)) {
+      choices.set(key, label);
+    }
+  }
+  if (choices.size < 2) return [];
+  return [...choices.values()].slice(0, 4);
+}
+
 function parseClinicPages(raw, edenPageId) {
   if (!raw) return new Map();
   const config = JSON.parse(raw);
@@ -1036,6 +1060,21 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { ...draft, intent: "answer", pendingAction: "booking_patient_name", replyLanguage: language,
         reply: acknowledgment + question };
     };
+    if (needsReview && !serviceQuestion && !requestsPerson.test(message)) {
+      const choices = ambiguousBookingServices(message, facts);
+      if (choices.length) {
+        const list = new Intl.ListFormat("en", { type: "disjunction" }).format(choices);
+        return { ...bookingPreference({}, message, previous, timeZone, received, true, {}),
+          intent: "answer", bookingActive: true, pendingAction: "choose_booking_service", service: "",
+          bookingServiceChoices: choices, patientName: statedPatientName(message), replyLanguage: "en",
+          reply: "Which service would you like to book: " + list + "?" };
+      }
+      if (previous?.pendingAction === "choose_booking_service" && agreesToSuggestedTime.test(message)) {
+        const list = new Intl.ListFormat("en", { type: "disjunction" }).format(previous.bookingServiceChoices || []);
+        return { ...previous, intent: "answer",
+          reply: list ? "Which should I put on the request: " + list + "?" : "Which service should I put on the request?" };
+      }
+    }
     if (needsReview && previous?.pendingAction === "confirm_revised_booking_date") {
       if (agreesToSuggestedTime.test(message) || reviewConsent(message, previous.requestedClock)) {
         return finalizeIntake({ ...previous, requestedDay: previous.dayLabel }, previous.replyLanguage);
