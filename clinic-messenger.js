@@ -593,20 +593,38 @@ function savedPriceReply(message, facts) {
   return label + ": " + details.trim().replace(/[.!?]*$/, ".");
 }
 
-function ambiguousBookingServices(message, facts) {
+function requestedBookingService(message) {
   const request = directBookingRequest.exec(message);
-  if (!request || typeof facts?.services !== "string") return [];
-  const subject = message.slice(request.index + request[0].length).trim()
+  if (!request) return "";
+  return message.slice(request.index + request[0].length).trim()
     .replace(/^(?:(?:me|us)\s+)?(?:(?:a|an|the)\s+)?/i, "")
     .split(/\s+(?:on|at|for)\s+|[.!?,]/, 1)[0].trim();
+}
+
+function approvedBookingService(message, facts) {
+  const subject = requestedBookingService(message);
+  if (!subject || typeof facts?.services !== "string") return "";
+  const key = serviceLabel(subject).replace(/\babdomen(?= ultrasound$)/, "abdominal");
+  const names = new Set(facts.services.split(/\r?\n/).map(approvedServiceName)
+    .filter(label => label.length <= 100 && serviceLabel(label) === key));
+  return names.size === 1 ? [...names][0] : "";
+}
+
+function approvedServiceName(line) {
+  return line.trim().replace(/^[•*-]\s+/, "")
+    .split(/[:：]|\s+[—–-]\s+|\s+(?:[₱฿€£$]\s*|(?:PHP|THB|USD)\s*)\d/, 1)[0].trim();
+}
+
+function ambiguousBookingServices(message, facts) {
+  const subject = requestedBookingService(message);
+  if (!subject || typeof facts?.services !== "string") return [];
   const generic = subject.replace(/\s+(?:treatment|procedure|appointment|service|session|visit)$/i, "");
   if (!/^[\p{L}][\p{L}\p{N} -]{1,70}$/u.test(generic)) return [];
 
   const choices = new Map();
   const selected = serviceLabel(subject).replace(/^(?:dental|teeth) (?=cleaning$)/, "");
   for (const line of facts.services.split(/\r?\n/)) {
-    const entry = line.trim().replace(/^[•*-]\s+/, "");
-    const label = entry.split(/[:：]|\s+[—–-]\s+|\s+(?:[₱฿€£$]\s*|(?:PHP|THB|USD)\s*)\d/, 1)[0].trim();
+    const label = approvedServiceName(line);
     const key = serviceLabel(label);
     if (key === selected || key === serviceLabel(subject)) return [];
     if (label && label.length <= 100 && mentionsService(label, generic)) {
@@ -1631,15 +1649,18 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       const data = await result.json();
       const draft = JSON.parse(data.choices?.[0]?.message?.content || "");
-      const proposedService = typeof draft.service === "string" ? draft.service.trim().slice(0, 100) : "";
+      const modelService = typeof draft.service === "string" ? draft.service.trim().slice(0, 100) : "";
+      const approvedSelection = needsReview && !submitted && !serviceQuestion ? approvedBookingService(text, facts) : "";
+      const selectedService = serviceLabel(approvedSelection) !== serviceLabel(modelService) ? approvedSelection : "";
+      const proposedService = selectedService || modelService;
       const priorService = previous?.service || "";
       const differentService = priorService && proposedService && serviceLabel(priorService) !== serviceLabel(proposedService);
       const explicitlySelectedConsultation = consultationLabel.test(proposedService) &&
         /\b(?:book|schedule|arrange)\s+(?:just\s+)?(?:an?\s+)?consult(?:ation|ing)?\b/i.test(text);
-      const serviceChanged = differentService && draft.serviceSelected === true &&
-        (explicitlySelectedConsultation || mentionsService(text, proposedService));
+      const serviceChanged = differentService && (Boolean(selectedService) || (draft.serviceSelected === true &&
+        (explicitlySelectedConsultation || mentionsService(text, proposedService))));
       const service = priorService && !serviceChanged ? priorService : proposedService;
-      const serviceNeedsCheck = Boolean(service && (draft.serviceNeedsCheck === true ||
+      const serviceNeedsCheck = Boolean(service && !selectedService && (draft.serviceNeedsCheck === true ||
         (!serviceChanged && previous?.serviceNeedsCheck === true) ||
         (typeof facts?.services === "string" && facts.services.trim() && !mentionsService(facts.services, service))));
       const answerServiceQuestion = serviceQuestion && !requestsPerson.test(text) && draft.handoffReason !== "clinical";

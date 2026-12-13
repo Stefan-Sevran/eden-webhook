@@ -2262,6 +2262,7 @@ const serviceRegressionClinics = [
     otherPrice: /2,?800/,
     requestedService: "abdomen ultrasound",
     service: "Abdominal ultrasound",
+    modelService: "Ultrasound",
     ambiguous: {
       text: "Please book an ultrasound on Tuesday at 2 PM.",
       choices: ["Abdominal ultrasound", "Pelvic ultrasound"]
@@ -2317,7 +2318,7 @@ async function exerciseServiceRegressions(t, liveKey = "") {
         if (message === scenario.ambiguous?.text) {
           assert.fail("The booking handler should clarify the shared service label before asking the model");
         }
-        return { intent: "booking", reply: "I can help with that.", service: scenario.service,
+        return { intent: "booking", reply: "I can help with that.", service: scenario.modelService || scenario.service,
           serviceSelected: true, requestedDay: "Tuesday, November 10", requestedClock: "2 PM", replyLanguage: "en" };
       });
       f.route.status = "connected";
