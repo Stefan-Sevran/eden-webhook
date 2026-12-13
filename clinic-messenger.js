@@ -576,6 +576,23 @@ function mentionsService(text, service) {
   return new RegExp("(?<![\\p{L}\\p{N}])" + escaped + "s?(?![\\p{L}\\p{N}])", "u").test(serviceLabel(text));
 }
 
+function savedPriceReply(message, facts) {
+  const question = /^how much (?:for|is) (?:a |an |the )?([^?!.\n]+?)(?: if (?:i|we) come (.+?))?[?.!]*$/i.exec(message);
+  if (!question || typeof facts?.services !== "string") return "";
+  const [, subject, when] = question;
+  if (when && ![...when.matchAll(completePreference)].some(([slot]) => slot === when)) return "";
+  const normalize = name => serviceLabel(name).replace(/^(?:dental|teeth) (?=cleaning$)/, "");
+  const matches = [];
+  for (const line of facts.services.split(/\r?\n/)) {
+    const [, label, details] = /^[\s•*-]*([^:：]+?)(?:\s*[:：]\s*|\s+[—–-]\s+)(.+)$/.exec(line) || [];
+    if (label && normalize(label) === normalize(subject)) matches.push({ label, details });
+  }
+  if (matches.length !== 1) return "";
+  const [{ label, details }] = matches;
+  if (!/(?:[₱฿€£$]\s*|\b(?:PHP|THB|USD)\s*)\d|\b\d[\d,.]*\s+(?:pesos?|baht|dollars?)\b/i.test(details)) return "";
+  return label + ": " + details.trim().replace(/[.!?]*$/, ".");
+}
+
 function ambiguousBookingServices(message, facts) {
   const request = directBookingRequest.exec(message);
   if (!request || typeof facts?.services !== "string") return [];
@@ -935,6 +952,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     const serviceQuestion = priceQuestion.test(message) || serviceCheck.test(message) ||
       (!directBookingRequest.test(message) &&
         (asksPrice.test(message) || (asksServiceDetails.test(message) && !clockMention.test(message))));
+    if (needsReview && serviceQuestion && !requestsPerson.test(message)) {
+      const priceReply = savedPriceReply(message, facts);
+      if (priceReply) return { ...previous, intent: "answer", reply: priceReply, askedServiceDetails: true };
+    }
     if (onlyAsking && !directBookingRequest.test(message)) {
       const reply = previous?.askedServiceDetails || asksServiceDetails.test(history.at(-1)?.message || "")
         ? "Got it. We can stick to the treatment details."
@@ -1644,7 +1665,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (answerServiceQuestion) {
         const reply = draft.reply.split(/(?<=[.!?])\s+/)
           .filter(sentence => !asksForScheduleInReply.test(sentence) &&
-            !/\b(?:would you like (?:me |to )?.*(?:book|schedule)|(?:shall|should) i (?:book|schedule)|please (?:share|provide) (?:a |your )?(?:time|date)|(?:would you like|do you want) (?:me )?to (?:go ahead|proceed|continue|send)(?:\b.{0,75})\b(?:request|appointment|booking|slot)\b)/i.test(sentence))
+            !/\b(?:would you like (?:me |to )?.*(?:book|schedule)|(?:shall|should) i (?:book|schedule)|please (?:share|provide|confirm) (?:a |your )?(?:time|date|(?:full )?name)|(?:would you like|do you want) (?:me )?to (?:go ahead|proceed|continue|send)(?:\b.{0,75})\b(?:request|appointment|booking|slot)\b)/i.test(sentence))
           .join(" ");
         return { ...previous, intent: "answer",
           service: previous?.bookingActive ? previous.service : proposedService || service,

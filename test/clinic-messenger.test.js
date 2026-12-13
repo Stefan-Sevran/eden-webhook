@@ -2244,11 +2244,12 @@ test("Harborlight replay separates walk-ins, checks the revised Monday, and acce
 const serviceRegressionClinics = [
   {
     clinic: "Demo dental practice",
-    facts: "Cleaning: starting at ₱1,500.\nExtended cleaning: ₱2,500.",
+    facts: "Cleaning: starting at ₱1,500; extended ₱2,500 if the dentist recommends extra time.\nWhitening: ₱5,000.",
     priceQuestion: "How much for dental cleaning if I come Tuesday at 2 PM?",
     quote: "Cleaning starts at ₱1,500.",
-    price: /(?:start(?:s|ing)?(?: at| from)?|from|minimum)[^\d]{0,25}1,?500/i,
-    otherPrice: /2,?500/,
+    price: /starting at ₱1,500; extended ₱2,500 if the dentist recommends extra time/i,
+    otherPrice: /5,?000/,
+    quoteFromFacts: true,
     requestedService: "dental cleaning",
     service: "Cleaning"
   },
@@ -2358,6 +2359,7 @@ async function exerciseServiceRegressions(t, liveKey = "") {
 
         const price = await say(scenario.priceQuestion);
         assert.match(price, scenario.price);
+        if (scenario.quoteFromFacts) assert.equal(f.modelInputs.length, 0);
         assert.doesNotMatch(price, scenario.otherPrice);
         assert.doesNotMatch(price, /what (?:day|date|time)|full name|send.*clinic|proceed with the request/i);
         assert.equal(f.cases.size, 0);
