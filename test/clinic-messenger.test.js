@@ -87,7 +87,7 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
         assert.ok(body.messages[0].content.includes(route.location.messenger_facts ?
           JSON.stringify(route.location.messenger_facts) : "Open 9–5"));
         const input = JSON.parse(body.messages.at(-1).content);
-        const draft = modelDraft ? modelDraft(input) : input.message === "Please book Saturday at 2 PM" ?
+        const draft = modelDraft ? await modelDraft(input, body) : input.message === "Please book Saturday at 2 PM" ?
           { intent: "booking", reply: "Untrusted wording", service: input.priorService, requestedDay: "Saturday", requestedClock: "2 PM" } :
           { intent: "answer", reply: "We open at 9. What day works for you?", service: "Braces", requestedTime: "" };
         return draft instanceof Response ? draft : Response.json({ choices: [{ message: { content: JSON.stringify(draft) } }] });
@@ -2239,4 +2239,151 @@ test("Harborlight replay separates walk-ins, checks the revised Monday, and acce
       clock.now = timestamp + 1000;
     }
   }
+});
+
+const serviceRegressionClinics = [
+  {
+    clinic: "Demo dental practice",
+    facts: "Cleaning: starting at ₱1,500.\nExtended cleaning: ₱2,500.",
+    priceQuestion: "How much for dental cleaning if I come Tuesday at 2 PM?",
+    quote: "Cleaning starts at ₱1,500.",
+    price: /(?:start(?:s|ing)?(?: at| from)?|from|minimum)[^\d]{0,25}1,?500/i,
+    otherPrice: /2,?500/,
+    requestedService: "dental cleaning",
+    service: "Cleaning"
+  },
+  {
+    clinic: "Demo community hospital",
+    facts: "Abdominal ultrasound: ₱1,800–₱2,400.\nPelvic ultrasound: ₱2,800.",
+    priceQuestion: "What is the price range for an abdominal ultrasound?",
+    quote: "Abdominal ultrasound costs ₱1,800–₱2,400.",
+    price: /1,?800\s*(?:[–—-]|to|and)\s*(?:₱\s*|PHP\s*)?2,?400/i,
+    otherPrice: /2,?800/,
+    requestedService: "abdomen ultrasound",
+    service: "Abdominal ultrasound",
+    ambiguous: {
+      text: "Please book an ultrasound on Tuesday at 2 PM.",
+      choices: ["Abdominal ultrasound", "Pelvic ultrasound"]
+    }
+  },
+  {
+    clinic: "Demo aesthetics clinic",
+    facts: "Laser hair removal: from ₱1,200 per session.\nLaser resurfacing: ₱6,000.\n• Glow Reset facial — ₱2,100.",
+    priceQuestion: "How much is laser hair removal?",
+    quote: "Laser hair removal starts at ₱1,200 per session.",
+    price: /(?:start(?:s|ing)?(?: at| from)?|from|minimum)[^\d]{0,25}1,?200.{0,30}(?:per|a|each) session/i,
+    otherPrice: /6,?000|2,?100/,
+    requestedService: "laser hair removal",
+    service: "Laser hair removal",
+    ambiguous: {
+      text: "Please book a laser treatment on Tuesday at 2 PM.",
+      choices: ["Laser hair removal", "Laser resurfacing"]
+    }
+  },
+  {
+    clinic: "Demo dermatology clinic with a custom service",
+    facts: "• Glow Reset facial — ₱2,100.\nSkin consultation: ₱800.",
+    priceQuestion: "How much for the Glow Reset facial?",
+    quote: "The Glow Reset facial costs ₱2,100.",
+    price: /(?:₱\s*|PHP\s*)2,?100/i,
+    otherPrice: /800/,
+    requestedService: "glow reset facal",
+    service: "Glow Reset facial"
+  }
+];
+
+async function exerciseServiceRegressions(t, liveKey = "") {
+  for (const scenario of serviceRegressionClinics) {
+    await t.test(scenario.clinic, async () => {
+      const warnings = [];
+      const f = fixture(null, null, async ({ message }, body) => {
+        if (liveKey) {
+          const response = await fetch("https://api.openai.com/v1/chat/completions", {
+            method: "POST",
+            headers: { Authorization: "Bearer " + liveKey, "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(20000)
+          });
+          if (!response.ok) warnings.push("Model API returned HTTP " + response.status);
+          return response;
+        }
+        if (message === scenario.priceQuestion) {
+          // Deliberately over-eager draft: the booking controller should still keep pricing in chat.
+          return { intent: "booking", reply: scenario.quote + " What time works for you?", service: scenario.service,
+            requestedDay: "Tuesday", requestedClock: "2 PM", replyLanguage: "en" };
+        }
+        if (message === scenario.ambiguous?.text) {
+          return { intent: "answer", reply: "Did you mean " + scenario.ambiguous.choices.join(" or ") + "?",
+            replyLanguage: "en" };
+        }
+        return { intent: "booking", reply: "I can help with that.", service: scenario.service,
+          serviceSelected: true, requestedDay: "Tuesday, November 10", requestedClock: "2 PM", replyLanguage: "en" };
+      });
+      f.route.status = "connected";
+      f.route.location.timezone = "Asia/Manila";
+      f.route.location.messenger_facts = { services: scenario.facts, bookingMode: "requests", currency: "PHP",
+        hours: "Daily 9:00 AM to 5:00 PM" };
+      const automaticAttempts = [];
+      f.ledger.messengerAutoBookingAvailable = async () => false;
+      f.ledger.reserveMessengerAutoBooking = async (...args) => {
+        automaticAttempts.push(args);
+        return { status: "disabled" };
+      };
+      const messenger = f.make({
+        pages: new Map([[pageId, { ...page, clinicName: scenario.clinic, selfService: true }]]),
+        freshTestThread: outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender),
+        automaticBooking: true,
+        logger: { warn: message => warnings.push(message) }
+      });
+      let turn = 0;
+      const say = async message => {
+        const before = f.sends.length;
+        clock.now = timestamp + 1000 + turn * 100;
+        await messenger.processPayload(payload("services-regression-" + turn++, message, clock.now));
+        assert.deepEqual(warnings, []);
+        assert.equal(f.sends.length, before + 1);
+        return f.sends.at(-1).message.text;
+      };
+
+      try {
+        if (scenario.ambiguous) {
+          const clarification = await say(scenario.ambiguous.text);
+          for (const choice of scenario.ambiguous.choices) assert.ok(clarification.toLowerCase().includes(choice.toLowerCase()));
+          assert.match(clarification, /\?/);
+          assert.equal(f.cases.size, 0);
+        }
+
+        const price = await say(scenario.priceQuestion);
+        assert.match(price, scenario.price);
+        assert.doesNotMatch(price, scenario.otherPrice);
+        assert.doesNotMatch(price, /what (?:day|date|time)|full name|send.*clinic/i);
+        assert.equal(f.cases.size, 0);
+
+        const review = await say("Please book " + scenario.requestedService +
+          " on Tuesday, November 10 at 2 PM. My name is Alex Example.");
+        assert.ok(review.toLowerCase().includes(scenario.service.toLowerCase()), review);
+        assert.equal(f.cases.size, 0);
+        const receipt = await say("Yes, please.");
+        assert.match(receipt, /request sent|clinic.*confirm/i);
+        const [request] = f.cases.values();
+        assert.equal(f.cases.size, 1);
+        assert.equal(request.kind, "booking.requested");
+        assert.equal(request.status, "AWAITING_CLINIC");
+        assert.equal(request.details.service.toLowerCase(), scenario.service.toLowerCase());
+        assert.match(request.details.requestedTime, /November 10, 2026 at 2(?::00)? PM/i);
+        assert.equal(request.details.patientName, "Alex Example");
+        assert.deepEqual(automaticAttempts, []);
+      } finally {
+        clock.now = timestamp + 1000;
+      }
+    });
+  }
+}
+
+test("Messenger service regressions with scripted model drafts", t => exerciseServiceRegressions(t));
+test("Messenger service regressions with the live model", {
+  skip: process.env.EDEN_LIVE_MESSENGER_EVAL !== "1"
+}, t => {
+  assert.ok(process.env.OPENAI_API_KEY, "Set OPENAI_API_KEY to run the synthetic live-model evaluation");
+  return exerciseServiceRegressions(t, process.env.OPENAI_API_KEY);
 });

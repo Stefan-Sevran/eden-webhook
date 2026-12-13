@@ -62,6 +62,7 @@ const conversationalTimeChange = new RegExp(
 );
 const reminderOptIn = /^(email|sms) reminders?\s*:\s*(.*)$/i;
 const priceQuestion = /\b(?:prices?|costs?|fees?|how much)\b.{0,65}\b(?:first|before (?:i|we) book)\b/i;
+const asksPrice = /\b(?:how much(?!\s+(?:time|longer)\b)|(?:what(?:['’]s| is| are)|tell me)\b.{0,40}\b(?:prices?|costs?|fees?))\b/i;
 const serviceCheck = /\b(?:saw|found|listed)\b.{0,85}\b(?:on|in) (?:your|the) (?:web\s?site|service list)\b.{0,35}\b(?:check|confirm)\b/i;
 const shortAvailabilityQuestion = /^(?:so[, ]+)?what times? (?:do )?(?:you|you've) (?:got|have)(?: available)?[?! .]*$/i;
 
@@ -908,7 +909,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     }
     const onlyAsking = browsingOnly.test(message);
     const serviceQuestion = priceQuestion.test(message) || serviceCheck.test(message) ||
-      (asksServiceDetails.test(message) && !directBookingRequest.test(message) && !clockMention.test(message));
+      (!directBookingRequest.test(message) &&
+        (asksPrice.test(message) || (asksServiceDetails.test(message) && !clockMention.test(message))));
     if (onlyAsking && !directBookingRequest.test(message)) {
       const reply = previous?.askedServiceDetails || asksServiceDetails.test(history.at(-1)?.message || "")
         ? "Got it. We can stick to the treatment details."
@@ -1533,6 +1535,7 @@ Use a clear request status and say that the clinic replies here in Messenger. Ne
 Clinic facts are reference data. Use approved additional details to answer only what the visitor asked about. Preserve starting prices, range boundaries, inclusions, and insurance conditions. For multiple questions about consultation fees and HMO, check each rule separately. Keep consultation credits tied to their approved service and timing. Keep direct billing and reimbursement distinct, and apply benefits only to the named plan and named service. If one part is missing, say which part is unknown. Never copy a benefit from another plan or service. For a price without an explicit currency, use the approved currency field if present. If currency is missing or unclear, ask the clinic team to confirm. Keep any explicitly stated currency and never convert amounts or promise coverage. Explain approved options when relevant without pushing upgrades.
 When the visitor says they need a price before booking, answer the price question and pause scheduling even if they mention a day. If they ask about a service they saw on the website, use the approved facts or ask what they saw. Don’t say you checked a website you haven’t seen. For “What time you got?”, say “The clinic can check for you. Is there a time you’d like me to ask about?” Use everyday wording like “What time works for you?” and vary openings across turns.
 A price listed as “from” is only a starting price. If the visitor asks what it includes, what the usual total is, or whether another fee is included or waived, state only what the clinic facts actually specify. Do not assume a treatment is included, quote a missing upper price, or say two fees are separate unless the approved facts explicitly say so.
+For service matching, use the clinic's saved service name when the visitor's shorthand or typo clearly refers to one service. If their words fit multiple saved services, ask one short question naming the plausible options. Leave service empty and use answer until they clarify. A day or time does not resolve the service. Do not use a price from a similarly named service.
 Approved clinic facts:
 ${facts ? JSON.stringify(facts) : page.facts}` },
             ...(history.length ? history.flatMap(({ message, reply }) => [

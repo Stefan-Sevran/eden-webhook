@@ -1,0 +1,44 @@
+name: Messenger service regressions
+
+on:
+  pull_request:
+    paths:
+      - '**/*.js'
+      - 'test/**'
+      - 'package*.json'
+      - '.github/workflows/messenger-service-regressions.yml'
+  push:
+    branches:
+      - main
+      - codex/harborlight-visit-followup
+      - codex/messenger-service-regressions
+    paths:
+      - '**/*.js'
+      - 'test/**'
+      - 'package*.json'
+      - '.github/workflows/messenger-service-regressions.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  service-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm run test:messenger-services
+      - name: Run synthetic live-model check
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/messenger-service-regressions'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          EDEN_LIVE_MESSENGER_EVAL: '1'
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "::notice::Live-model check skipped. Configure the OPENAI_API_KEY Actions secret and rerun this job."
+            exit 0
+          fi
+          npm run test:messenger-services

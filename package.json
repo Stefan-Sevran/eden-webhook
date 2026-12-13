@@ -1,6 +1,7 @@
 {
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "test:messenger-services": "node --test --test-name-pattern='Messenger service regressions' test/clinic-messenger.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

@@ -355,3 +355,15 @@ Use one shared staff calendar for these test slots. Eden serializes its own
 claims and checks Google again before writing. A simultaneous manual edit in
 Google Calendar still requires coordination, since Google does not combine
 the availability check and event creation into one operation.
+
+### Messenger service regression checks
+
+Run `npm run test:messenger-services` before releasing Messenger changes. The
+same command runs in GitHub Actions for relevant pull requests and staging or
+main pushes. It checks synthetic dental, hospital, aesthetics and custom-service
+conversations through the Messenger booking handler. The default run uses
+scripted model drafts and intercepts Messenger messages and booking writes.
+
+To exercise the actual model with the same synthetic scenarios, set
+`EDEN_LIVE_MESSENGER_EVAL=1` and provide `OPENAI_API_KEY` in the environment
+when running the command. Only the model endpoint is contacted in that mode.
