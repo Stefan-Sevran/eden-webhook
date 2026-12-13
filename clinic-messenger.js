@@ -36,7 +36,7 @@ const dayPattern = "(?:(?:(?:" + weekdayNames + "),?\\s+)?" + dateWithMonth +
 const clockPattern = "(?:(?:0?[1-9]|1[0-2])(?::[0-5]\\d)?\\s*[ap]\\.?m\\.?|(?:0\\d|1\\d|2[0-3]):[0-5]\\d|noon|midnight)";
 const informalDayAndClock = new RegExp(
   "^(?:(?:i |we )?can do |how about |what about |is )?(?:on )?(" + dayPattern +
-  ")\\s+at\\s+((?:0?[1-9]|1[0-2])(?::[0-5]\\d)?)(?:\\s+(?:available|open|okay|ok|please))?[.?!\\s]*$", "i"
+  ")\\s+at\\s+((?:0?[1-9]|1\\d|2[0-3])(?::[0-5]\\d)?)(?:\\s+(?:available|open|okay|ok|please))?[,.?!\\s]*$", "i"
 );
 const dayPreference = new RegExp("^" + dayPattern + "$", "i");
 const clockPreference = new RegExp("^" + clockPattern + "$", "i");
@@ -82,6 +82,7 @@ const directBookingQuestion = /\b(?:can|could|may) (?:i|we) (?:book|confirm)\b[^
 function reviewConsent(text, primaryClock, proposedBackup = false, service = "") {
   const message = text.trim();
   if (approveNewRequest.test(message) || clearBookingConsent.test(message)) return true;
+  if (/^(?:(?:heck|hell)[,\s]+(?:yes|yea+h+|yeps*)|yes\s*(?:sir|ma['’]?am)|absolutely|definitely|for sure)(?:,? please)?[.!\s]*$/i.test(message)) return true;
   if (/^(?:(?:yes|yeah|yeh|yeps*|yup)[,\s]+(?:ok(?:ay)?|go ahead|that works(?: for me)?|sounds good)|sure|go for it|sounds good)(?:,? please)?[.!\s]*$/i.test(message)) return true;
   if (consultationLabel.test(service) && /^(?:yes|yeah|yeh|yeps*|yup)\b/i.test(message) && confirmsConsultationOnly.test(message)) return true;
   if (bookingObjection.test(message)) return false;
@@ -966,6 +967,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { ...request, intent: "answer", pendingAction: "review_booking_request", patientName,
         replyLanguage: language, reply: replies[language] || replies.en };
     };
+    const clarifyReview = () => {
+      const questions = previous.autoBookingOffered
+        ? ["Just checking, should I book that time if it’s free?", "Want me to go ahead and check that slot?"]
+        : ["Just checking, should I send that request to the clinic?", "Want me to ask the clinic to confirm that time?"];
+      return { ...previous, reply: questions[previous.reply === questions[0] ? 1 : 0] };
+    };
     const finalizeIntake = async (request, language) => {
       // Old drafts can carry a review flag. Validate the current slot independently.
       const { intent, reply, pendingAction, ...preference } = request;
@@ -980,7 +987,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         return { ...draft, bookingActive: true, intent: "answer", reply: reply[language] || reply.en };
       }
       // A weekday carried through rejected times still needs a concrete date check.
-      if (draft.dayLabel && previous?.revisingClosedTime &&
+      if (draft.dayLabel && (previous?.revisingClosedTime || request.confirmWeekday) &&
           new RegExp("^(?:this\\s+)?(?:" + weekdayNames + ")$", "i").test(request.requestedDay)) {
         const date = draft.dayLabel;
         const shortDate = date.replace(/, \d{4}$/, "");
@@ -1003,7 +1010,13 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
             logger.warn("Messenger automatic booking settings unavailable");
             return false;
           });
-        return reviewRequest({ ...draft, autoBookingOffered: Boolean(autoBookingOffered) }, draft.patientName, language);
+        const review = reviewRequest({ ...draft, autoBookingOffered: Boolean(autoBookingOffered) }, draft.patientName, language);
+        if (previous?.pendingAction === "review_booking_request" && previous.service === review.service &&
+            previous.requestedTime === review.requestedTime && previous.patientName === review.patientName &&
+            previous.backupRequestedTime === review.backupRequestedTime && previous.autoBookingOffered === review.autoBookingOffered) {
+          return clarifyReview();
+        }
+        return review;
       }
       const names = askName[language] || askName.en;
       const question = previous?.reply?.endsWith(names[0]) ? names[1] : names[0];
@@ -1186,12 +1199,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           "The clinic will confirm here in Messenger.")) + backupOffer };
     }
     if (needsReview && previous?.pendingAction === "review_booking_request" &&
-        /^(?:ok(?:ay)?|sure|alright|right|yes|yeps*|yeah|yeh|yup)\b/i.test(message) && !serviceQuestion &&
+        /^(?:(?:heck|hell)[,\s]+)?(?:ok(?:ay)?|sure|alright|right|yes|yeps*|yeah|yeh|yup)\b/i.test(message) && !serviceQuestion &&
         !/\b(?:no|not|don['’]t|wait|stop|cancel|change|hold|another|instead|if|unless|when|where|what|how|why|which|price|cost)\b/i.test(message) &&
         [...message.matchAll(dayMention)].length === 0 && !clockMention.test(message)) {
-      const followups = previous.autoBookingOffered ? ["Should I go ahead with that time if it’s free?", "Would you like me to book that time for you?"] :
-        ["Should I go ahead and send that request?", "Would you like the clinic to check that time for you?"];
-      return { ...previous, reply: followups[previous.reply === followups[0] ? 1 : 0] };
+      return clarifyReview();
     }
     if (needsReview && !previous?.bookingActive && submitted?.kind === "booking.requested" && submitted.details.requestedTime) {
       const backup = readBackup(message, savedRequestDay(submitted, timeZone, received),
@@ -1300,6 +1311,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     if (pairedClock) {
       const [, requestedDay, clock] = pairedClock;
       const date = concreteChangeDay(requestedDay, timeZone, received);
+      if (date && /^(?:1[3-9]|2[0-3])(?::[0-5]\d)?$/.test(clock) && previous.service) {
+        const [hour, minute] = clock.split(":");
+        const requestedClock = (Number(hour) - 12) + (minute && minute !== "00" ? ":" + minute : "") + " PM";
+        return finalizeIntake({ ...previous, requestedDay, requestedClock, dayAnchor: received, bookingActive: true,
+          confirmWeekday: true }, previous.replyLanguage || "en");
+      }
       const uncertainClock = clarifyingClock(clock);
       if (date && uncertainClock) {
         return { ...previous, intent: "answer", bookingActive: true, requestedDay: date,
@@ -1543,9 +1560,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       draft.reply = draft.reply.trim().slice(0, 900).replace(/!+$/, ".");
       if (needsReview && previous?.pendingAction === "review_booking_request" && draft.reply === previous.reply) {
-        const question = previous.autoBookingOffered ? "Should I check that time and book it if it’s free?" :
-          "Should I ask the clinic to confirm that time?";
-        return { ...previous, reply: "I still have your details. " + question };
+        return clarifyReview();
       }
       if (asksAboutInsurance) {
         draft.bookingIntent = draft.bookingIntent || draft.intent === "booking";

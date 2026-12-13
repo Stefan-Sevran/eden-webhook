@@ -1222,7 +1222,7 @@ test("Harborlight rejects a weekday/date mismatch, keeps the name, and accepts a
     assert.match(await say("Alex Example"), /Monday, December 7, 2026 at 4 pm.*Alex Example/);
     assert.match(await say("Backup: Dec 7 at 16:00"), /different future time/);
     assert.match(await say("I cant have a backup at the same date but another time??"), /backup can be a different time on the same day/);
-    assert.match(await say("I ant to book cleaning on Monday Dec 7 at 4 pm"), /Alex Example.*Would you like/);
+    assert.match(await say("I ant to book cleaning on Monday Dec 7 at 4 pm"), /should I send that request to the clinic/);
     assert.match(await say("Backup: Monday Dec 7 at 3 pm"), /Monday, December 7, 2026 at 3 pm as your backup/);
     assert.match(await say("Backup: same day at 2 PM"), /Monday, December 7, 2026 at 2 PM as your backup/);
     assert.equal(f.cases.size, 0);
@@ -2101,7 +2101,7 @@ test("Harborlight handles a later time outside the saved hours without losing an
 });
 
 test("Harborlight replay separates walk-ins, checks the revised Monday, and accepts natural consent", async () => {
-  for (const consent of ["Yep please", "Yep, please!", "Yes for chrissake i said yes, let us book"]) {
+  for (const consent of ["Yep please", "Yep, please!", "Yes for chrissake i said yes, let us book", "Heck yeah!"]) {
     const f = fixture(null, null, () => ({ intent: "booking", service: "cleaning", requestedDay: "Monday",
       requestedClock: "6 pm", replyLanguage: "en", reply: "You can drop by at 4!" }));
     f.route.status = "connected";
@@ -2132,13 +2132,19 @@ test("Harborlight replay separates walk-ins, checks the revised Monday, and acce
       assert.match(await say("I can drop by at 4 today?"), /walk-ins wrap up at 3 p\.m/i);
       assert.match(await say("So you got dropin around 4 pm? Maybe i drop by at 15.30"), /Neither of those times/);
       assert.equal(f.modelInputs.length, 0);
-      assert.match(await say("Or maybe I can book Cleaning on Monday at 6 pm instead"), /closed at 6 pm/i);
-      assert.match(await say("Ok, 5 pm on monday"), /5:00 p\.m.*when we close.*earlier/i);
-      assert.match(await say("Ok, 4 pm can work"), /did you mean Monday, December 14 at 4 pm/i);
-      assert.match(await say("Yep"), /full name/);
+      if (consent === "Heck yeah!") {
+        assert.match(await say("Or maybe I can book Cleaning on Monday at 6 pm instead"), /closed at 6 pm/i);
+        assert.match(await say("Monday at 18,"), /5:00 p\.m.*when we close/i);
+        assert.match(await say("Monday at 16"), /did you mean Monday, December 14 at 4 pm/i);
+      } else {
+        assert.match(await say("Or maybe I can book Cleaning on Monday at 6 pm instead"), /closed at 6 pm/i);
+        assert.match(await say("Ok, 5 pm on monday"), /5:00 p\.m.*when we close.*earlier/i);
+        assert.match(await say("Ok, 4 pm can work"), /did you mean Monday, December 14 at 4 pm/i);
+      }
+      assert.match(await say("Yessir!"), /full name/);
       assert.match(await say("Doris Decker"), /^Cleaning · Monday, December 14, 2026 at 4 pm · Doris Decker\. Would you like/i);
-      assert.match(await say("Okay"), /Should I go ahead/);
-      assert.match(await say("Okay"), /Would you like me to book that time for you/);
+      assert.match(await say("Okay"), /Just checking, should I book/);
+      assert.match(await say("Heck yeah?"), /Want me to go ahead and check/);
       assert.deepEqual(attempts, []);
       assert.equal(f.cases.size, 0);
       assert.match(await say(consent), /You’re booked.*4:00 PM/);
