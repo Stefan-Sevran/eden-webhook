@@ -2309,7 +2309,8 @@ async function exerciseServiceRegressions(t, liveKey = "") {
         }
         if (message === scenario.priceQuestion) {
           // Deliberately over-eager draft: the booking controller should still keep pricing in chat.
-          return { intent: "booking", reply: scenario.quote + " What time works for you?", service: scenario.service,
+          return { intent: "booking", reply: scenario.quote +
+            " What time works for you? Would you like to proceed with the request for Tuesday at 2 PM?", service: scenario.service,
             requestedDay: "Tuesday", requestedClock: "2 PM", replyLanguage: "en" };
         }
         if (message === scenario.ambiguous?.text) {
@@ -2358,7 +2359,7 @@ async function exerciseServiceRegressions(t, liveKey = "") {
         const price = await say(scenario.priceQuestion);
         assert.match(price, scenario.price);
         assert.doesNotMatch(price, scenario.otherPrice);
-        assert.doesNotMatch(price, /what (?:day|date|time)|full name|send.*clinic/i);
+        assert.doesNotMatch(price, /what (?:day|date|time)|full name|send.*clinic|proceed with the request/i);
         assert.equal(f.cases.size, 0);
 
         const review = await say("Please book " + scenario.requestedService +

@@ -1642,7 +1642,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (serviceQuestion && !requestsPerson.test(text) && draft.handoffReason !== "clinical") {
         const reply = draft.reply.split(/(?<=[.!?])\s+/)
           .filter(sentence => !asksForScheduleInReply.test(sentence) &&
-            !/\b(?:would you like (?:me |to )?.*(?:book|schedule)|(?:shall|should) i (?:book|schedule)|please (?:share|provide) (?:a |your )?(?:time|date))\b/i.test(sentence))
+            !/\b(?:would you like (?:me |to )?.*(?:book|schedule)|(?:shall|should) i (?:book|schedule)|please (?:share|provide) (?:a |your )?(?:time|date)|(?:would you like|do you want) (?:me )?to (?:go ahead|proceed|continue|send)(?:\b.{0,75})\b(?:request|appointment|booking|slot)\b)/i.test(sentence))
           .join(" ");
         return { ...previous, intent: "answer",
           service: previous?.bookingActive ? previous.service : proposedService || service,
