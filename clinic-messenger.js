@@ -313,6 +313,12 @@ function fullPatientName(name) {
     /^[\p{L}\p{M}][\p{L}\p{M}.'’-]*(?: +[\p{L}\p{M}.'’-]+){1,5}$/u.test(name);
 }
 
+function correctedPatientName(text) {
+  const match = text.match(/\b(?:the name (?:should be|is actually)|(?:change|correct|update) (?:the |my |patient['’]s )?name to|(?:got (?:the |my )?name wrong|wrong name)[.!?,\s]+(?:it )?should be|(?:my|their|his|her) name is)\s+(.+?)[.!?\s]*$/iu);
+  const name = match?.[1];
+  return fullPatientName(name) && !/\b(?:and|but|please|thanks|can|could|would|book|at|tomorrow|instead)\b/i.test(name) ? name : "";
+}
+
 function quotedPreference(value, message, previous, pattern) {
   const quote = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
   if (quote.length > 64 || !pattern.test(quote)) return "";
@@ -1006,12 +1012,14 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         tl: ["Ano ang buong pangalan ng pasyente para sa appointment?", "Sino ang pupunta? Pakibigay ang buong pangalan niya."]
       };
       if (fullPatientName(draft.patientName)) {
-        const autoBookingOffered = automaticBooking && locationId && draft.intent === "booking" &&
+        const autoBookingOffered = automaticBooking && locationId && (draft.intent === "booking" || draft.serviceNeedsCheck) &&
           await ledger.messengerAutoBookingAvailable(locationId, draft.service).catch(() => {
             logger.warn("Messenger automatic booking settings unavailable");
             return false;
           });
-        const review = reviewRequest({ ...draft, autoBookingOffered: Boolean(autoBookingOffered) }, draft.patientName, language);
+        // A saved rule for this exact location and service resolves a model-only service verification flag.
+        const review = reviewRequest({ ...draft, ...(autoBookingOffered && { serviceNeedsCheck: false }),
+          autoBookingOffered: Boolean(autoBookingOffered) }, draft.patientName, language);
         if (previous?.pendingAction === "review_booking_request" && previous.service === review.service &&
             previous.requestedTime === review.requestedTime && previous.patientName === review.patientName &&
             previous.backupRequestedTime === review.backupRequestedTime && previous.autoBookingOffered === review.autoBookingOffered) {
@@ -1043,6 +1051,11 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if (preference.requestedClock) return finalizeIntake({ ...previous, requestedClock: preference.requestedClock,
         requestedDay: preference.requestedDay || previous.requestedDay, dayAnchor: preference.requestedDay ? received : previous.dayAnchor },
       previous.replyLanguage);
+    }
+    if (needsReview && previous?.bookingActive &&
+        /^(?:(?:i|we) (?:need|want|would like) to |(?:can|could) (?:i|we) )?(?:change|move|reschedule)(?: (?:the|my|our|this|that) (?:time|appointment|booking))?[.!?\s]*$/i.test(message)) {
+      return { ...previous, intent: "answer", reply: "Do you mean the " + (previous.service || "new appointment").toLowerCase() +
+        " we’re planning, or a booking you already have? Tell me which one and the new time you’d like." };
     }
     if (needsReview && !serviceQuestion && previous?.pendingAction === "booking_patient_name") {
       const nameQuestion = text.trim().match(/^(?:(?:my|whose) (?:full )?name|(?:ang )?pangalan ko|(?:ang )?akong (?:tibuok )?ngalan)[?!.\s]*$/i);
@@ -1078,6 +1091,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     if (needsReview && previous?.pendingAction === "review_booking_request") {
       const message = text.trim();
       const messages = bookingMessages[previous.replyLanguage];
+      const patientName = correctedPatientName(message);
+      if (patientName && patientName !== previous.patientName) {
+        const updated = await finalizeIntake({ ...previous, patientName, contact: undefined, appointmentReminder: undefined },
+          previous.replyLanguage);
+        return updated.pendingAction === "review_booking_request" ? { ...updated, reply: "Thanks for the correction. " + updated.reply } : updated;
+      }
       if (confirmsConsultationOnly.test(message) && !consultationLabel.test(previous.service)) {
         const amended = await finalizeIntake({ ...previous, service: "Consultation",
           serviceNeedsCheck: typeof facts?.services !== "string" ||

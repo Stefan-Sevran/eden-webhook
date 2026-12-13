@@ -1881,6 +1881,58 @@ test("a braces inquiry can become an automatic consultation without booking the 
   }
 });
 
+test("an enabled cleaning rule overrides a mistaken verification flag and books only the corrected name", async () => {
+  for (const enabled of [true, false]) {
+    const f = fixture(null, null, () => ({ intent:"booking", service:"dental cleaning", serviceNeedsCheck:true,
+      requestedDay:"Tuesday", requestedClock:"10 AM", replyLanguage:"en", reply:"I can help." }));
+    f.route.status = "connected";
+    f.route.location.timezone = "Asia/Manila";
+    f.route.location.messenger_facts = { services:"Dental cleaning: standard ₱1,500.", bookingMode:"requests" };
+    const reservations = [];
+    f.ledger.messengerAutoBookingAvailable = async (location, service) => {
+      assert.equal(location, locationId);
+      assert.equal(service, "dental cleaning");
+      return enabled;
+    };
+    f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+    f.ledger.reserveMessengerAutoBooking = async (_route, key, _turn, details, primary) => {
+      reservations.push({details, primary});
+      return {status:"booked", starts_at:"2026-12-15T02:00:00Z", timezone:"Asia/Manila",
+        reference:key.slice(0,12), version:clock.now};
+    };
+    const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+    const messenger = f.make({ automaticBooking:true, freshTestThread, pages:new Map([[pageId, {...page, selfService:true}]]) });
+    try {
+      clock.now = Date.parse("2026-12-13T06:00:00Z");
+      let index = 0;
+      async function say(text) {
+        await messenger.processPayload(payload("cleaning-corrected-name-" + index++, text, ++clock.now));
+        return f.sends.at(-1).message.text;
+      }
+      assert.match(await say("Can I book a dental cleaning on Tuesday at 10 AM?"), /full name/);
+      assert.match(await say("I need to change the time"), /we’re planning, or a booking you already have/);
+      assert.match(await say("Eden First Name"), /Eden First Name/);
+      const review = await say("Ah sorry, got the name wrong. Should be Eden Corrected Name");
+      assert.match(review, /Tuesday, December 15, 2026 at 10 AM · Eden Corrected Name/);
+      assert.doesNotMatch(review, /Eden First Name/);
+      assert.match(review, enabled ? /book it if it’s free/ : /send it to the clinic/);
+      assert.deepEqual(reservations, []);
+      assert.equal(f.cases.size, 0);
+      assert.match(await say("Yes"), enabled ? /You’re booked/ : /Request sent/);
+      if (enabled) {
+        assert.equal(reservations.length, 1);
+        assert.equal(reservations[0].details.patientName, "Eden Corrected Name");
+        assert.equal(reservations[0].primary, "2026-12-15T10:00:00");
+      } else {
+        assert.equal(reservations.length, 0);
+        assert.equal([...f.cases.values()][0].details.patientName, "Eden Corrected Name");
+      }
+    } finally {
+      clock.now = timestamp + 1000;
+    }
+  }
+});
+
 test("a backup sent after a staff request never retries automatic booking", async () => {
   const f = fixture(null, null, ({ message }) => message === "Can you check?"
     ? new Response(null, { status: 503 })
