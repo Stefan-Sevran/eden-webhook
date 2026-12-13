@@ -1782,7 +1782,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         acknowledgment = attendanceAcknowledgment(booking, recent, eventKey, Number(version), route.location.timezone, received);
       }
       const acknowledgments = {
-        rate: "Thanks for sharing your feedback with the clinic.",
+        rate: Number(score) >= 4
+          ? "Thanks for sharing! Have a beautiful day. We’d love to see you again 😊"
+          : "Thank you for telling us how your visit went. We appreciate your honest feedback.",
         visited: "Thanks for letting us know. How was your visit? You can leave a private rating from 1 (poor) to 5 (excellent).",
         missed: "Thanks for letting us know. If you’d like to book another visit, reply with a day or time that works for you."
       };

@@ -1068,20 +1068,23 @@ test("appointment attendance and feedback commands bypass the language model and
   const rating = payload("rate-visit-tap", "5", timestamp + 200);
   rating.entry[0].messaging[0].message.quick_reply = { payload: "RATE abcdef123456-1794429002000 5" };
   await messenger.processPayload(rating);
+  await messenger.processPayload(payload("rate-visit-low", "RATE abcdef123456-1794429002000 1", timestamp + 250));
   for (const [action, label, at] of [["VISITED", "Yes, I attended", 300], ["MISSED", "No, I missed it", 400]]) {
     const response = payload("visit-" + action, label, timestamp + at);
     response.entry[0].messaging[0].message.quick_reply = { payload: action + " abcdef123456-1794429002000" };
     await messenger.processPayload(response);
   }
   assert.deepEqual(calls.map(call => [call.type, call.score]),
-    [["attend", null], ["rate", 4], ["rate", 5], ["visited", null], ["missed", null]]);
+    [["attend", null], ["rate", 4], ["rate", 5], ["rate", 1], ["visited", null], ["missed", null]]);
   assert.equal(f.cases.size, 0);
   assert.match(f.sends[0].message.text, /coming|plan to attend|See you at the clinic/);
-  assert.match(f.sends[1].message.text, /sharing your feedback/);
-  assert.match(f.sends[2].message.text, /sharing your feedback/);
-  assert.equal(f.sends[3].message.quick_replies.length, 5);
-  assert.match(f.sends[4].message.text, /book another visit/);
-  assert.equal(f.sends[4].message.quick_replies, undefined);
+  const warmReply = "Thanks for sharing! Have a beautiful day. We’d love to see you again 😊";
+  assert.equal(f.sends[1].message.text, warmReply);
+  assert.equal(f.sends[2].message.text, warmReply);
+  assert.equal(f.sends[3].message.text, "Thank you for telling us how your visit went. We appreciate your honest feedback.");
+  assert.equal(f.sends[4].message.quick_replies.length, 5);
+  assert.match(f.sends[5].message.text, /book another visit/);
+  assert.equal(f.sends[5].message.quick_replies, undefined);
 });
 
 test("attendance replies vary and use the current booking’s name, language and clinic-local day", async () => {
