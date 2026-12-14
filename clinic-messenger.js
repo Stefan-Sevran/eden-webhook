@@ -992,7 +992,15 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
   async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false,
     { locationId, useLuna = false } = {}) {
     const needsReview = page.selfService && !calendarGuidance;
-    const message = text.trim();
+    const visitorMessage = text.trim();
+    const acceptsWithThanks = needsReview && /^ok(?:ay)?[,!.\s]+/i.test(visitorMessage) &&
+      thanksAcknowledgment.test(visitorMessage) &&
+      ((previous?.pendingAction === "clarify_booking_clock" && !previous.clockNeedsMeridiem &&
+        /^Did you mean /i.test(previous.reply || "")) ||
+        (previous?.pendingAction === "review_booking_request" && !previous.autoBookingOffered &&
+          !previous.awaitingTimeChoice && fullPatientName(previous.patientName) &&
+          staffSendQuestion.test(previous.reply || "")));
+    const message = acceptsWithThanks ? "yes" : visitorMessage;
     const correctedTime = message.replace(/^(?:(?:oh|ah|no|sorry|actually)[,\s]+)?(?:i meant|i said|make it|change it to|move it to|it should be)[,\s]+/i, "");
     if (needsReview && thanksAcknowledgment.test(message)) {
       const replies = { en: "You’re welcome.", ceb: "Walay sapayan.", tl: "Walang anuman." };
@@ -1275,7 +1283,6 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     let reviewBackup;
     let confirmedReview = false;
     if (needsReview && previous?.pendingAction === "review_booking_request") {
-      const message = text.trim();
       const messages = bookingMessages[previous.replyLanguage];
       if (previous.awaitingTimeChoice && /^(?:keep (?:it|that time|the original time)|(?:the )?original time (?:works|is fine))(?:,? please)?[.!\s]*$/i.test(message)) {
         const { awaitingTimeChoice, ...retained } = previous;

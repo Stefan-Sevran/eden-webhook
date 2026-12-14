@@ -1735,12 +1735,12 @@ test("polite acknowledgments preserve the time and separate booking consent", as
   }
   try {
     await say("Do you have any times Friday?");
-    await say("2");
-    const time = await say("ok, thanks");
+    const closing = await say("Thanks");
+    assert.equal(closing.reply, "You’re welcome.");
+    const time = await say("2");
     assert.equal(time.pendingAction, "clarify_booking_clock");
     assert.equal(time.clockToConfirm, "2:00");
-    assert.equal(time.reply, "You’re welcome.");
-    const agreed = await say("yep");
+    const agreed = await say("ok, thanks");
     assert.equal(agreed.requestedClock, "2:00 PM");
     assert.equal(f.cases.size, 0);
     // Start another thread scenario with a known service and a pending review.
@@ -1750,16 +1750,16 @@ test("polite acknowledgments preserve the time and separate booking consent", as
     g.route.location.timezone = "Asia/Manila";
     g.route.location.messenger_facts = { services: "Standard cleaning ₱1,500. Extended cleaning ₱2,500.", bookingMode: "requests" };
     const other = g.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
-    const messages = ["Do you offer cleaning?", "Can do on Friday at 2?", "yep", "Alex Example", "Okay, thank you", "Yes"];
+    const messages = ["Do you offer cleaning?", "Can do on Friday at 2?", "yep", "Alex Example", "ok, thanks", "ok, thanks"];
     for (const [index, message] of messages.entries()) {
       clock.now = tuesday + 100 * index;
       await other.processPayload(payload("polite-review-" + index, message, clock.now));
-      if (index === 4) {
+      if (index === 3) {
         assert.equal(g.cases.size, 0);
         assert.equal([...g.turns.values()].at(-1).draft.pendingAction, "review_booking_request");
       }
     }
-    assert.equal(g.cases.size, 1);
+    assert.equal(g.cases.size, 1, JSON.stringify(g.sends.map(send => send.message.text)));
     const [request] = g.cases.values();
     assert.equal(request.kind, "booking.requested");
     assert.match(request.details.requestedTime, /Friday.*2:00 PM/);
@@ -1797,8 +1797,9 @@ test("automatic Messenger booking tries approved choices only after consent", as
     try {
       let last;
       const consent = reservationStatus === "booked" ? "Oh yeh I wanna book" : "Yes";
+      const acknowledgment = ["disabled", "other thread"].includes(reservationStatus) ? "Thanks" : "ok, thanks";
       for (const [index, message] of ["Do you offer cleaning?", "Can do on Friday at 2?", "yep",
-        "Alex Example", "Backup: 3 PM", "ok, thanks", consent].entries()) {
+        "Alex Example", "Backup: 3 PM", acknowledgment, consent].entries()) {
         clock.now = tuesday + index * 100;
         last = payload("auto-booking-" + index, message, clock.now);
         await messenger.processPayload(last);
@@ -2630,9 +2631,9 @@ const lunaHoldoutConversations = [
   },
   {
     name: "Two time corrections and final staff consent",
-    messages: ["Can I book laser hair removal?", "I can come in at 4 tomorrow", "Yup exactly",
+    messages: ["Can I book laser hair removal?", "I can come in at 4 tomorrow", "ok, thanks",
       "Actually, could we make that half past four?", "Sorry, can we change to a quarter past 4 instead?",
-      "Alex Example", "ok"],
+      "Alex Example", "Okay, thank you"],
     booking: { service: "Laser hair removal", patientName: "Alex Example", clock: "4:15 PM" },
     variedQuestionAt: [2, 3, 4], nameProvidedAt: 5
   },
