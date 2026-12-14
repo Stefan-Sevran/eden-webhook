@@ -2426,8 +2426,8 @@ function liveMessengerDraft(key, model, stats) {
     const response = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-      body: JSON.stringify({ ...request, model, ...(model === "gpt-6.2-sol"
-        ? { reasoning_effort: "low", max_completion_tokens: 1600 } : { max_tokens }) }),
+      body: JSON.stringify({ ...request, model, ...(model === "gpt-4o-mini"
+        ? { max_tokens } : { reasoning_effort: "low", max_completion_tokens: 1600 }) }),
       signal: AbortSignal.timeout(20000)
     });
     const data = await response.clone().json();
@@ -2536,7 +2536,9 @@ test("Messenger model comparison on the same synthetic booking and service repla
 }, async t => {
   const key = process.env.OPENAI_API_KEY;
   assert.ok(key, "Set OPENAI_API_KEY to run the synthetic live-model comparison");
-  for (const model of ["gpt-4o-mini", "gpt-6.2-sol"]) {
+  const requestedModel = process.env.EDEN_MESSENGER_EVAL_MODEL;
+  const models = requestedModel ? [requestedModel] : ["gpt-4o-mini", "gpt-6.2-sol"];
+  for (const model of models) {
     await t.test(model, async t => {
       const stats = [];
       const liveDraft = liveMessengerDraft(key, model, stats);

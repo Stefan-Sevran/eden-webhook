@@ -48,4 +48,5 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           EDEN_COMPARE_MESSENGER_MODELS: '1'
+          EDEN_MESSENGER_EVAL_MODEL: gpt-6-luna
         run: node --test --test-name-pattern='Messenger model comparison' test/clinic-messenger.test.js
