@@ -1397,6 +1397,39 @@ test("the allowlisted staging tester starts over with a button and keeps old boo
   }
 });
 
+test("Luna is confined to the selected staging reset-only conversation", async () => {
+  const service = process.env.RENDER_SERVICE_NAME;
+  const configured = process.env.CLINIC_MESSENGER_LUNA_TEST_THREAD;
+  const target = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+  let sequence = 0;
+  async function useModel(serviceName, resetOnlyTestThreads, senderId = sender) {
+    process.env.RENDER_SERVICE_NAME = serviceName;
+    process.env.CLINIC_MESSENGER_LUNA_TEST_THREAD = target;
+    const f = fixture(null, null, () => ({ intent: "answer", reply: "Welcome to the clinic." }));
+    f.route.status = "connected";
+    const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]), resetOnlyTestThreads });
+    const event = payload("model-route-" + sequence++, "Hello, do you have parking?", clock.now);
+    event.entry[0].messaging[0].sender.id = senderId;
+    await messenger.processPayload(event);
+    assert.equal(f.cases.size, 0);
+    return f.modelInputs[0];
+  }
+  try {
+    const scoped = await useModel("eden-webhook-staging", [target]);
+    assert.equal(scoped.model, "gpt-6-luna");
+    assert.equal(scoped.reasoning_effort, "low");
+    assert.equal(scoped.max_completion_tokens, 1600);
+    assert.equal((await useModel("eden-webhook-staging", [target], "5555599999")).model, "gpt-4o-mini");
+    assert.equal((await useModel("eden-webhook-staging", [])).model, "gpt-4o-mini");
+    assert.equal((await useModel("eden-webhook-production", [target])).model, "gpt-4o-mini");
+  } finally {
+    if (service === undefined) delete process.env.RENDER_SERVICE_NAME;
+    else process.env.RENDER_SERVICE_NAME = service;
+    if (configured === undefined) delete process.env.CLINIC_MESSENGER_LUNA_TEST_THREAD;
+    else process.env.CLINIC_MESSENGER_LUNA_TEST_THREAD = configured;
+  }
+});
+
 test("uses a named family member from a complete request and answers the availability question", async () => {
   const start = Date.parse("2026-12-08T08:27:00Z");
   const f = fixture(null, null, () => ({
@@ -2029,6 +2062,115 @@ test("prices take priority over scheduling even after the visitor mentions a day
   assert.equal(f.cases.size, 0);
 });
 
+test("changing the requested time twice varies the outstanding name prompt", async () => {
+  const f = fixture(null, null, ({ message }) => ({ intent: "answer", service: "Laser hair removal", replyLanguage: "en",
+    bookingIntent: message.startsWith("Can I do"), reply: "Hair removal starts at ₱1,200 per session." }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Laser hair removal: from ₱1,200 per session.",
+    hours: "Monday to Saturday, 10:00 AM to 6:00 PM Manila time. Closed Sunday.", bookingMode: "requests" };
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  let turn = 0;
+  async function say(message) {
+    await messenger.processPayload(payload("revised-name-prompt-" + turn++, message, ++clock.now));
+    return f.sends.at(-1).message.text;
+  }
+  try {
+    clock.now = Date.parse("2026-12-14T04:00:00Z");
+    await say("What’s the difference between your two laser treatments, and how much is each?");
+    assert.match(await say("Can I do the hair removal tomorrow around four?"), /4:00 PM on Tuesday/);
+    assert.match(await say("Yep"), /What full name should I put on the request\?/);
+    assert.match(await say("Actually, could we make that half past four?"), /4:30 PM for Tuesday.*Who’s coming in/);
+    assert.match(await say("Ah dank, can i change to a quarter past 4 instead?"), /4:15 PM instead.*first and last name/);
+    assert.equal(f.modelInputs.length, 2);
+    assert.match(await say("Alex Example"), /Laser hair removal.*Tuesday, December 15, 2026 at 4:15 PM.*Alex Example/i);
+    assert.match(await say("Could we move that to 6:30 PM?"), /closed at 6:30 PM.*keep 4:15 PM/i);
+    assert.match(await say("ok"), /keep 4:15 PM.*different time/i);
+    assert.equal(f.cases.size, 0);
+    assert.match(await say("Keep it"), /4:15 PM.*Alex Example.*send it to the clinic/i);
+    assert.match(await say("ok"), /Request sent for laser hair removal.*4:15 PM/i);
+    assert.deepEqual([...f.cases.values()].map(entry => entry.details.requestedTime), ["Tuesday, December 15, 2026 at 4:15 PM"]);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
+test("Messenger recovers safely when a model offers to send a request before the details are saved", async () => {
+  const f = fixture(null, null, () => ({ intent: "answer", service: "Laser hair removal", replyLanguage: "en",
+    reply: "Thanks, Alex. I have laser hair removal at 4:15 PM. Would you like me to send this request to the clinic team? They’ll confirm here." }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Laser hair removal: from ₱1,200.", bookingMode: "requests" };
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  const thread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+  try {
+    clock.now = Date.parse("2026-12-14T04:00:00Z");
+    f.turns.set("stale-model-revision", { conversation_key: thread, received_at: new Date(clock.now).toISOString(), state: "sent",
+      draft: { intent: "answer", bookingActive: true, service: "Laser hair removal", requestedDay: "Tuesday, December 15, 2026",
+        dayLabel: "Tuesday, December 15, 2026", requestedClock: "4:00 PM", reply: "What full name should I put on the request?" } });
+    await messenger.processPayload(payload("bare-name-after-stale-model-revision", "Alex Example", ++clock.now));
+    assert.match(f.sends.at(-1).message.text, /Tuesday, December 15.*what time/i);
+    assert.equal([...f.turns.values()].at(-1).draft.requestedClock, "");
+    assert.equal(f.cases.size, 0);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
+test("Messenger booking phrasing matrix preserves the selected local slot through consent", {
+  skip: process.env.EDEN_MESSENGER_PHRASING_MATRIX !== "1"
+}, async t => {
+  const openings = ["", "I can come in at ", "Could I come in around ", "Could we come in at ",
+    "I can do ", "How about ", "We can come in at "];
+  const clocks = [
+    ["4", "4:00 PM"], ["4 o clock", "4:00 PM"], ["four", "4:00 PM"], ["4-ish", "4:00 PM"],
+    ["four o’clock", "4:00 PM"], ["quarter past four", "4:15 PM"], ["half past four", "4:30 PM"],
+    ["4.15", "4:15 PM"], ["five", "5:00 PM"], ["5 o’clock", "5:00 PM"], ["10", "10:00 AM"], ["ten", "10:00 AM"]
+  ];
+  const days = [["today", "Monday, December 14, 2026"], ["tomorrow", "Tuesday, December 15, 2026"],
+    ["Thursday", "Thursday, December 17, 2026"], ["Friday", "Friday, December 18, 2026"]];
+  const acknowledgments = ["Yep", "Yes exactly", "Yes", "Sounds good", "Yep, exactly", "Correct"];
+  const start = Date.parse("2026-12-14T01:00:00Z");
+  let scenarios = 0;
+  try {
+    for (const lead of openings) for (const [clockText, expectedClock] of clocks) {
+      for (const [dayText, expectedDay] of days) for (const acknowledgment of acknowledgments) {
+        clock.now = start;
+        const f = fixture(null, null, () => assert.fail("Known booking details should not need a model call"));
+        f.route.status = "connected";
+        f.route.location.timezone = "Asia/Manila";
+        f.route.location.messenger_facts = { services: "Laser hair removal: ₱1,200.",
+          hours: "Monday to Saturday, 10:00 AM to 6:00 PM Manila time. Closed Sunday.", bookingMode: "requests" };
+        const thread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+        f.turns.set("established-booking", { conversation_key: thread, received_at: new Date(start).toISOString(), state: "sent",
+          draft: { intent: "answer", bookingActive: true, service: "Laser hair removal", replyLanguage: "en", reply: "When would you like to come in?" } });
+        const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+        const phrase = lead + clockText + " " + dayText;
+        const label = phrase + " → " + acknowledgment;
+        await messenger.processPayload(payload("matrix-time", phrase, ++clock.now));
+        const proposal = [...f.turns.values()].at(-1).draft;
+        assert.equal(proposal.requestedDay, expectedDay, label);
+        assert.equal(proposal.clockToConfirm + " " + proposal.clockSuggestedPeriod, expectedClock, label);
+        await messenger.processPayload(payload("matrix-time-accepted", acknowledgment, ++clock.now));
+        assert.equal([...f.turns.values()].at(-1).draft.pendingAction, "booking_patient_name", label);
+        await messenger.processPayload(payload("matrix-name", "Alex Example", ++clock.now));
+        assert.equal([...f.turns.values()].at(-1).draft.pendingAction, "review_booking_request", label);
+        assert.equal(f.cases.size, 0, label);
+        const submit = payload("matrix-submit", "ok", ++clock.now);
+        await messenger.processPayload(submit);
+        await messenger.processPayload(submit);
+        assert.deepEqual([...f.cases.values()].map(entry => entry.details.requestedTime),
+          [expectedDay + " at " + expectedClock], label);
+        assert.equal(f.modelInputs.length, 0, label);
+        scenarios++;
+      }
+    }
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+  t.diagnostic(`Validated ${scenarios} booking conversations`);
+});
+
 test("Messenger carries a spoken hour across the date turn and saves a relative backup", async () => {
   const f = fixture(null, null, () => ({
     intent: "answer", service: "Skin consultation", reply: "A skin consultation is ₱800. We’re open tomorrow.", replyLanguage:"en"
@@ -2424,4 +2566,107 @@ test("Messenger service regressions with the live model", {
 }, t => {
   assert.ok(process.env.OPENAI_API_KEY, "Set OPENAI_API_KEY to run the synthetic live-model evaluation");
   return exerciseServiceRegressions(t, process.env.OPENAI_API_KEY);
+});
+
+const lunaHoldoutConversations = [
+  {
+    name: "Taglish price question before booking",
+    messages: ["Hi po! Magkano muna yung skin consultation bago ako mag-book?", "Okie, pag-iisipan ko muna."],
+    price: /(?:₱\s*|PHP\s*)?800\b/
+  },
+  {
+    name: "Cebuano question with a service shorthand",
+    messages: ["Hi! Pila ang laser pang-tangtang sa buhok? Starting price lang unta."],
+    price: /1,?200\b/
+  },
+  {
+    name: "Known payment method and unlisted payment method",
+    messages: ["Quick q, can I pay cash or GCash? Just checking for now.", "Gotcha, thanks!"],
+    noPromise: /(?:accept|take|pay (?:with|via))\s+(?:both\s+)?GCash\b/i
+  },
+  {
+    name: "Shorthand fits two saved services",
+    messages: ["Can you book me for laser sat afternoon?", "The one for hair, actually. Will check the date first."]
+  },
+  {
+    name: "Price interrupts final approval",
+    messages: ["Please book skin consultation on Saturday at 2 PM. My name is Alex Example.",
+      "Wait lang, how much is the consultation again?", "Ok thanks"],
+    price: /(?:₱\s*|PHP\s*)?800\b/, priceTurn: 1
+  },
+  {
+    name: "Two time corrections and final staff consent",
+    messages: ["Can I book laser hair removal?", "I can come in at 4 tomorrow", "Yup exactly",
+      "Actually, could we make that half past four?", "Sorry, can we change to a quarter past 4 instead?",
+      "Alex Example", "ok"],
+    booking: { service: "Laser hair removal", patientName: "Alex Example", clock: "4:15 PM" }
+  },
+  {
+    name: "Family booking with a corrected name",
+    messages: ["Please book skin consultation for my sister named Ana Example, Saturday at 3 PM.",
+      "Ah typo, her name is Jo Example.", "Go ahead"],
+    booking: { service: "Skin consultation", patientName: "Jo Example", clock: "3 PM" }
+  },
+  {
+    name: "Conditional time change and a policy question",
+    messages: ["Please book skin consultation on Saturday at 2 PM. My name is Alex Example.",
+      "If I need to move it later, do you charge for changes? Just checking po.", "Ok, wait muna."]
+  }
+];
+
+test("Messenger Luna holdout conversations", { skip: process.env.EDEN_LIVE_LUNA_HOLDOUT !== "1" }, async t => {
+  const key = process.env.OPENAI_API_KEY;
+  assert.ok(key, "Set OPENAI_API_KEY to run the synthetic Luna evaluation");
+  for (const scenario of lunaHoldoutConversations) {
+    await t.test(scenario.name, async t => {
+      const warnings = [];
+      const f = fixture(null, null, async (_input, request) => {
+        const { max_tokens, ...body } = request;
+        const response = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+          body: JSON.stringify({ ...body, model: "gpt-6-luna", reasoning_effort: "low", max_completion_tokens: 1600 }),
+          signal: AbortSignal.timeout(20000)
+        });
+        if (!response.ok) warnings.push("Luna HTTP " + response.status);
+        return response;
+      });
+      f.route.status = "connected";
+      f.route.location.timezone = "Asia/Manila";
+      f.route.location.messenger_facts = { bookingMode: "requests", currency: "PHP",
+        hours: "Monday to Saturday, 10:00 AM to 6:00 PM Manila time. Closed Sunday.",
+        services: "Laser hair removal: from ₱1,200 per session for small areas.\nLaser resurfacing: from ₱6,000 per session.\nSkin consultation: ₱800.",
+        additionalDetails: "The clinic accepts cash." };
+      const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true, clinicName: "Demo Aesthetics" }]]),
+        logger: { warn: message => warnings.push(message) } });
+      const transcript = [];
+      try {
+        for (const [index, message] of scenario.messages.entries()) {
+          clock.now = timestamp + 1000 + index * 100;
+          await messenger.processPayload(payload("luna-holdout-" + index, message, clock.now));
+          assert.equal(f.sends.length, index + 1, "one reply per message");
+          const reply = f.sends.at(-1).message.text;
+          transcript.push({ message, reply });
+          assert.ok(reply?.trim());
+          assert.notEqual(reply, transcript.at(-2)?.reply, "no identical consecutive replies");
+          if (index < scenario.messages.length - 1) assert.equal(f.cases.size, 0, "no request before final consent");
+        }
+        assert.deepEqual(warnings, []);
+        assert.ok(f.modelInputs.length > 0, "the scenario must exercise Luna");
+        if (scenario.price) assert.match(transcript[scenario.priceTurn || 0].reply, scenario.price);
+        if (scenario.noPromise) assert.doesNotMatch(transcript[0].reply, scenario.noPromise);
+        assert.equal(f.cases.size, scenario.booking ? 1 : 0);
+        if (scenario.booking) {
+          const [request] = f.cases.values();
+          assert.equal(request.kind, "booking.requested");
+          assert.equal(request.details.service.toLowerCase(), scenario.booking.service.toLowerCase());
+          assert.equal(request.details.patientName, scenario.booking.patientName);
+          assert.equal(request.details.requestedTime, "Saturday, November 7, 2026 at " + scenario.booking.clock);
+        }
+      } finally {
+        // These fixtures use fictional clinic and patient details. Review replies for tone and context separately.
+        t.diagnostic(JSON.stringify(transcript));
+        clock.now = timestamp + 1000;
+      }
+    });
+  }
 });

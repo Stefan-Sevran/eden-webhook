@@ -12,6 +12,7 @@ on:
       - main
       - codex/harborlight-visit-followup
       - codex/messenger-service-regressions
+      - codex/messenger-luna-holdout
     paths:
       - '**/*.js'
       - 'test/**'
@@ -42,3 +43,14 @@ jobs:
             exit 0
           fi
           npm run test:messenger-services
+      - name: Run booking and wording regressions
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/messenger-luna-holdout'
+        env:
+          EDEN_MESSENGER_PHRASING_MATRIX: '1'
+        run: node --test test/clinic-messenger.test.js
+      - name: Run Luna holdout conversations
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/messenger-luna-holdout'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          EDEN_LIVE_LUNA_HOLDOUT: '1'
+        run: node --test --test-name-pattern='Messenger Luna holdout conversations' test/clinic-messenger.test.js

@@ -71,6 +71,8 @@ const explicitTimeChange = new RegExp("^(?:(?:can|could|may|would) (?:i|we|you) 
   "(?:please )?(?:move|change|reschedule|push) (?:(?:it|that|this|my appointment|our appointment|the booking) )?to " +
   "(" + clockPattern + ")(?:\\s+((?:cebu|manila|philippine|ph) time))?[.!?\\s]*$", "i");
 const approveNewRequest = /^(?:yes(?:,? please)?|please do|go ahead|send it)[.!\s]*$/i;
+const plainOkay = /^ok(?:ay)?[.!\s]*$/i;
+const staffSendQuestion = /\b(?:would you like me to send (?:it|(?:this|the|that) request)(?: to the clinic(?: team)?(?: for confirmation)?)?|should I send (?:it|(?:this|the|that) request) to the clinic)\?/i;
 const agreesToSuggestedTime = /^(?:(?:oh|ah)[,\s]+)?(?:yes+(?:\s*(?:sir|ma['’]?am))?|yeps*|yup+|yeah+|yeh|correct|okay|ok|sure(?:[,\s]+(?:ok(?:ay)?|thing))?|exactly|absolutely|definitely|perfect|sounds good|that(?:['’]s| is) (?:right|correct|perfect)|that works(?: for me)?|oo(?: po)?|opo|sakto|ใช่(?:ครับ|ค่ะ)?)(?:[,\s]+(?:please|exactly|correct|that(?:['’]s| is) (?:right|correct)|that works(?: for me)?|sounds good|perfect))?[.!\s]*$/i;
 const clearBookingConsent = /^(?:(?:oh|ah)[,\s]+)?(?:(?:yeps*|yeah+|yeh|yup+|yes)[,\s]+)?(?:(?:i (?:want to|wanna|would like to)|i['’]d like to|let(?:['’]s| us)|please|go ahead and) (?:book|confirm|send)(?: (?:it|that date|that time|that slot|the appointment|the request|the booking))?|yeps*|yeah+|yeh|yup+|sure[,\s]+(?:thing|ok(?:ay)?)|oo(?: po)?|opo)(?:,? please)?[.!\s]*$/i;
 const bookingObjection = /\b(?:no|not|don['’]t|can['’]t|cannot|maybe|unless|if|instead|hold off)\b/i;
@@ -107,7 +109,7 @@ const statedClock = new RegExp("^" + statedEarlier + "(?:at\\s+)?(" + clockPatte
   ")(?:\\s+((?:cebu|manila|philippine|ph) time))?(?:\\s+(?:please|ok(?:ay)?))?[.!?\\s]*$", "i");
 const hourWords = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 const chatHour = "(?:[01]?\\d|2[0-3]|" + hourWords.slice(1).join("|") + ")";
-const clockLeadIn = /^\s*(?:(?:actually|sorry)[,\s]+)?(?:(?:i (?:already )?(?:said|mentioned|meant)|(?:(?:i|we) )?(?:could|can) do|how about|what about|maybe|say|is)\b[,\s]+)?(?:(?:at|around|about|roughly|by)\s+)*/i;
+const clockLeadIn = /^\s*(?:(?:actually|sorry)[,\s]+)?(?:(?:i (?:already )?(?:said|mentioned|meant)|(?:(?:i|we) )?(?:could|can) (?:do|come in)|(?:can|could) (?:i|we) come in|how about|what about|maybe|say|is)\b[,\s]+)?(?:(?:at|around|about|roughly|by)\s+)*/i;
 const spokenMinutes = { "oh five": 5, ten: 10, fifteen: 15, twenty: 20, "twenty five": 25, thirty: 30,
   "thirty five": 35, forty: 40, "forty five": 45, fifty: 50, "fifty five": 55 };
 const clockPeriod = "(?:\\s*([ap])\\.?m\\.?|\\s*(?:in (?:the )?)?(morning|afternoon|evening))?";
@@ -1116,7 +1118,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     };
     const finalizeIntake = async (request, language) => {
       // Old drafts can carry a review flag. Validate the current slot independently.
-      const { intent, reply, pendingAction, ...preference } = request;
+      const { intent, reply, pendingAction, awaitingTimeChoice, ...preference } = request;
       const draft = finalizeBooking(preference, previous, facts, timeZone, received, language, history);
       if (!needsReview || draft.intent === "answer") return draft;
       if (!request.requestedDay || !request.requestedClock) {
@@ -1141,7 +1143,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           revisingClosedTime: false, replyLanguage: language, reply: question[language] || question.en };
       }
       const askName = {
-        en: ["What full name should I put on the request?", "Who’s coming in? A first and last name is perfect."],
+        en: ["What full name should I put on the request?", "Who’s coming in? A first and last name is perfect.",
+          "A first and last name is all I need for the request."],
         ceb: ["Unsay tibuok ngalan sa pasyente para ani nga appointment?", "Kinsay moanhi? Palihog ihatag ang tibuok ngalan."],
         tl: ["Ano ang buong pangalan ng pasyente para sa appointment?", "Sino ang pupunta? Pakibigay ang buong pangalan niya."]
       };
@@ -1154,7 +1157,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         // A saved rule for this exact location and service resolves a model-only service verification flag.
         const review = reviewRequest({ ...draft, ...(autoBookingOffered && { serviceNeedsCheck: false }),
           autoBookingOffered: Boolean(autoBookingOffered) }, draft.patientName, language);
-        if (previous?.pendingAction === "review_booking_request" && previous.service === review.service &&
+        if (previous?.pendingAction === "review_booking_request" && !previous.awaitingTimeChoice && previous.service === review.service &&
             previous.requestedTime === review.requestedTime && previous.patientName === review.patientName &&
             previous.backupRequestedTime === review.backupRequestedTime && previous.autoBookingOffered === review.autoBookingOffered) {
           return clarifyReview();
@@ -1162,9 +1165,20 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         return review;
       }
       const names = askName[language] || askName.en;
-      const question = previous?.reply?.endsWith(names[0]) ? names[1] : names[0];
-      const acknowledgment = (language === "en" || !language) && draft.checkAvailability
-        ? "I can ask the clinic to check " + draft.requestedTime + ". " : "";
+      const recent = [...history.map(exchange => exchange.reply), previous?.reply].filter(Boolean);
+      const question = names.find(prompt => !recent.some(prior => prior.endsWith(prompt))) ||
+        names.find(prompt => !recent.at(-1)?.endsWith(prompt));
+      const changedTime = previous?.pendingAction === "booking_patient_name" && previous.dayLabel === draft.dayLabel &&
+        Number.isFinite(clockMinutes(previous.requestedClock)) && clockMinutes(previous.requestedClock) !== clockMinutes(draft.requestedClock);
+      let acknowledgment = "";
+      if (language === "en" || !language) {
+        if (changedTime) {
+          acknowledgment = previous.reply?.startsWith("I’ll put down ")
+            ? "Got it, " + draft.requestedClock + " instead. "
+            : "I’ll put down " + draft.requestedClock + " for " + draft.dayLabel.split(",")[0] + ". ";
+        }
+        else if (draft.checkAvailability) acknowledgment = "I can ask the clinic to check " + draft.requestedTime + ". ";
+      }
       return { ...draft, intent: "answer", pendingAction: "booking_patient_name", replyLanguage: language,
         reply: acknowledgment + question };
     };
@@ -1207,11 +1221,19 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         " we’re planning, or a booking you already have? Tell me which one and the new time you’d like." };
     }
     if (needsReview && !serviceQuestion && ["booking_patient_name", "review_booking_request"].includes(previous?.pendingAction)) {
-      const time = readChatClock(correctedTime);
+      const revision = /^(?:(?:ah|oh|actually|okay|ok|thanks|dank)\b[^,\n]{0,16},\s*)?(?:(?:can|could|would) (?:i|we|you) )?(?:make (?:it|that)|(?:change|move|switch)(?: (?:it|that|the time))? to)\s+(.+)$/i.exec(message);
+      const time = readChatClock(revision?.[1] || correctedTime);
       const date = time && concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
       if (date && time?.clock && /^i (?:already )?(?:said|mentioned)\b/i.test(message) &&
           ["AM", "PM"].some(period => clockMinutes(time.clock + " " + period) === clockMinutes(previous.requestedClock))) {
         return { ...previous, reply: "I have " + previous.requestedClock + ". " + previous.reply };
+      }
+      if (date && revision && time?.clock) {
+        const openTimes = ["AM", "PM"].map(period => time.clock + " " + period)
+          .filter(clock => !outsideClinicHours(facts?.hours, clock, date));
+        if (openTimes.length === 1) {
+          return finalizeIntake({ ...previous, requestedDay: date, requestedClock: openTimes[0] }, previous.replyLanguage);
+        }
       }
       if (date && time?.clock) return proposeClock(previous, time.clock, date);
       if (date && time?.exact && previous.pendingAction === "booking_patient_name") {
@@ -1253,6 +1275,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     if (needsReview && previous?.pendingAction === "review_booking_request") {
       const message = text.trim();
       const messages = bookingMessages[previous.replyLanguage];
+      if (previous.awaitingTimeChoice && /^(?:keep (?:it|that time|the original time)|(?:the )?original time (?:works|is fine))(?:,? please)?[.!\s]*$/i.test(message)) {
+        const { awaitingTimeChoice, ...retained } = previous;
+        return reviewRequest(retained, retained.patientName, retained.replyLanguage);
+      }
       const patientName = correctedPatientName(message);
       if (patientName && patientName !== previous.patientName) {
         const updated = await finalizeIntake({ ...previous, patientName, contact: undefined, appointmentReminder: undefined },
@@ -1323,7 +1349,14 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const primaryText = backupMarker ? message.slice(0, backupMarker.index) : message;
       const changesDay = [...primaryText.matchAll(dayMention)].some(([, date]) =>
         concreteChangeDay(date, timeZone, received) !== primaryDay);
-      confirmedReview = !changesDay && reviewConsent(message, previous.requestedClock, Boolean(reviewBackup?.time), previous.service);
+      const sendPrompt = plainOkay.test(message) && previous.reply?.match(staffSendQuestion)?.[0];
+      const acknowledgesStaffRequest = sendPrompt && !previous.autoBookingOffered &&
+        fullPatientName(previous.patientName) && previous.reply.trimEnd().endsWith(sendPrompt);
+      confirmedReview = !changesDay && (acknowledgesStaffRequest ||
+        reviewConsent(message, previous.requestedClock, Boolean(reviewBackup?.time), previous.service));
+      if (previous.awaitingTimeChoice && (confirmedReview || plainOkay.test(message))) {
+        return { ...previous, reply: "Should I keep " + previous.requestedClock + " on your request, or would you prefer a different time?" };
+      }
       if (reviewBackup?.closed) return { ...previous,
         reply: closedTimeReply(reviewBackup.clock, reviewBackup.closed, previous.replyLanguage, previous.requestedClock) };
       if (reviewBackup?.reply) return { ...previous, reply: reviewBackup.reply };
@@ -1342,7 +1375,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           bookingReply(message, timeZone).requestedClock || readChatClock(correctedTime)?.exact;
         if (changedClock) {
           const closed = outsideClinicHours(facts?.hours, changedClock, primaryDay);
-          if (closed) return { ...previous, reply: closedTimeReply(changedClock, closed, previous.replyLanguage, previous.requestedClock) };
+          if (closed) return { ...previous, awaitingTimeChoice: true,
+            reply: closedTimeReply(changedClock, closed, previous.replyLanguage, previous.requestedClock) };
           return finalizeIntake({ ...previous, requestedClock: changedClock }, previous.replyLanguage);
         }
       }
@@ -1904,6 +1938,16 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         return { intent: "answer", reply: "Of course. Take your time.", service, serviceNeedsCheck, requestedTime: "" };
       }
       if (intake) return finalizeIntake(request, draft.replyLanguage || previous?.replyLanguage);
+      if (needsReview && bookingActive && staffSendQuestion.test(draft.reply)) {
+        // Only the booking controller can present a request for final approval.
+        if (continuing && !request.patientName) {
+          const day = request.dayLabel;
+          return { ...previous, requestedClock: "", requestedTime: day, pendingAction: null, intent: "answer",
+            reply: day ? "I have " + day + ". What time should I put on the request?" :
+              "What date and time should I use for your request?" };
+        }
+        return finalizeIntake(request, draft.replyLanguage || previous?.replyLanguage);
+      }
       return { intent: draft.intent, reply: draft.reply.trim().slice(0, 900), ...request,
         ...(submitted && draft.intent === "handoff" ? { targetCaseKey: submitted.event_key, requestAction: "follow_up" } : {}),
         ...(previousFollowup && draft.intent === "answer" ? { lastFollowup: previousFollowup } : {}) };
