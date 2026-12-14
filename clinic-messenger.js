@@ -986,7 +986,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     return { intent: "booking", reply: localized, ...request };
   }
 
-  async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false, locationId) {
+  async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false,
+    { locationId, useLuna = false } = {}) {
     const needsReview = page.selfService && !calendarGuidance;
     const message = text.trim();
     const correctedTime = message.replace(/^(?:(?:oh|ah|no|sorry|actually)[,\s]+)?(?:i meant|i said|make it|change it to|move it to|it should be)[,\s]+/i, "");
@@ -1687,8 +1688,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         headers: { Authorization: "Bearer " + openaiKey, "Content-Type": "application/json" },
         signal: AbortSignal.timeout(8000),
         body: JSON.stringify({
-          model: "gpt-4o-mini", store: false, response_format: { type: "json_object" },
-          max_tokens: 500,
+          ...(useLuna ? { model: "gpt-6-luna", reasoning_effort: "low", max_completion_tokens: 1600 }
+            : { model: "gpt-4o-mini", max_tokens: 500 }),
+          store: false, response_format: { type: "json_object" },
           messages: [
             { role: "system", content: `You are the AI receptionist for ${page.clinicName}. ${explainProcedures ? 'Use approved facts for all claims about this clinic.' : 'Use only the approved facts below.'} Never diagnose, prescribe, promise a slot, or say an appointment is confirmed. For urgent dental availability, acknowledge the urgency and explain what the visitor can do now. If there is no verified slot or urgent clinic contact, suggest calling a nearby dental clinic for urgent care. Reserve emergency services guidance for serious warning signs, such as difficulty breathing or swallowing, or a serious injury. On a follow-up like “Who do I contact?” or “You mean a hospital?”, stay with the urgent-care question and answer it directly. Never invent a local provider, phone number or availability. Hand off questions asking for a person’s clinical assessment, product safety for that person, or a change to an existing appointment, and explicit requests for a staff member. General questions about what a procedure involves or the usual types of ingredients can get brief, neutral educational context. Avoid recommending a method, implying one works better, or guaranteeing safety. Direct personal questions about exposure or risks to a dentist. When the visitor sounds worried, lead with a short acknowledgment specific to that concern. For an ordinary general question about X-rays, “Good question. It’s understandable to wonder about the radiation.” sounds more natural than a generic greeting or a clinical lecture. Then answer plainly in a sentence or two. Do not gather or repeat medical history.
 ${conversationalStyle}
@@ -1912,6 +1914,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     }
   }
 
+  const lunaTestThread = process.env.RENDER_SERVICE_NAME === "eden-webhook-staging"
+    ? process.env.CLINIC_MESSENGER_LUNA_TEST_THREAD : undefined;
   const rescheduleLocation = process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION;
   const patientRescheduleEnabled = locationId => process.env.RENDER_SERVICE_NAME === "eden-webhook-staging" &&
     isUuid(rescheduleLocation) && rescheduleLocation === locationId && Boolean(appSecret);
@@ -2177,8 +2181,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         draft = { intent: "answer", reply };
       } else if (!hasAttachment && message.text) {
         customerMessage = message.text;
+        const useLuna = page.selfService && !testId && conversationKey === lunaTestThread &&
+          resetOnlyTestThreads.includes(conversationKey);
         draft = await draftReply(page, context, history, message.text, route.location.messenger_facts,
-          route.location.timezone, received, submitted, false, canAutoBook ? route.location_id : undefined);
+          route.location.timezone, received, submitted, false, { locationId: canAutoBook ? route.location_id : undefined, useLuna });
         const greeting = !context && page.selfService && /^\s*(hey|hi(?: there)?|hello)\b/i.exec(message.text)?.[1]?.toLowerCase();
         if (greeting && draft.intent === "answer" && !draft.discussingUrgentCare &&
             !/^(?:hi|hello|hey|good (?:morning|afternoon|evening)|kumusta|maayong|magandang)\b/i.test(draft.reply)) {
