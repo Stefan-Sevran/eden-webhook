@@ -635,16 +635,30 @@ function mentionsService(text, service) {
   return new RegExp("(?<![\\p{L}\\p{N}])" + escaped + "s?(?![\\p{L}\\p{N}])", "u").test(serviceLabel(text));
 }
 
-function savedPriceReply(message, facts) {
-  const question = /^how much (?:for|is) (?:a |an |the )?([^?!.\n]+?)(?: if (?:i|we) come (.+?))?[?.!]*$/i.exec(message);
+function savedPriceReply(message, facts, bookingService) {
+  const question = /^how much (?:for|is) (?:(a|an|the) )?([^?!.\n]+?)(?: if (?:i|we) come (.+?))?[?.!]*$/i.exec(message);
   if (!question || typeof facts?.services !== "string") return "";
-  const [, subject, when] = question;
+  const [, article, subject, when] = question;
   if (when && ![...when.matchAll(completePreference)].some(([slot]) => slot === when)) return "";
   const normalize = name => serviceLabel(name).replace(/^(?:dental|teeth) (?=cleaning$)/, "");
-  const matches = [];
+  const requested = normalize(subject);
+  const bookedService = bookingService ? normalize(bookingService) : "";
+  const services = [];
   for (const line of facts.services.split(/\r?\n/)) {
     const [, label, details] = /^[\s•*-]*([^:：]+?)(?:\s*[:：]\s*|\s+[—–-]\s+)(.+)$/.exec(line) || [];
-    if (label && normalize(label) === normalize(subject)) matches.push({ label, details });
+    if (label) services.push({ label, details, key: normalize(label) });
+  }
+  let matches = services.filter(service => service.key === requested);
+  if (matches.length === 0) {
+    const contextual = /^(?:it|that|this)$/.test(requested) ||
+      (article?.toLowerCase() === "the" && bookedService.endsWith(" " + requested));
+    if (contextual && bookedService) {
+      matches = services.filter(service => service.key === bookedService);
+    } else {
+      const choices = [...new Set(facts.services.split(/\r?\n/).map(approvedServiceName)
+        .filter(label => normalize(label).endsWith(" " + requested)))];
+      if (choices.length > 1) return "Which service did you mean? We list " + choices.join(" and ") + ".";
+    }
   }
   if (matches.length !== 1) return "";
   const [{ label, details }] = matches;
@@ -1041,7 +1055,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       (!directBookingRequest.test(message) &&
         (asksPrice.test(message) || (asksServiceDetails.test(message) && !clockMention.test(message))));
     if (needsReview && serviceQuestion && !requestsPerson.test(message)) {
-      const priceReply = savedPriceReply(message, facts);
+      const priceReply = savedPriceReply(message, facts, previous?.bookingActive ? previous.service : undefined);
       if (priceReply) return { ...previous, intent: "answer", reply: priceReply, askedServiceDetails: true };
     }
     if (onlyAsking && !directBookingRequest.test(message)) {

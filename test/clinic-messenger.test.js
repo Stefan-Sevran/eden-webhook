@@ -2603,6 +2603,52 @@ test("a change-fee question gets an answer without another invitation to submit"
   }
 });
 
+test("price questions use the active service for shorthand and preserve the reviewed booking", async () => {
+  const f = fixture(null, null, ({ message }) => {
+    assert.match(message, /^Please book skin consultation/);
+    return { intent: "booking", service: "Skin consultation", replyLanguage: "en", reply: "I can help with the request." };
+  });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {
+    bookingMode: "requests",
+    services: "Skin consultation: ₱800.\nHair consultation: from ₱1,200.\nLaser hair removal: from ₱1,700."
+  };
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  let turn = 0;
+  async function say(text) {
+    await messenger.processPayload(payload("contextual-price-" + turn++, text, ++clock.now));
+    const reply = f.sends.at(-1).message.text;
+    assert.equal(f.cases.size, 0);
+    return reply;
+  }
+  try {
+    clock.now = timestamp + 1000;
+    assert.match(await say("How much is a consultation?"), /Which service.*Skin consultation and Hair consultation/);
+    assert.match(await say("Please book skin consultation on Saturday at 2 PM. My name is Alex Example."), bookingNudge);
+    const reviewedClock = [...f.turns.values()].at(-1).draft.requestedClock;
+    for (const [message, expected] of [
+      ["How much is the consultation?", "Skin consultation: ₱800."],
+      ["How much is that?", "Skin consultation: ₱800."],
+      ["How much is the hair consultation?", "Hair consultation: from ₱1,200."],
+      ["How much is a consultation?", "Which service did you mean? We list Skin consultation and Hair consultation."],
+      ["ok, thanks", "You’re welcome."]
+    ]) {
+      assert.equal(await say(message), expected);
+      const draft = [...f.turns.values()].at(-1).draft;
+      assert.equal(draft.service, "Skin consultation");
+      assert.equal(draft.requestedClock, reviewedClock);
+      assert.equal(draft.patientName, "Alex Example");
+      assert.equal(draft.pendingAction, "review_booking_request");
+    }
+    await messenger.processPayload(payload("contextual-price-approval", "Go ahead", ++clock.now));
+    assert.equal(f.cases.size, 1);
+    assert.equal([...f.cases.values()][0].details.service, "Skin consultation");
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
 const lunaHoldoutConversations = [
   {
     name: "Taglish price question before booking",
@@ -2625,9 +2671,10 @@ const lunaHoldoutConversations = [
   },
   {
     name: "Price interrupts final approval",
-    messages: ["Please book skin consultation on Saturday at 2 PM. My name is Alex Example.",
-      "Wait lang, how much is the consultation again?", "Ok thanks"],
-    price: /(?:₱\s*|PHP\s*)?800\b/, priceTurn: 1, noNudgeAt: [1]
+    messages: ["Quick q, can I pay cash or GCash? Just checking for now.",
+      "Please book skin consultation on Saturday at 2 PM. My name is Alex Example.",
+      "How much is the consultation?", "Ok thanks"],
+    price: /(?:₱\s*|PHP\s*)?800\b/, priceTurn: 2, noNudgeAt: [2, 3]
   },
   {
     name: "Two time corrections and final staff consent",
