@@ -63,6 +63,7 @@ const conversationalTimeChange = new RegExp(
 const reminderOptIn = /^(email|sms) reminders?\s*:\s*(.*)$/i;
 const priceQuestion = /\b(?:prices?|costs?|fees?|how much)\b.{0,65}\b(?:first|before (?:i|we) book)\b/i;
 const asksPrice = /\b(?:how much(?!\s+(?:time|longer)\b)|(?:what(?:['’]s| is| are)|tell me)\b.{0,40}\b(?:prices?|costs?|fees?))\b/i;
+const asksBookingPolicy = /\b(?:(?:what(?:['’]s| is)|do you have|tell me)\b[^.!?]{0,35}\b(?:cancellation|reschedul\w*|(?:appointment )?change) polic(?:y|ies)|(?:do|would) you charge\b[^.!?]{0,35}\b(?:chang(?:e|es|ing)|reschedul\w*|cancel\w*)|(?:is there|will there be)\b[^.!?]{0,25}\b(?:cancellation|reschedul\w*|change) fee)\b/i;
 const serviceCheck = /\b(?:saw|found|listed)\b.{0,85}\b(?:on|in) (?:your|the) (?:web\s?site|service list)\b.{0,35}\b(?:check|confirm)\b/i;
 const shortAvailabilityQuestion = /^(?:so[, ]+)?what times? (?:do )?(?:you|you've) (?:got|have)(?: available)?[?! .]*$/i;
 
@@ -1027,7 +1028,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
     }
     const onlyAsking = browsingOnly.test(message);
-    const serviceQuestion = priceQuestion.test(message) || serviceCheck.test(message) ||
+    const bookingPolicyQuestion = message.includes("?") && asksBookingPolicy.test(message);
+    const serviceQuestion = bookingPolicyQuestion || priceQuestion.test(message) || serviceCheck.test(message) ||
       (!directBookingRequest.test(message) &&
         (asksPrice.test(message) || (asksServiceDetails.test(message) && !clockMention.test(message))));
     if (needsReview && serviceQuestion && !requestsPerson.test(message)) {
@@ -1485,7 +1487,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         }
       }
       if (serviceQuestion) {
-        return answer("I don’t have those details to quote here. If the website lists something different, you can share what you saw.");
+        return answer(bookingPolicyQuestion ? "The clinic team can clarify that policy here in Messenger." :
+          "I don’t have those details to quote here. If the website lists something different, you can share what you saw.");
       }
       if (previous?.bookingActive || directBookingRequest.test(message)) {
         return answer("I’m having trouble checking your booking request right now. Please try again in a moment.");
@@ -1815,13 +1818,14 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (englishQuestion) draft.replyLanguage = "en";
       if (answerServiceQuestion) {
         const reply = draft.reply.split(/(?<=[.!?])\s+/)
-          .filter(sentence => !asksForScheduleInReply.test(sentence) &&
+          .filter(sentence => !staffSendQuestion.test(sentence) && !asksForScheduleInReply.test(sentence) &&
             !/\b(?:would you like (?:me |to )?.*(?:book|schedule)|(?:shall|should) i (?:book|schedule)|please (?:share|provide|confirm) (?:a |your )?(?:time|date|(?:full )?name)|(?:would you like|do you want) (?:me )?to (?:go ahead|proceed|continue|send)(?:\b.{0,75})\b(?:request|appointment|booking|slot)\b)/i.test(sentence))
           .join(" ");
         return { ...previous, intent: "answer",
           service: previous?.bookingActive ? previous.service : proposedService || service,
           serviceNeedsCheck, askedServiceDetails: true, replyLanguage: draft.replyLanguage || previous?.replyLanguage,
-          reply: reply || "I don’t have those treatment details to quote here. The dentist would need to assess what’s involved before giving a price or timeline." };
+          reply: reply || (bookingPolicyQuestion ? "The clinic team can clarify that policy here in Messenger." :
+            "I don’t have those treatment details to quote here. The dentist would need to assess what’s involved before giving a price or timeline.") };
       }
       const previousFollowup = previous?.lastFollowup;
       const statedPreference = bookingReply(text, timeZone);

@@ -2568,6 +2568,40 @@ test("Messenger service regressions with the live model", {
   return exerciseServiceRegressions(t, process.env.OPENAI_API_KEY);
 });
 
+const bookingNudge = /\b(?:would you like me to|shall I|should I|want me to)\s+(?:.{0,35}\s+)?(?:send|submit|confirm|book)\b/i;
+
+test("a change-fee question gets an answer without another invitation to submit", async () => {
+  const f = fixture(null, null, ({ message }) => message.includes("charge for changes") ? {
+    intent: "answer", replyLanguage: "en",
+    reply: "The clinic can clarify any change fees. Would you like me to send your request for Saturday at 2 PM?"
+  } : { intent: "booking", service: "Skin consultation", replyLanguage: "en", reply: "I can help with your request." });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { bookingMode: "requests", services: "Skin consultation: ₱800." };
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  let turn = 0;
+  async function say(text) {
+    await messenger.processPayload(payload("change-fee-" + turn++, text, ++clock.now));
+    return f.sends.at(-1).message.text;
+  }
+  try {
+    clock.now = timestamp + 1000;
+    assert.match(await say("Please book skin consultation on Saturday at 2 PM. My name is Alex Example."), bookingNudge);
+    const reviewedClock = [...f.turns.values()].at(-1).draft.requestedClock;
+    const answer = await say("If I need to move it later, do you charge for changes? Just checking po.");
+    assert.equal(answer, "The clinic can clarify any change fees.");
+    assert.doesNotMatch(answer, bookingNudge);
+    const pending = [...f.turns.values()].at(-1).draft;
+    assert.equal(pending.patientName, "Alex Example");
+    assert.equal(pending.requestedClock, reviewedClock);
+    assert.equal(f.cases.size, 0);
+    await say("Go ahead");
+    assert.equal(f.cases.size, 1);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
 const lunaHoldoutConversations = [
   {
     name: "Taglish price question before booking",
@@ -2592,14 +2626,15 @@ const lunaHoldoutConversations = [
     name: "Price interrupts final approval",
     messages: ["Please book skin consultation on Saturday at 2 PM. My name is Alex Example.",
       "Wait lang, how much is the consultation again?", "Ok thanks"],
-    price: /(?:₱\s*|PHP\s*)?800\b/, priceTurn: 1
+    price: /(?:₱\s*|PHP\s*)?800\b/, priceTurn: 1, noNudgeAt: [1]
   },
   {
     name: "Two time corrections and final staff consent",
     messages: ["Can I book laser hair removal?", "I can come in at 4 tomorrow", "Yup exactly",
       "Actually, could we make that half past four?", "Sorry, can we change to a quarter past 4 instead?",
       "Alex Example", "ok"],
-    booking: { service: "Laser hair removal", patientName: "Alex Example", clock: "4:15 PM" }
+    booking: { service: "Laser hair removal", patientName: "Alex Example", clock: "4:15 PM" },
+    variedQuestionAt: [2, 3, 4], nameProvidedAt: 5
   },
   {
     name: "Family booking with a corrected name",
@@ -2610,7 +2645,8 @@ const lunaHoldoutConversations = [
   {
     name: "Conditional time change and a policy question",
     messages: ["Please book skin consultation on Saturday at 2 PM. My name is Alex Example.",
-      "If I need to move it later, do you charge for changes? Just checking po.", "Ok, wait muna."]
+      "If I need to move it later, do you charge for changes? Just checking po.", "Ok, wait muna."],
+    noNudgeAt: [1, 2]
   }
 ];
 
@@ -2639,6 +2675,7 @@ test("Messenger Luna holdout conversations", { skip: process.env.EDEN_LIVE_LUNA_
       const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true, clinicName: "Demo Aesthetics" }]]),
         logger: { warn: message => warnings.push(message) } });
       const transcript = [];
+      const previousQuestions = new Set();
       try {
         for (const [index, message] of scenario.messages.entries()) {
           clock.now = timestamp + 1000 + index * 100;
@@ -2648,6 +2685,17 @@ test("Messenger Luna holdout conversations", { skip: process.env.EDEN_LIVE_LUNA_
           transcript.push({ message, reply });
           assert.ok(reply?.trim());
           assert.notEqual(reply, transcript.at(-2)?.reply, "no identical consecutive replies");
+          if (scenario.noNudgeAt?.includes(index)) assert.doesNotMatch(reply, bookingNudge, "no booking nudge on a policy or price turn");
+          if (index >= scenario.nameProvidedAt) {
+            assert.doesNotMatch(reply, /\b(?:what (?:full )?name|who[’']s coming|first and last name)\b/i, "do not ask for the name again");
+          }
+          if (scenario.variedQuestionAt?.includes(index)) {
+            for (const question of reply.match(/[^.!?]+\?/g) || []) {
+              const normalized = question.trim().toLowerCase();
+              assert.ok(!previousQuestions.has(normalized), "do not reuse the same booking question after a correction");
+              previousQuestions.add(normalized);
+            }
+          }
           if (index < scenario.messages.length - 1) assert.equal(f.cases.size, 0, "no request before final consent");
         }
         assert.deepEqual(warnings, []);
