@@ -681,7 +681,8 @@ function metaErrorHint(message) {
 
 function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome, openaiKey, getStoredPageToken, commentPilot, readSetupTest, resolveSelfServicePage, markSelfServiceTest, setupWorkspaceUrl = "https://clinicnet.live/clinic/",
   calendarPilots = new Map(),
-  fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false, appointmentReminders, freshTestThread, automaticBooking = false }) {
+  fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false, appointmentReminders, freshTestThread,
+  resetOnlyTestThreads = [], automaticBooking = false }) {
   const processors = new Map();
   const recentConversations = new Map();
   const reminderChannels = appointmentReminders?.channels ?? [];
@@ -1934,8 +1935,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const eventKey = outcomeKey("clinic_messenger_turn", conversationKey, testId || messageId);
     let turn = await ledger.messengerTurn(eventKey);
     let customerMessage = "";
-    const canStartFresh = page.selfService && !testId && conversationKey === freshTestThread;
-    const canAutoBook = automaticBooking && canStartFresh;
+    const primaryTestThread = page.selfService && !testId && conversationKey === freshTestThread;
+    const canStartFresh = primaryTestThread || (page.selfService && !testId && resetOnlyTestThreads.includes(conversationKey));
+    const canAutoBook = automaticBooking && primaryTestThread;
     if (!turn && canStartFresh && !hasAttachment) {
       const reset = quickReply === startFreshTest || /^start fresh test[.!\s]*$/i.test(text.trim());
       const openControls = /^eden test controls[.!\s]*$/i.test(text.trim());

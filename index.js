@@ -153,6 +153,8 @@ const clinicMessenger = createClinicMessenger({
   readSetupTest: (...args) => messengerConnect.readSetupTest(...args),
   ...(stagingMessengerSelfService && {
     freshTestThread: process.env.CLINIC_MESSENGER_FRESH_TEST_THREAD,
+    resetOnlyTestThreads: (process.env.CLINIC_MESSENGER_RESET_ONLY_TEST_THREADS || "").split(",")
+      .map(thread => thread.trim()).filter(thread => /^[a-f0-9]{64}$/.test(thread)),
     appointmentReminders: createAppointmentReminderSender({
       resendKey: process.env.RESEND_API_KEY, fromEmail: process.env.RESEND_FROM_EMAIL,
       smsAccountSid: process.env.TWILIO_REMINDER_ACCOUNT_SID, smsAuthToken: process.env.TWILIO_REMINDER_AUTH_TOKEN,
