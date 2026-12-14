@@ -12,6 +12,7 @@ on:
       - main
       - codex/harborlight-visit-followup
       - codex/messenger-service-regressions
+      - codex/messenger-model-comparison
     paths:
       - '**/*.js'
       - 'test/**'
@@ -42,3 +43,9 @@ jobs:
             exit 0
           fi
           npm run test:messenger-services
+      - name: Compare Messenger models using synthetic conversations
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/messenger-model-comparison'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          EDEN_COMPARE_MESSENGER_MODELS: '1'
+        run: node --test --test-name-pattern='Messenger model comparison' test/clinic-messenger.test.js

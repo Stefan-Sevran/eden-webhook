@@ -257,6 +257,27 @@ function readChatClock(text) {
   return meridiem ? { exact: clock + " " + meridiem, military: !period && !daypart } : { clock };
 }
 
+const relativeDuration = "(\\d{1,3}|an?|" + hourWords.slice(1).join("|") + ")\\s*(hours?|hrs?|minutes?|mins?)";
+const relativeToNow = "(?:in\\s+(?:(?:about|around)\\s+)?" + relativeDuration + "|" + relativeDuration +
+  "\\s+from\\s+now|in (?:about |around )?half an hour|half an hour from now)(?:[,\\s]+please)?[.?!\\s]*$";
+const relativeTimeReply = new RegExp("^" + relativeToNow, "i");
+const relativeTimeSuffix = new RegExp("\\b" + relativeToNow, "i");
+
+function relativeBookingPreference(text, timeZone, received, allowPrefix = false) {
+  const match = text.replace(clockLeadIn, "").match(allowPrefix ? relativeTimeSuffix : relativeTimeReply);
+  if (!match || !timeZone) return null;
+  const amount = (match[1] || match[3] || "").toLowerCase();
+  const count = /^\d+$/.test(amount) ? Number(amount) : /^an?$/.test(amount) ? 1 : hourWords.indexOf(amount);
+  const minutes = amount ? count * (/^h/i.test(match[2] || match[4]) ? 60 : 1) : 30;
+  if (minutes <= 0) return null;
+  const target = received + minutes * 60000;
+  const requestedDay = calendarDay("today", timeZone, target);
+  if (requestedDay === "today") return null;
+  const requestedClock = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit", hour12: true })
+    .format(target).replace(/\s+/g, " ");
+  return { requestedDay, requestedClock, dayAnchor: received };
+}
+
 function dateCorrection(text) {
   const message = text.trim();
   const phrase = message.replace(correctionPrefix, "");
@@ -1167,6 +1188,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { ...draft, intent: "answer", pendingAction: "booking_patient_name", replyLanguage: language,
         reply: acknowledgment + question };
     };
+    if (needsReview && !serviceQuestion && previous?.bookingActive && previous.service) {
+      const relative = relativeBookingPreference(correctedTime, timeZone, received);
+      if (relative) {
+        return finalizeIntake({ ...previous, ...relative, flexibility: "" }, previous.replyLanguage || "en");
+      }
+    }
     if (needsReview && !serviceQuestion && !requestsPerson.test(message)) {
       const choices = ambiguousBookingServices(message, facts);
       if (choices.length) {
@@ -1866,6 +1893,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       if (needsReview && bookingActive && request.service && !request.requestedClock) {
         const dates = [...text.matchAll(dayMention)];
+        if (!dates.length && !/\b(?:or|either|not|can['’]t|cannot)\b/i.test(text)) {
+          const relative = relativeBookingPreference(text, timeZone, received, true);
+          if (relative) return finalizeIntake({ ...request, ...relative, flexibility: "" }, draft.replyLanguage || "en");
+        }
         if (dates.length === 1 && !/\b(?:or|either|instead of|not|can't|cannot)\b/i.test(text)) {
           const [{ 0: dayText, index }] = dates;
           const date = concreteChangeDay(dayText, timeZone, received);

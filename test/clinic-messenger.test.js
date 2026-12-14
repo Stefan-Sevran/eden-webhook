@@ -1397,6 +1397,37 @@ test("the allowlisted staging tester starts over with a button and keeps old boo
   }
 });
 
+test("a reset-only staging tester starts fresh and still sends bookings to staff", async () => {
+  const f = fixture(null, null, ({ message }) => message === "Please book cleaning tomorrow at 3 PM"
+    ? { intent: "booking", service: "Cleaning", reply: "Cleanings are available through the clinic." }
+    : { intent: "answer", reply: "How can I help?" });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Cleaning: ₱1,500.", bookingMode: "requests" };
+  const tester = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+  let availabilityChecks = 0;
+  f.ledger.messengerAutoBookingAvailable = async () => { availabilityChecks++; return true; };
+  const messenger = f.make({
+    pages: new Map([[pageId, { ...page, selfService: true }]]), automaticBooking: true,
+    freshTestThread: "different-thread", resetOnlyTestThreads: [tester]
+  });
+  async function say(text) {
+    await messenger.processPayload(payload("reset-only-" + ++clock.now, text, clock.now));
+    return f.sends.at(-1).message.text;
+  }
+  try {
+    clock.now = Date.parse("2026-12-13T06:00:00Z");
+    assert.match(await say("Start fresh test"), /Fresh test started/);
+    assert.match(await say("Please book cleaning tomorrow at 3 PM"), /full name/);
+    assert.match(await say("Alex Example"), /send it to the clinic/);
+    assert.match(await say("Yes"), /Request sent/);
+    assert.equal(f.cases.size, 1);
+    assert.equal(availabilityChecks, 0);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
 test("uses a named family member from a complete request and answers the availability question", async () => {
   const start = Date.parse("2026-12-08T08:27:00Z");
   const f = fixture(null, null, () => ({
@@ -2029,6 +2060,68 @@ test("prices take priority over scheduling even after the visitor mentions a day
   assert.equal(f.cases.size, 0);
 });
 
+async function exerciseCasualBookingTimes(t, liveDraft) {
+  const scenarios = [
+    { turns: ["Today at 4", "Yes exactly"], expected: "4:00 PM", restate: "I already said 4 o clock" },
+    { turns: ["Today", "I already said 4 o clock", "Yeah, that’s right"], expected: "4:00 PM" },
+    { turns: ["Today", "at four", "Exactly"], expected: "4:00 PM" },
+    { turns: ["Around 4ish today", "Yes, correct"], expected: "4:00 PM" },
+    { turns: ["Today at 4", "I already said four o’clock"], expected: "4:00 PM" },
+    { turns: ["At four thirty", "Today", "Sounds good"], expected: "4:30 PM" },
+    { turns: ["Today", "quarter to four", "Yep, exactly"], expected: "3:45 PM" },
+    { turns: ["Today at four in the afternoon"], expected: "4:00 PM", exact: true },
+    { turns: ["Today", "18:00", "Actually, at five", "Correct"], expected: "5:00 PM" },
+    { turns: ["Today at ten", "Yes exactly"], expected: "10:00 AM" },
+    { turns: ["Today", "four or five", "at five", "Absolutely"], expected: "5:00 PM" },
+    { turns: ["Today at 4", "I meant 10 am"], expected: "10 am", exact: true },
+    { turns: ["2 hours from now"], expected: "11:00 AM", exact: true },
+    { turns: ["In about half an hour", "In about an hour"], expected: "10:00 AM", exact: true },
+    { first: "Please book laser treatment in two hours.", turns: [], expected: "11:00 AM", exact: true },
+    { turns: ["In 2 hrs"], expected: "1:30 AM", exact: true, afterMidnight: true },
+    { first: "Can I book a laser treatment today around four?", turns: ["Yes exactly"], expected: "4:00 PM" }
+  ];
+  for (const { first = "Yes, can i book laser treatment? If your prices are good", turns, expected, exact, restate, afterMidnight } of scenarios) {
+    await t.test([first, ...turns].join(" → "), async () => {
+      const f = fixture(null, null, liveDraft || (() => ({
+        intent: "booking", service: "Laser treatment", reply: "I can help with that.", replyLanguage: "en"
+      })));
+      f.route.status = "connected";
+      f.route.location.timezone = "Asia/Manila";
+      f.route.location.messenger_facts = { services: "Laser treatment: from ₱1,200.",
+        hours: afterMidnight ? "" : "Monday to Saturday, 10:00 AM to 6:00 PM Manila time. Closed Sunday.", bookingMode: "requests" };
+      const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+      let index = 0;
+      async function say(message) {
+        await messenger.processPayload(payload("casual-booking-clock-" + index++, message, ++clock.now));
+        return [...f.turns.values()].at(-1).draft;
+      }
+      try {
+        clock.now = Date.parse(afterMidnight ? "2026-12-14T15:30:00Z" : "2026-12-14T01:00:00Z");
+        const drafts = [await say(first)];
+        for (const message of turns) drafts.push(await say(message));
+        if (!exact) assert.equal(drafts.at(-2).clockSuggestedPeriod, expected.split(" ")[1]);
+        assert.match(drafts.at(-1).reply, /full name/i);
+        assert.equal(drafts.at(-1).requestedClock, expected);
+        if (!liveDraft) assert.equal(f.modelInputs.length, 1);
+        if (restate) assert.match((await say(restate)).reply, /I have 4:00 PM.*full name/i);
+        if (turns.includes("18:00")) assert.match(drafts[turns.indexOf("18:00") + 1].reply, /closed at 18:00/i);
+        if (turns.includes("four or five")) assert.match(drafts[turns.indexOf("four or five") + 1].reply, /first choice/i);
+        if (turns.includes("In about half an hour")) assert.match(drafts[1].reply, /closed at 9:30 AM/i);
+        assert.match((await say("Alex Example")).reply, /send it to the clinic/i);
+        assert.equal(f.cases.size, 0);
+        await say("Yes");
+        assert.equal(f.cases.size, 1);
+        const date = afterMidnight ? "Tuesday, December 15, 2026" : "Monday, December 14, 2026";
+        assert.equal([...f.cases.values()][0].details.requestedTime, date + " at " + expected);
+      } finally {
+        clock.now = timestamp + 1000;
+      }
+    });
+  }
+}
+
+test("Messenger understands casual booking times and keeps the accepted slot through intake", t => exerciseCasualBookingTimes(t));
+
 test("Messenger carries a spoken hour across the date turn and saves a relative backup", async () => {
   const f = fixture(null, null, () => ({
     intent: "answer", service: "Skin consultation", reply: "A skin consultation is ₱800. We’re open tomorrow.", replyLanguage:"en"
@@ -2326,18 +2419,30 @@ const serviceRegressionClinics = [
   }
 ];
 
-async function exerciseServiceRegressions(t, liveKey = "") {
+function liveMessengerDraft(key, model, stats) {
+  return async (_input, body) => {
+    const { max_tokens, ...request } = body;
+    const started = performance.now();
+    const response = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+      body: JSON.stringify({ ...request, model, ...(model === "gpt-6.2-sol"
+        ? { reasoning_effort: "low", max_completion_tokens: 1600 } : { max_tokens }) }),
+      signal: AbortSignal.timeout(20000)
+    });
+    const data = await response.clone().json();
+    stats.push({ elapsedMs: performance.now() - started, status: response.status, usage: data.usage });
+    return response;
+  };
+}
+
+async function exerciseServiceRegressions(t, liveDraft) {
   for (const scenario of serviceRegressionClinics) {
     await t.test(scenario.clinic, async () => {
       const warnings = [];
       const f = fixture(null, null, async ({ message }, body) => {
-        if (liveKey) {
-          const response = await fetch("https://api.openai.com/v1/chat/completions", {
-            method: "POST",
-            headers: { Authorization: "Bearer " + liveKey, "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-            signal: AbortSignal.timeout(20000)
-          });
+        if (liveDraft) {
+          const response = await liveDraft({ message }, body);
           if (!response.ok) warnings.push("Model API returned HTTP " + response.status);
           return response;
         }
@@ -2423,5 +2528,30 @@ test("Messenger service regressions with the live model", {
   skip: process.env.EDEN_LIVE_MESSENGER_EVAL !== "1"
 }, t => {
   assert.ok(process.env.OPENAI_API_KEY, "Set OPENAI_API_KEY to run the synthetic live-model evaluation");
-  return exerciseServiceRegressions(t, process.env.OPENAI_API_KEY);
+  return exerciseServiceRegressions(t, liveMessengerDraft(process.env.OPENAI_API_KEY, "gpt-4o-mini", []));
+});
+
+test("Messenger model comparison on the same synthetic booking and service replays", {
+  skip: process.env.EDEN_COMPARE_MESSENGER_MODELS !== "1"
+}, async t => {
+  const key = process.env.OPENAI_API_KEY;
+  assert.ok(key, "Set OPENAI_API_KEY to run the synthetic live-model comparison");
+  for (const model of ["gpt-4o-mini", "gpt-6.2-sol"]) {
+    await t.test(model, async t => {
+      const stats = [];
+      const liveDraft = liveMessengerDraft(key, model, stats);
+      try {
+        await exerciseServiceRegressions(t, liveDraft);
+        await exerciseCasualBookingTimes(t, liveDraft);
+      } finally {
+        const latencies = stats.map(call => call.elapsedMs).sort((a, b) => a - b);
+        const percentile = p => latencies.length ? Math.round(latencies[Math.ceil(latencies.length * p) - 1]) : null;
+        const total = field => stats.reduce((sum, call) => sum + (call.usage?.[field] || 0), 0);
+        t.diagnostic(JSON.stringify({ model, calls: stats.length, p50Ms: percentile(0.5), p95Ms: percentile(0.95),
+          inputTokens: total("prompt_tokens"), outputTokens: total("completion_tokens"),
+          cachedInputTokens: stats.reduce((sum, call) => sum + (call.usage?.prompt_tokens_details?.cached_tokens || 0), 0),
+          failedStatuses: stats.filter(call => call.status >= 400).map(call => call.status) }));
+      }
+    });
+  }
 });
