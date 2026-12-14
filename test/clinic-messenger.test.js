@@ -2029,6 +2029,38 @@ test("prices take priority over scheduling even after the visitor mentions a day
   assert.equal(f.cases.size, 0);
 });
 
+test("Messenger carries a spoken hour across the date turn and saves a relative backup", async () => {
+  const f = fixture(null, null, () => ({
+    intent: "answer", service: "Skin consultation", reply: "A skin consultation is ₱800. We’re open tomorrow.", replyLanguage:"en"
+  }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services:"Skin consultation: ₱800.",
+    hours:"Monday to Saturday, 10:00 AM to 6:00 PM Manila time. Closed Sunday.", bookingMode:"requests" };
+  const messenger = f.make({ pages: new Map([[pageId, {...page, selfService:true}]]) });
+  const sunday = Date.parse("2026-12-13T07:10:00Z");
+  let index = 0;
+  async function say(text) {
+    clock.now = sunday + index * 100;
+    await messenger.processPayload(payload("spoken-hour-isla-" + index++, text, clock.now));
+    return f.sends.at(-1).message.text;
+  }
+  try {
+    assert.match(await say("How much for skin consultation? Are you open tomorrow?"), /₱800/);
+    assert.match(await say("2 o clock"), /which date/i);
+    assert.match(await say("Tomorrow"), /2:00 PM on Monday, December 14, 2026/);
+    assert.match(await say("Yes"), /full name/i);
+    assert.match(await say("Alex Example"), /send it to the clinic/i);
+    assert.match(await say("Yes"), /backup time/i);
+    assert.match(await say("One hour later"), /added.*3:00 PM.*backup/i);
+    assert.match(await say("When will I get a confirmation?"), /clinic team has your request.*check availability and reply here in Messenger/i);
+    assert.equal(f.cases.size, 1);
+    assert.match([...f.cases.values()][0].details.backupRequestedTime, /December 14, 2026 at 3:00 PM/);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
 test("a Messenger request stays open for directions, time changes and optional reminders after Yes", async () => {
   const f = fixture(null, null, ({ message }) => ({
     intent: "answer", service: "Dental X-ray", replyLanguage: "en",

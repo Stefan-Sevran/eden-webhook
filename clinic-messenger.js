@@ -543,7 +543,22 @@ function readBackup(message, primaryDay, primaryClock, facts, timeZone, received
   const match = backupDetails.exec(message);
   const command = /^backup(?: time)?\b/i.test(message);
   if (!match && !command && !offered) return null;
-  const proposal = (match ? message.slice(match.index + match[0].length) : message.replace(/^backup(?: time)?\s*[:,-]?\s*/i, ""))
+  const relative = offered && /^(a|an|one|two|three|\d{1,2})\s+(hours?|minutes?)\s+(later|earlier)[.!\s]*$/i.exec(message);
+  if (relative) {
+    const [, amount, unit, direction] = relative;
+    const count = {a:1, an:1, one:1, two:2, three:3}[amount.toLowerCase()] ?? Number(amount);
+    const offset = count * (/^hour/i.test(unit) ? 60 : 1) * (/^later$/i.test(direction) ? 1 : -1);
+    const minutes = clockMinutes(primaryClock) + offset;
+    if (!offset || !Number.isFinite(minutes) || minutes < 0 || minutes >= 1440) {
+      return { reply: "What date and exact time would you like as your backup?" };
+    }
+    const hour = Math.floor(minutes / 60);
+    const clock = (hour % 12 || 12) + ":" + String(minutes % 60).padStart(2, "0") + (hour < 12 ? " AM" : " PM");
+    return readBackup(clock, primaryDay, primaryClock, facts, timeZone, received, true);
+  }
+  const offeredClock = offered && new RegExp("^(?:sure[,\\s]+)?(" + clockPattern +
+    ")\\s+(?:can be|would work as|works as|is)\\s+(?:a |my |the )?backup(?: time)?[.!\\s]*$", "i").exec(message)?.[1];
+  const proposal = (offeredClock || (match ? message.slice(match.index + match[0].length) : message.replace(/^backup(?: time)?\s*[:,-]?\s*/i, "")))
     .replace(/(?:[,\s]+(?:works(?: for me)?|is fine|please|ok(?:ay)?|thanks))+[.!?\s]*$/i, "").replace(/[.!?]+$/, "").trim();
   const sameDay = proposal.match(new RegExp("^(?:same day(?: at)?\\s+)?(" + clockPattern + ")(?:\\s+(?:on the |the )?same day)?$", "i"));
   const bare = proposal.match(/^(?:same day(?: at)?\s+)?(0?[1-9]|1[0-2])(?:\s+(?:on the |the )?same day)?$/i);
@@ -1315,10 +1330,15 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         if (["booked", "rescheduled", "restored"].includes(status)) {
           return { intent: "answer", reply: "This appointment is already booked. Reply Reschedule to check options for an upcoming visit." };
         }
-        if (backup.reply) return { intent: "answer", reply: backup.reply };
-        if (backup.closed) return { intent: "answer", reply: closedTimeReply(backup.clock, backup.closed, submitted.details.replyLanguage) };
+        if (backup.reply) return { intent: "answer", awaitingBackup: true, reply: backup.reply };
+        if (backup.closed) return { intent: "answer", awaitingBackup: true, reply: closedTimeReply(backup.clock, backup.closed, submitted.details.replyLanguage) };
         return { intent: "answer", backupAmendment: { target: submitted.event_key, time: backup.time },
           reply: "I’ve added " + backup.time + " as a backup on your request. The clinic will confirm the final time here." };
+      }
+      if (!["booked", "rescheduled", "restored", "handled", "cancelled"].includes(staffActionOf(submitted)) &&
+          /\b(?:when (?:can|will|should) (?:i|we) (?:get|receive|expect|hear)|how long (?:until|before|will))\b.{0,65}\b(?:confirm\w*|reply|back|take)\b/i.test(message)) {
+        return { ...previous, intent: "answer", bookingActive: false,
+          reply: "The clinic team has your request. They’ll check availability and reply here in Messenger." };
       }
     }
     const openStaffInquiry = submitted?.kind === "inquiry.followup_needed" && !submitted.details.requestedTime &&
@@ -1408,6 +1428,22 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     const pendingClock = previous?.pendingAction === "clarify_booking_clock" && previous.clockToConfirm;
     const suggestedPeriod = clock => outsideClinicHours(facts?.hours, clock + " PM") &&
       !outsideClinicHours(facts?.hours, clock + " AM") ? "AM" : "PM";
+    if (needsReview && !serviceQuestion && previous?.service && !submitted && !previous.requestedDay) {
+      const clock = clarifyingClock(message);
+      const requestedDay = pendingClock && bookingReply(message, timeZone).requestedDay;
+      if (clock) {
+        return { ...previous, intent: "answer", bookingActive: true, pendingAction: "clarify_booking_clock",
+          clockToConfirm: clock, requestedTime: "", reply: "Got the time. Which date works for you?" };
+      }
+      const date = requestedDay && concreteChangeDay(requestedDay, timeZone, received);
+      if (date) {
+        const period = suggestedPeriod(pendingClock);
+        return { ...previous, intent: "answer", bookingActive: true, requestedDay: date,
+          dayLabel: date, dayAnchor: received, requestedTime: date, requestedClock: "",
+          clockSuggestedPeriod: period, clockNeedsMeridiem: false,
+          reply: "Did you mean " + pendingClock + " " + period + " on " + date + "?" };
+      }
+    }
     const pairedClock = needsReview && !serviceQuestion &&
       (previous?.bookingActive || previous?.service) && message.match(informalDayAndClock);
     if (pairedClock) {
@@ -2205,8 +2241,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const {target, time} = turn.draft.backupAmendment;
       const updated = await ledger.amendMessengerRequest(route, pageId, senderId, target,
         outcomeKey("clinic_messenger_case", eventKey), { requestAction: "add_backup", requestedTime: time }).catch(() => null);
-      if (updated === null) replyToSend = "I couldn’t verify that the backup was saved. Could you try again?";
-      else if (!updated) replyToSend = "I couldn’t add that backup because the clinic has started reviewing or changed the request. Please check with the clinic here.";
+      if (updated === null) replyToSend = "Please send your preferred backup date and time again, and I’ll try adding it to your request.";
+      else if (!updated) replyToSend = "Please share your backup time here with the clinic team so they can check your request.";
     }
     if (received <= now() - day) return;
     if (!await ledger.updateMessengerTurn(eventKey, "prepared", "sending")) {

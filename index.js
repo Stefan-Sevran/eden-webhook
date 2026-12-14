@@ -160,7 +160,7 @@ const clinicMessenger = createClinicMessenger({
     }),
     resolveSelfServicePage: pageId => messengerConnect.resolveSelfServicePage(pageId),
     markSelfServiceTest: (...args) => messengerConnect.markSelfServiceTest(...args),
-    setupWorkspaceUrl: messengerStagingWorkspace
+    setupWorkspaceUrl: "https://codex-harborlight-visit-foll.clinicnet-web.pages.dev/clinic/"
   })
 });
 if (clinicMessenger.dispatchScheduledDelivery) {
