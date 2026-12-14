@@ -35,9 +35,9 @@ const dayPattern = "(?:(?:(?:" + weekdayNames + "),?\\s+)?" + dateWithMonth +
   "|(?:the\\s+)?day\\s+after\\s+tomorrow|today|tomorrow|karon|ugma|ngayon|bukas|\\d{4}-\\d{2}-\\d{2})";
 const clockPattern = "(?:(?:0?[1-9]|1[0-2])(?::[0-5]\\d)?\\s*[ap]\\.?m\\.?|(?:0\\d|1\\d|2[0-3]):[0-5]\\d|noon|midnight)";
 const informalDayAndClock = new RegExp(
-  "^(?:(?:i |we )?can do |how about |what about |is )?(?:on )?(" + dayPattern +
-  ")\\s+at\\s+((?:0?[1-9]|1\\d|2[0-3])(?::[0-5]\\d)?)(?:\\s+(?:available|open|okay|ok|please))?[,.?!\\s]*$", "i"
+  "^(?:on )?(" + dayPattern + ")(?:,?\\s+)(.+)$", "i"
 );
+const informalClockAndDay = new RegExp("^(.+?)\\s+(?:on\\s+)?(" + dayPattern + ")[,.!?\\s]*$", "i");
 const dayPreference = new RegExp("^" + dayPattern + "$", "i");
 const clockPreference = new RegExp("^" + clockPattern + "$", "i");
 const completePreference = new RegExp("\\b(" + dayPattern + ")(?:,\\s*|\\s+)(?:at\\s+)?(" + clockPattern + ")(?![\\w:])", "gi");
@@ -71,7 +71,7 @@ const explicitTimeChange = new RegExp("^(?:(?:can|could|may|would) (?:i|we|you) 
   "(?:please )?(?:move|change|reschedule|push) (?:(?:it|that|this|my appointment|our appointment|the booking) )?to " +
   "(" + clockPattern + ")(?:\\s+((?:cebu|manila|philippine|ph) time))?[.!?\\s]*$", "i");
 const approveNewRequest = /^(?:yes(?:,? please)?|please do|go ahead|send it)[.!\s]*$/i;
-const agreesToSuggestedTime = /^(?:(?:oh|ah)[,\s]+)?(?:yes+|yeps*|yup+|yeah+|correct|okay|ok|sure(?:[,\s]+(?:ok(?:ay)?|thing))?|that(?:['’]s| is) right|that works(?: for me)?|oo(?: po)?|opo|sakto|ใช่(?:ครับ|ค่ะ)?)(?:,? please)?[.!\s]*$/i;
+const agreesToSuggestedTime = /^(?:(?:oh|ah)[,\s]+)?(?:yes+(?:\s*(?:sir|ma['’]?am))?|yeps*|yup+|yeah+|yeh|correct|okay|ok|sure(?:[,\s]+(?:ok(?:ay)?|thing))?|exactly|absolutely|definitely|perfect|sounds good|that(?:['’]s| is) (?:right|correct|perfect)|that works(?: for me)?|oo(?: po)?|opo|sakto|ใช่(?:ครับ|ค่ะ)?)(?:[,\s]+(?:please|exactly|correct|that(?:['’]s| is) (?:right|correct)|that works(?: for me)?|sounds good|perfect))?[.!\s]*$/i;
 const clearBookingConsent = /^(?:(?:oh|ah)[,\s]+)?(?:(?:yeps*|yeah+|yeh|yup+|yes)[,\s]+)?(?:(?:i (?:want to|wanna|would like to)|i['’]d like to|let(?:['’]s| us)|please|go ahead and) (?:book|confirm|send)(?: (?:it|that date|that time|that slot|the appointment|the request|the booking))?|yeps*|yeah+|yeh|yup+|sure[,\s]+(?:thing|ok(?:ay)?)|oo(?: po)?|opo)(?:,? please)?[.!\s]*$/i;
 const bookingObjection = /\b(?:no|not|don['’]t|can['’]t|cannot|maybe|unless|if|instead|hold off)\b/i;
 const backupDetails = /\b(?:add (?:a |my )?)?(?:backup|reserve)(?: (?:time|slot))?(?:\s*(?::|,|-)\s*|\s+(?:(?:at|for|on|is)\s+)?)(?=\d|noon\b|midnight\b|same day\b|(?:sun|mon|tue|wed|thu|fri|sat|tomorrow|today|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\b)/i;
@@ -105,7 +105,16 @@ const casualReaction = /^(?:lol+|haha(?:ha)*|hehe(?:he)*)[.!\s]*$/i;
 const statedDay = new RegExp("^" + statedEarlier + "(" + dayPattern + ")[.!?\\s]*$", "i");
 const statedClock = new RegExp("^" + statedEarlier + "(?:at\\s+)?(" + clockPattern +
   ")(?:\\s+((?:cebu|manila|philippine|ph) time))?(?:\\s+(?:please|ok(?:ay)?))?[.!?\\s]*$", "i");
-const unsureClock = /^(?:at\s+)?(0?[1-9]|1[0-2])(?::([0-5]\d)|\s*o[’']?[-\s]*clock)?(?:\s*,?\s+(?:i can(?: do)?|works for me|is fine)(?:\s+then)?)?[.!?\s]*$/i;
+const hourWords = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+const chatHour = "(?:[01]?\\d|2[0-3]|" + hourWords.slice(1).join("|") + ")";
+const clockLeadIn = /^\s*(?:(?:actually|sorry)[,\s]+)?(?:(?:i (?:already )?(?:said|mentioned|meant)|(?:(?:i|we) )?(?:could|can) do|how about|what about|maybe|say|is)\b[,\s]+)?(?:(?:at|around|about|roughly|by)\s+)*/i;
+const spokenMinutes = { "oh five": 5, ten: 10, fifteen: 15, twenty: 20, "twenty five": 25, thirty: 30,
+  "thirty five": 35, forty: 40, "forty five": 45, fifty: 50, "fifty five": 55 };
+const clockPeriod = "(?:\\s*([ap])\\.?m\\.?|\\s*(?:in (?:the )?)?(morning|afternoon|evening))?";
+const chatClock = new RegExp("^(" + chatHour + ")(?::([0-5]\\d)|\\s*o[’']?[-\\s]*clock|\\s+(" +
+  Object.keys(spokenMinutes).join("|").replace(/ /g, "[- ]") + "))?(?:-?ish)?" + clockPeriod + "$", "i");
+const relativeChatClock = new RegExp("^(half past|(?:a )?quarter (?:past|to)) (" + chatHour + ")" +
+  clockPeriod + "$", "i");
 const correctionPrefix = /^(?:(?:no|sorry|actually)[,.! ]+)?(?:(?:i meant|i said|make it|change it to|move it to|it should be)\s+|(?:actually|sorry)[, ]+|not\s+(?:today|tomorrow)[, ]+)/i;
 const correctedDate = new RegExp("^(" + dayPattern + ")(?:\\s+at\\s+(" + clockPattern +
   "))?(?:,?\\s+(?:instead|not\\s+(?:" + dayPattern + ")))?[.!?\\s]*$", "i");
@@ -222,9 +231,30 @@ function bookingReply(text, timeZone) {
   };
 }
 
-function clarifyingClock(text) {
-  const match = text.trim().replace(/^(?:is\s+)?(.+?)\s+(?:available|free)\s*\?$/i, "$1").match(unsureClock);
-  return match ? Number(match[1]) + ":" + (match[2] || "00") : "";
+function readChatClock(text) {
+  const phrase = normalizeDotClock(text.replace(clockLeadIn, "").replace(/[,!.?\s]+$/, ""))
+    .replace(/(?:\s*,?\s+(?:works(?: for me)?|is fine|would work|can work|i can(?: do)?|available|open|free|please|ok(?:ay)?|then|instead))+$/i, "");
+  if (/^(?:noon|midnight)$/i.test(phrase)) return { exact: phrase.toLowerCase() };
+  const direct = phrase.match(chatClock);
+  const relative = !direct && phrase.match(relativeChatClock);
+  if (!direct && !relative) return null;
+  const hourText = direct ? direct[1] : relative[2];
+  let hour = /^\d+$/.test(hourText) ? Number(hourText) : hourWords.indexOf(hourText.toLowerCase());
+  const spokenMinute = direct?.[3]?.toLowerCase().replace("-", " ");
+  let minute = direct ? Number(direct[2] ?? spokenMinutes[spokenMinute] ?? 0) : 30;
+  const period = (direct?.[4] || relative?.[3])?.toUpperCase();
+  const daypart = (direct?.[5] || relative?.[4])?.toLowerCase();
+  let meridiem = period ? period + "M" : daypart ? (daypart === "morning" ? "AM" : "PM") : "";
+  if (meridiem && (hour < 1 || hour > 12)) return null;
+  if (!meridiem && (hour === 0 || hour > 12)) meridiem = hour === 0 ? "AM" : "PM";
+  if (relative && /quarter/i.test(relative[1])) {
+    const toNextHour = /to$/i.test(relative[1]);
+    minute = toNextHour ? 45 : 15;
+    if (toNextHour && hour === 12 && meridiem) meridiem = meridiem === "AM" ? "PM" : "AM";
+    if (toNextHour) hour--;
+  }
+  const clock = (hour % 12 || 12) + ":" + String(minute).padStart(2, "0");
+  return meridiem ? { exact: clock + " " + meridiem, military: !period && !daypart } : { clock };
 }
 
 function dateCorrection(text) {
@@ -471,11 +501,22 @@ function normalizeDotClock(text) {
   return text.replace(/\b(\d{1,2})\.(?=[0-5]\d\b)/g, "$1:");
 }
 
-function outsideClinicHours(hours, clock) {
-  const range = typeof hours === "string" && normalizeDotClock(hours.trim()).match(dailyHoursPattern);
+function outsideClinicHours(hours, clock, date) {
+  const weekday = new Date(Date.parse(date + " UTC")).getUTCDay();
+  const ranges = typeof hours === "string" ? normalizeDotClock(hours.trim())
+    .split(new RegExp("\\.\\s+(?=closed\\b|(?:" + weekdayNames + ")\\b)|[;\\n]", "i")) : [];
+  const range = ranges.map(line => {
+    const [, from, until, times] = line.trim().match(/^([a-z]+)(?:\s*(?:to|through|[-–—])\s*([a-z]+))?[,\s]+(\d.*)$/i) || [];
+    if (!from || !Number.isFinite(weekday)) return line.trim().match(dailyHoursPattern);
+    const dayIndex = name => weekdays.findIndex(aliases => aliases.toLowerCase().split("|").includes(name.toLowerCase()));
+    const start = dayIndex(from);
+    if (start < 0) return line.trim().match(dailyHoursPattern);
+    const end = dayIndex(until || from);
+    return end >= 0 && (weekday - start + 7) % 7 <= (end - start + 7) % 7 ? times.match(dailyHoursPattern) : null;
+  }).filter(Boolean);
   const minutes = clockMinutes(clock);
-  if (!range || !Number.isFinite(minutes)) return null;
-  const [, opens, closes] = range;
+  if (range.length !== 1 || !Number.isFinite(minutes)) return null;
+  const [, opens, closes] = range[0];
   const start = clockMinutes(opens);
   const end = clockMinutes(closes);
   return start < end && (minutes < start || minutes >= end) ? { opens, closes, tooLate: minutes >= end } : null;
@@ -901,7 +942,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
             "That weekday and date don’t match, or the date is invalid. Which date should I use for " + requestedClock + "?"
         };
       }
-      const closed = outsideClinicHours(facts?.hours, requestedClock);
+      const closed = outsideClinicHours(facts?.hours, requestedClock, concreteDay);
       if (closed) {
         return {
           ...request, intent: "answer", bookingActive: true, requestedClock: "", requestedTime: "", backupRequestedTime: "",
@@ -1061,6 +1102,17 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         : ["Just checking, should I send that request to the clinic?", "Want me to ask the clinic to confirm that time?"];
       return { ...previous, reply: questions[previous.reply === questions[0] ? 1 : 0] };
     };
+    const proposeClock = (request, clock, date, repeated = false) => {
+      const closedAM = outsideClinicHours(facts?.hours, clock + " AM", date);
+      const closedPM = outsideClinicHours(facts?.hours, clock + " PM", date);
+      const period = closedPM && !closedAM ? "AM" : "PM";
+      const needsMeridiem = repeated || Boolean(closedAM && closedPM);
+      return { ...request, intent: "answer", bookingActive: true, pendingAction: "clarify_booking_clock",
+        requestedDay: date, dayLabel: date, requestedTime: date, requestedClock: "", flexibility: "",
+        clockToConfirm: clock, clockSuggestedPeriod: period, clockNeedsMeridiem: needsMeridiem,
+        reply: needsMeridiem ? "For " + date + ", is that " + clock + " PM or " + clock + " AM?" :
+          "Did you mean " + clock + " " + period + " on " + date + "?" };
+    };
     const finalizeIntake = async (request, language) => {
       // Old drafts can carry a review flag. Validate the current slot independently.
       const { intent, reply, pendingAction, ...preference } = request;
@@ -1152,6 +1204,19 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         /^(?:(?:i|we) (?:need|want|would like) to |(?:can|could) (?:i|we) )?(?:change|move|reschedule)(?: (?:the|my|our|this|that) (?:time|appointment|booking))?[.!?\s]*$/i.test(message)) {
       return { ...previous, intent: "answer", reply: "Do you mean the " + (previous.service || "new appointment").toLowerCase() +
         " we’re planning, or a booking you already have? Tell me which one and the new time you’d like." };
+    }
+    if (needsReview && !serviceQuestion && ["booking_patient_name", "review_booking_request"].includes(previous?.pendingAction)) {
+      const time = readChatClock(correctedTime);
+      const date = time && concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
+      if (date && time?.clock && /^i (?:already )?(?:said|mentioned)\b/i.test(message) &&
+          ["AM", "PM"].some(period => clockMinutes(time.clock + " " + period) === clockMinutes(previous.requestedClock))) {
+        return { ...previous, reply: "I have " + previous.requestedClock + ". " + previous.reply };
+      }
+      if (date && time?.clock) return proposeClock(previous, time.clock, date);
+      if (date && time?.exact && previous.pendingAction === "booking_patient_name") {
+        return finalizeIntake({ ...previous, requestedClock: bookingReply(correctedTime, timeZone).requestedClock || time.exact },
+          previous.replyLanguage);
+      }
     }
     if (needsReview && !serviceQuestion && previous?.pendingAction === "booking_patient_name") {
       const nameQuestion = text.trim().match(/^(?:(?:my|whose) (?:full )?name|(?:ang )?pangalan ko|(?:ang )?akong (?:tibuok )?ngalan)[?!.\s]*$/i);
@@ -1273,9 +1338,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           clockPattern + ")\\s+instead[.!?\\s]*$", "i").exec(message);
         const changedClock = explicitChangedClock(message, timeZone) ||
           (instead && (!instead[1] || mentionsService(instead[1], previous.service)) ? instead[2] : "") ||
-          bookingReply(message, timeZone).requestedClock;
+          bookingReply(message, timeZone).requestedClock || readChatClock(correctedTime)?.exact;
         if (changedClock) {
-          const closed = outsideClinicHours(facts?.hours, changedClock);
+          const closed = outsideClinicHours(facts?.hours, changedClock, primaryDay);
           if (closed) return { ...previous, reply: closedTimeReply(changedClock, closed, previous.replyLanguage, previous.requestedClock) };
           return finalizeIntake({ ...previous, requestedClock: changedClock }, previous.replyLanguage);
         }
@@ -1427,61 +1492,48 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       };
     }
     const pendingClock = previous?.pendingAction === "clarify_booking_clock" && previous.clockToConfirm;
-    const suggestedPeriod = clock => outsideClinicHours(facts?.hours, clock + " PM") &&
-      !outsideClinicHours(facts?.hours, clock + " AM") ? "AM" : "PM";
-    if (needsReview && !serviceQuestion && previous?.service && !submitted && !previous.requestedDay) {
-      const clock = clarifyingClock(message);
-      const requestedDay = pendingClock && bookingReply(message, timeZone).requestedDay;
-      if (clock) {
-        return { ...previous, intent: "answer", bookingActive: true, pendingAction: "clarify_booking_clock",
-          clockToConfirm: clock, requestedTime: "", reply: "Got the time. Which date works for you?" };
-      }
+    if (needsReview && !serviceQuestion && (previous?.bookingActive || previous?.service)) {
+      const dateAndTime = correctedTime.replace(clockLeadIn, "");
+      const dayFirst = dateAndTime.match(informalDayAndClock);
+      const timeFirst = !dayFirst && dateAndTime.match(informalClockAndDay);
+      const requestedDay = dayFirst?.[1] || timeFirst?.[2];
+      const rawClock = dayFirst?.[2] || timeFirst?.[1];
       const date = requestedDay && concreteChangeDay(requestedDay, timeZone, received);
-      if (date) {
-        const period = suggestedPeriod(pendingClock);
-        return { ...previous, intent: "answer", bookingActive: true, requestedDay: date,
-          dayLabel: date, dayAnchor: received, requestedTime: date, requestedClock: "",
-          clockSuggestedPeriod: period, clockNeedsMeridiem: false,
-          reply: "Did you mean " + pendingClock + " " + period + " on " + date + "?" };
+      const proposed = rawClock && readChatClock(rawClock);
+      if (date && proposed?.clock) {
+        return proposeClock({ ...previous, dayAnchor: received }, proposed.clock, date);
       }
-    }
-    const pairedClock = needsReview && !serviceQuestion &&
-      (previous?.bookingActive || previous?.service) && message.match(informalDayAndClock);
-    if (pairedClock) {
-      const [, requestedDay, clock] = pairedClock;
-      const date = concreteChangeDay(requestedDay, timeZone, received);
-      if (date && /^(?:1[3-9]|2[0-3])(?::[0-5]\d)?$/.test(clock) && previous.service) {
-        const [hour, minute] = clock.split(":");
-        const requestedClock = (Number(hour) - 12) + (minute && minute !== "00" ? ":" + minute : "") + " PM";
+      if (date && proposed?.exact && previous.service && (proposed.military || !clockMention.test(rawClock))) {
+        const requestedClock = proposed.military ? proposed.exact.replace(/:00 /, " ") : proposed.exact;
         return finalizeIntake({ ...previous, requestedDay, requestedClock, dayAnchor: received, bookingActive: true,
           confirmWeekday: true }, previous.replyLanguage || "en");
       }
-      const uncertainClock = clarifyingClock(clock);
-      if (date && uncertainClock) {
-        const period = suggestedPeriod(uncertainClock);
-        return { ...previous, intent: "answer", bookingActive: true, requestedDay: date,
-          dayAnchor: received, dayLabel: date, requestedClock: "", requestedTime: date, flexibility: "",
-          pendingAction: "clarify_booking_clock", clockToConfirm: uncertainClock, clockSuggestedPeriod: period,
-          clockNeedsMeridiem: false, reply: "Did you mean " + uncertainClock + " " + period + " on " + date + "?" };
+    }
+    if (needsReview && !serviceQuestion && previous?.service && !submitted && !previous.requestedDay) {
+      const time = readChatClock(correctedTime);
+      if (time) {
+        return { ...previous, intent: "answer", bookingActive: true, pendingAction: "clarify_booking_clock",
+          clockToConfirm: time.clock, requestedClock: bookingReply(correctedTime, timeZone).requestedClock || time.exact || "",
+          requestedTime: "", reply: "Got the time. Which date works for you?" };
+      }
+      const requestedDay = (previous.bookingActive || pendingClock || previous.requestedClock) && bookingReply(message, timeZone).requestedDay;
+      const date = requestedDay && concreteChangeDay(requestedDay, timeZone, received);
+      if (date && pendingClock) return proposeClock({ ...previous, dayAnchor: received }, pendingClock, date);
+      if (date) {
+        return finalizeIntake({ ...previous, requestedDay: date, dayAnchor: received }, previous.replyLanguage || "en");
       }
     }
-    if (previous?.bookingActive && !previous.requestedClock && previous.requestedDay) {
-      const uncertainClock = clarifyingClock(text);
+    if (!serviceQuestion && previous?.bookingActive && !previous.requestedClock && previous.requestedDay) {
+      const time = readChatClock(correctedTime);
       const date = concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
-      if (date && uncertainClock) {
-        const repeated = pendingClock === uncertainClock;
-        const period = suggestedPeriod(uncertainClock);
-        const reply = repeated
-          ? "For " + date + ", is that " + uncertainClock + " PM or " + uncertainClock + " AM?"
-          : "Did you mean " + uncertainClock + " " + period + " on " + date + "?";
-        return { ...previous, intent: "answer", pendingAction: "clarify_booking_clock",
-          clockToConfirm: uncertainClock, clockSuggestedPeriod: period, clockNeedsMeridiem: repeated, requestedTime: date, reply };
-      }
       const answer = bookingReply(correctedTime, timeZone);
       const meridiem = text.trim().match(/^([ap])\.?m\.?[.!]?$/i)?.[1]?.toUpperCase();
-      const confirmedClock = pendingClock && (answer.requestedClock ||
+      const restated = pendingClock === time?.clock && /^i (?:already )?(?:said|mentioned|meant)\b/i.test(message);
+      if (date && time?.clock && !restated) return proposeClock(previous, time.clock, date, pendingClock === time.clock);
+      const confirmedClock = ((pendingClock || time?.military || (time?.exact && !answer.requestedClock)) &&
+        (answer.requestedClock || time?.exact)) || (pendingClock &&
         (meridiem ? pendingClock + " " + meridiem + "M" :
-          !previous.clockNeedsMeridiem && agreesToSuggestedTime.test(message)
+          !previous.clockNeedsMeridiem && (restated || agreesToSuggestedTime.test(message))
             ? pendingClock + " " + (previous.clockSuggestedPeriod || "PM") : ""));
       if (date && confirmedClock) {
         const request = { ...previous, bookingActive: true,
@@ -1491,13 +1543,18 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         return { ...next, reply: previous.replyLanguage === "en" && !previous.service
           ? "Got it, " + confirmedClock + ". " + next.reply : next.reply };
       }
-      if (date && pendingClock && previous.clockNeedsMeridiem && agreesToSuggestedTime.test(message)) {
+      if (date && pendingClock && previous.clockNeedsMeridiem && (restated || agreesToSuggestedTime.test(message))) {
         return { ...previous, reply: "Which one should I use for " + date + ", " + pendingClock +
           " PM or " + pendingClock + " AM?" };
       }
       if (date && pendingClock && deferring.test(text.trim())) {
         return { intent: "answer", service: previous.service, requestedTime: "",
           reply: "Of course. If you’d like to come in another time, what works better?" };
+      }
+      const alternatives = correctedTime.split(/\s+or\s+/i);
+      if (date && alternatives.length === 2 && alternatives.every(value => readChatClock(value))) {
+        return { ...previous, intent: "answer", pendingAction: null, clockToConfirm: null,
+          reply: "Which of those should I use as your first choice?" };
       }
     }
 
@@ -1806,6 +1863,19 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (asksAboutInsurance) {
         return { ...previous, ...request, bookingActive: continuing || bookingActive, intent: "answer",
           replyLanguage: draft.replyLanguage || previous?.replyLanguage, reply: draft.reply };
+      }
+      if (needsReview && bookingActive && request.service && !request.requestedClock) {
+        const dates = [...text.matchAll(dayMention)];
+        if (dates.length === 1 && !/\b(?:or|either|instead of|not|can't|cannot)\b/i.test(text)) {
+          const [{ 0: dayText, index }] = dates;
+          const date = concreteChangeDay(dayText, timeZone, received);
+          const proposed = readChatClock(text.slice(index + dayText.length).replace(/^\s*,\s*/, ""));
+          const language = draft.replyLanguage || previous?.replyLanguage || "en";
+          if (date && proposed && (!request.requestedDay || date === concreteChangeDay(request.requestedDay, timeZone, request.dayAnchor))) {
+            if (proposed.clock) return proposeClock({ ...request, replyLanguage: language, dayAnchor: received }, proposed.clock, date);
+            return finalizeIntake({ ...request, requestedDay: date, requestedClock: proposed.exact, dayAnchor: received }, language);
+          }
+        }
       }
       if (page.selfService && !calendarGuidance && bookingActive && request.service &&
           request.flexibility && !(request.requestedDay && request.requestedClock) && !deferring.test(text.trim())) {
