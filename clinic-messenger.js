@@ -1221,7 +1221,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         " we’re planning, or a booking you already have? Tell me which one and the new time you’d like." };
     }
     if (needsReview && !serviceQuestion && ["booking_patient_name", "review_booking_request"].includes(previous?.pendingAction)) {
-      const revision = /^(?:(?:ah|oh|actually|okay|ok|thanks|dank)\b[^,\n]{0,16},\s*)?(?:(?:can|could|would) (?:i|we|you) )?(?:make (?:it|that)|(?:change|move|switch)(?: (?:it|that|the time))? to)\s+(.+)$/i.exec(message);
+      const revision = /^(?:(?:ah|oh|actually|sorry|okay|ok|thanks|dank)(?:\s+(?:thanks|dank))?[,\s]+)?(?:(?:can|could|would) (?:i|we|you) )?(?:make (?:it|that)|(?:change|move|switch)(?: (?:it|that|the time))? to)\s+(.+)$/i.exec(message);
       const time = readChatClock(revision?.[1] || correctedTime);
       const date = time && concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
       if (date && time?.clock && /^i (?:already )?(?:said|mentioned)\b/i.test(message) &&

@@ -2081,7 +2081,7 @@ test("changing the requested time twice varies the outstanding name prompt", asy
     assert.match(await say("Can I do the hair removal tomorrow around four?"), /4:00 PM on Tuesday/);
     assert.match(await say("Yep"), /What full name should I put on the request\?/);
     assert.match(await say("Actually, could we make that half past four?"), /4:30 PM for Tuesday.*Who’s coming in/);
-    assert.match(await say("Ah dank, can i change to a quarter past 4 instead?"), /4:15 PM instead.*first and last name/);
+    assert.match(await say("Sorry, can we change to a quarter past 4 instead?"), /4:15 PM instead.*first and last name/);
     assert.equal(f.modelInputs.length, 2);
     assert.match(await say("Alex Example"), /Laser hair removal.*Tuesday, December 15, 2026 at 4:15 PM.*Alex Example/i);
     assert.match(await say("Could we move that to 6:30 PM?"), /closed at 6:30 PM.*keep 4:15 PM/i);
