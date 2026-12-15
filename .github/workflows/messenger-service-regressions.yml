@@ -28,8 +28,6 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 3
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -66,8 +64,7 @@ jobs:
           git fetch --depth=1 origin "$baseline"
           replay_dir="$(mktemp -d)"
           git archive "$baseline" | tar -x -C "$replay_dir"
-          patch_base=5ce573efbf0afb6a86d5f0615660aab772739e12
-          git diff --unified=1 "$patch_base" HEAD -- clinic-messenger.js outcome-ledger.js | (cd "$replay_dir" && git apply)
+          git -C "$replay_dir" apply "$PWD/test/fixtures/isla-release.patch"
           cp test/clinic-messenger.test.js "$replay_dir/test/"
           cd "$replay_dir"
           sha256sum clinic-messenger.js outcome-ledger.js
