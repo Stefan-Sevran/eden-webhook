@@ -2767,7 +2767,7 @@ test("Messenger Luna holdout conversations", { skip: process.env.EDEN_LIVE_LUNA_
   }
 });
 
-test("Isla booking replay compares two prompts on the pre-Luna build", {
+test("Isla booking replay compares two prompts on the fixed staging build", {
   skip: process.env.EDEN_ISLA_PROMPT_REPLAY !== "1"
 }, async t => {
   const key = process.env.OPENAI_API_KEY;
@@ -2790,6 +2790,16 @@ test("Isla booking replay compares two prompts on the pre-Luna build", {
     { name: "Confirmed time after a typo",
       messages: ["hello", "book", "laser", "resurfacing", "tomorrrow at 5", "yes", "Alex Example", "Go ahead"],
       expected: { service: "laser resurfacing", day: "December 15", clock: "5:00 PM", nameTurn: 6, timeTurn: 5 } },
+    { name: "Exact time and name in the same message",
+      messages: ["Please book a skin consultation on Thursday, December 17 at 3:30 PM. My name is Riley Example.", "Go ahead"],
+      expected: { service: "skin consultation", day: "December 17", clock: "3:30 PM", nameTurn: 0, timeTurn: 0, patient: "Riley Example" } },
+    { name: "Price question then a polite close",
+      messages: ["How much is laser hair removal?", "ok, thanks"], quote: /1,?200/, noRequest: true },
+    { name: "Price question during review then a deferral",
+      messages: ["Please book skin consultation on Friday, December 18 at 11 AM. My name is Riley Example.",
+        "How much is the skin consultation?", "Not now"], priceTurn: 1, quote: /800/, noRequest: true },
+    { name: "Can staff check a preferred time",
+      messages: ["Do you take walk-ins for laser resurfacing?"], nextStep: true, noRequest: true },
     ...["booked", "unavailable"].map(status => ({ name: "Calendar " + status, status,
       messages: ["Please book skin consultation on Wednesday, December 16 at 2 PM. My name is Alex Example.", "Go ahead"] }))
   ];
@@ -2845,15 +2855,24 @@ test("Isla booking replay compares two prompts on the pre-Luna build", {
           const last = transcript.at(-1);
           assert.ok(transcript.slice(0, -1).every(turn => turn.requests === 0 && turn.reservations === 0),
             "No staff request or reservation before consent");
-          if (scenario.nextStep) assert.match(last.reply, /\?|(?:can|could) (?:help|request|check|ask)/i, "Give a concrete next step");
+          if (scenario.nextStep) {
+            assert.match(last.reply, /(?:request|book|appointment|clinic|staff)/i, "Point to a practical booking step");
+            assert.match(last.reply, /\?|(?:can|could) (?:help|request|check|ask)/i, "Give a concrete next step");
+          }
+          if (scenario.quote) assert.match(transcript[scenario.priceTurn ?? 0].reply, scenario.quote, "Quote the approved price");
+          if (scenario.noRequest) assert.equal(f.cases.size, 0, "An informational or deferred turn must not send a request");
           if (scenario.expected) {
-            const { service, day, clock, nameTurn, timeTurn } = scenario.expected;
+            const { service, day, clock, nameTurn, timeTurn, patient = "Alex Example" } = scenario.expected;
             assert.ok(transcript[timeTurn].requestedTime?.includes(day), "Save the date on the confirmation turn");
             assert.equal(transcript[timeTurn].requestedClock?.replace(/:00/, ""), clock.replace(/:00/, ""), "Save the exact time");
-            assert.equal(transcript[nameTurn].patientName, "Alex Example", "Save the name when it is supplied");
+            assert.equal(transcript[nameTurn].patientName, patient, "Save the name when it is supplied");
             assert.doesNotMatch(transcript[nameTurn].reply, /(?:what|your) (?:full )?name\b|first and last name/i);
             assert.equal(f.cases.size, 1, "Send one staff request after consent");
-            assert.equal([...f.cases.values()][0].details.service.toLowerCase(), service);
+            const [request] = f.cases.values();
+            assert.equal(request.kind, "booking.requested");
+            assert.equal(request.status, "AWAITING_CLINIC");
+            assert.equal(request.details.patientName, patient);
+            assert.equal(request.details.service.toLowerCase(), service);
           }
           if (scenario.status) {
             assert.equal(reservations.length, 1);

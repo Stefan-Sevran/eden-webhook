@@ -54,18 +54,16 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           EDEN_LIVE_LUNA_HOLDOUT: '1'
         run: node --test --test-name-pattern='Messenger Luna holdout conversations' test/clinic-messenger.test.js
-      - name: Verify Isla draft fixes on the pre-Luna build
+      - name: Verify Isla bookings on the pinned staging build
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/codex/messenger-luna-holdout'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           EDEN_ISLA_PROMPT_REPLAY: '1'
         run: |
-          baseline=35981f9ecaeac48e68962fa7b8a3b6c0a23f08a3
-          pre_fix=9eaab4b78a3b70b79c27ca76942eefb10511edcc
-          git fetch --depth=1 origin "$baseline" "$pre_fix"
+          baseline=86a9d321f5d6f849d193f1a33a71432173c58b9d
+          git fetch --depth=1 origin "$baseline"
           replay_dir="$(mktemp -d)"
           git archive "$baseline" | tar -x -C "$replay_dir"
-          git diff --unified=1 "$pre_fix" HEAD -- clinic-messenger.js | git -C "$replay_dir" apply
           cp test/clinic-messenger.test.js "$replay_dir/test/"
           cd "$replay_dir"
           node --test --test-name-pattern='Isla booking replay' test/clinic-messenger.test.js
