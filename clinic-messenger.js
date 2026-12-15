@@ -469,6 +469,15 @@ function pilotCalendarPreference(text, received) {
   return { date: dates[0], time };
 }
 
+function statedVisitPreference(text) {
+  const match = /\b(?:i|we)\s+(?:(?:can|could|might|may)\s+(?:maybe\s+)?|maybe\s+(?:can\s+)?)(?:visit|come (?:in|by)|drop by)\s+(.+)$/i.exec(text.trim());
+  if (!match || /\b(?:or|either|instead of|except|can['’]t|cannot|not)\b|\?/i.test(match[1])) return null;
+  const [date, extra] = match[1].matchAll(dayMention);
+  if (!date || extra || !/^(?:on )?$/i.test(match[1].slice(0, date.index))) return null;
+  const clock = readChatClock(match[1].slice(date.index + date[0].length).replace(/^\s*,\s*/, ""));
+  return clock?.exact ? { requestedDay: date[1], requestedClock: clock.exact } : null;
+}
+
 function bookingPreference(draft, text, previous, timeZone, received, collecting, shortReply) {
   const window = collecting && text.trim().match(nextWeekWindow);
   if (window) {
@@ -1094,12 +1103,14 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
     }
     const onlyAsking = browsingOnly.test(message);
+    const visitPreference = needsReview && !submitted && !onlyAsking ? statedVisitPreference(message) : null;
     const serviceQuestion = priceQuestion.test(message) || serviceCheck.test(message) ||
       (!directBookingRequest.test(message) &&
         (asksPrice.test(message) || (asksServiceDetails.test(message) && !clockMention.test(message))));
     if (needsReview && serviceQuestion && !requestsPerson.test(message)) {
       const priceReply = savedPriceReply(message, facts);
-      if (priceReply) return { ...previous, intent: "answer", reply: priceReply, askedServiceDetails: true };
+      if (priceReply) return { ...previous, intent: "answer", reply: priceReply, askedServiceDetails: true,
+        ...(visitPreference && { ...bookingPreference({}, text, previous, timeZone, received, true, visitPreference), bookingActive: true }) };
     }
     if (onlyAsking && !directBookingRequest.test(message)) {
       const reply = previous?.askedServiceDetails || asksServiceDetails.test(history.at(-1)?.message || "")
@@ -1900,6 +1911,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         return { ...previous, intent: "answer",
           service: previous?.bookingActive ? previous.service : proposedService || service,
           serviceNeedsCheck, askedServiceDetails: true, replyLanguage: draft.replyLanguage || previous?.replyLanguage,
+          ...(visitPreference && { ...bookingPreference(draft, text, previous, timeZone, received, true, visitPreference), bookingActive: true }),
           reply: reply || "I don’t have those treatment details to quote here. The dentist would need to assess what’s involved before giving a price or timeline." };
       }
       const previousFollowup = previous?.lastFollowup;
@@ -1957,8 +1969,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const continuing = previous?.bookingActive === true;
       const bookingActive = draft.intent === "booking" || serviceVerification ||
         (draft.intent === "answer" && (!availableRequest || newVisit) &&
-          (continuing || draft.bookingIntent === true || directBookingRequest.test(text)));
-      const shortReply = continuing && draft.intent !== "handoff" ? bookingReply(text, timeZone) : {};
+          (continuing || draft.bookingIntent === true || directBookingRequest.test(text) || visitPreference));
+      const shortReply = visitPreference || (continuing && draft.intent !== "handoff" ? bookingReply(text, timeZone) : {});
       const forWhom = family || (continuing ? previous.bookingFor : "");
       const samePatient = !family || (family === previous?.bookingFor &&
         (!namedRelative || namedRelative.toLowerCase() === previous.patientName?.toLowerCase()));
