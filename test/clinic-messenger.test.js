@@ -2899,10 +2899,16 @@ test("Messenger retains a restated calendar date and confirms a time with a miss
   for (const { messages, expectedDay, expectedClock } of [
     { messages: ["Please book laser resurfacing on Wednesday, December 16 at 2 PM.", "Dec 16 of course"],
       expectedDay: "December 16", expectedClock: /2(?::00)? PM/i },
+    { messages: ["book", "laser", "resurfacing", "Now on Wednesday, like at 2 pm. You got?", "Dec 16 of course"],
+      expectedDay: "December 16", expectedClock: /2(?::00)? PM/i },
     { messages: ["book", "laser", "resurfacing", "tomorrrow at 5", "yes"],
       expectedDay: "December 15", expectedClock: /5(?::00)? PM/i }
   ]) {
     const f = fixture(null, null, ({ message }) => {
+      if (message.startsWith("Now on Wednesday")) {
+        return { intent: "answer", bookingIntent: true, service: "Laser resurfacing", serviceNeedsCheck: true,
+          requestedDay: "Wednesday", requestedClock: "2 pm", reply: "Shall I go ahead and request that for you?" };
+      }
       assert.match(message, /^Please book laser resurfacing/);
       return { intent: "booking", reply: "I can help.", replyLanguage: "en", service: "Laser resurfacing" };
     });

@@ -1839,7 +1839,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const serviceChanged = differentService && (Boolean(selectedService) || (draft.serviceSelected === true &&
         (explicitlySelectedConsultation || mentionsService(text, proposedService))));
       const service = priorService && !serviceChanged ? priorService : proposedService;
-      const serviceNeedsCheck = Boolean(service && !selectedService && (draft.serviceNeedsCheck === true ||
+      const savedService = service && typeof facts?.services === "string" && facts.services.split(/\r?\n/)
+        .some(line => serviceLabel(approvedServiceName(line)) === serviceLabel(service));
+      const serviceNeedsCheck = Boolean(service && !selectedService && !savedService && (draft.serviceNeedsCheck === true ||
         (!serviceChanged && previous?.serviceNeedsCheck === true) ||
         (typeof facts?.services === "string" && facts.services.trim() && !mentionsService(facts.services, service))));
       const answerServiceQuestion = serviceQuestion && !requestsPerson.test(text) && draft.handoffReason !== "clinical";
@@ -1982,8 +1984,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const flexibleContinuation = continuing && nextWeekWindow.test(text.trim());
       const completeNamedRequest = needsReview && patientName && directBookingRequest.test(text) &&
         request.service && request.requestedDay && request.requestedClock;
+      const suppliedExactSlot = needsReview && continuing && bookingActive && request.service && request.dayLabel &&
+        !bookingObjection.test(text) && !/\b(?:or|either)\b/i.test(text) &&
+        quotedPreference(request.requestedDay, text, undefined, dayPreference) &&
+        quotedPreference(request.requestedClock, text, undefined, clockPreference);
       const intake = draft.intent === "booking" || serviceVerification || continuation || serviceContinuation || flexibleContinuation ||
-        completeNamedRequest;
+        completeNamedRequest || suppliedExactSlot;
       if (bookingActive && deferring.test(text.trim())) {
         return { intent: "answer", reply: "Of course. Take your time.", service, serviceNeedsCheck, requestedTime: "" };
       }
