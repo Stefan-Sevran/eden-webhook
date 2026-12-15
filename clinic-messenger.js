@@ -661,7 +661,7 @@ function closedTimeReply(clock, range, language, retained = "", repeated = false
   return "The clinic is closed at " + clock + ". We’re open from " + opens + " to " + closes.replace(/\.$/, "") + ". " + action;
 }
 
-const asksClinicNumber = /\b(?:what(?:['’]s| is) (?:your|the clinic['’]s|the) (?:phone |contact |reception )?number|(?:what|which) (?:phone|contact) number (?:do you have|you got|should i call|can i call)|(?:can|could) (?:i (?:call|phone) (?:the clinic|reception|to double[- ]?check)|you (?:share|give me|send me) (?:your|the clinic['’]s) (?:phone |contact )?number)|how (?:can|do) i (?:call|reach) (?:the clinic|reception|you))\b/i;
+const asksClinicNumber = /\b(?:what(?:['’]s| is) (?:your|the clinic['’]s|the) (?:phone |contact |reception )?number|(?:what|which) (?:phone|contact) number (?:do you have|you got|should i call|can i call)|(?:can|could) (?:i (?:call|phone) (?:the clinic|reception|to double[- ]?check)|you (?:share|give me|send me) (?:your|the clinic['’]s) (?:phone |contact )?number)|how (?:can|do) i (?:call|reach) (?:the clinic|reception|you))\b|\b(?:(?:a|the|any)\s+(?:(?:phone|contact|reception)\s+)?number\s+(?:(?:i|we)\s+(?:can|could|should)\s+(?:call|ring|phone)|to\s+(?:call|ring|phone))|(?:your|the clinic['’]s)\s+(?:phone|contact|reception)\s+number(?=\s*\?)|(?:who|where)\s+(?:can|could|should)\s+(?:i|we)\s+(?:call|phone)\s+to\s+(?:confirm|check|double[- ]?check))\b/i;
 
 function savedClinicPhone(facts) {
   const matches = [facts?.bookingRules, facts?.additionalDetails].filter(value => typeof value === "string")
