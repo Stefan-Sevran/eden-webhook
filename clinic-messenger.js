@@ -70,6 +70,7 @@ const statedEarlier = "(?:i already (?:mentioned|said)\\s+)?";
 const explicitTimeChange = new RegExp("^(?:(?:can|could|may|would) (?:i|we|you) |please )?" +
   "(?:please )?(?:move|change|reschedule|push) (?:(?:it|that|this|my appointment|our appointment|the booking) )?to " +
   "(" + clockPattern + ")(?:\\s+((?:cebu|manila|philippine|ph) time))?[.!?\\s]*$", "i");
+const staffSendQuestion = /\b(?:would you like me to send (?:it|(?:this|the|that) request)(?: to the clinic(?: team)?(?: for confirmation)?)?|should I send (?:it|(?:this|the|that) request) to the clinic)\?/i;
 const approveNewRequest = /^(?:yes(?:,? please)?|please do|go ahead|send it)[.!\s]*$/i;
 const agreesToSuggestedTime = /^(?:(?:oh|ah)[,\s]+)?(?:yes+(?:\s*(?:sir|ma['’]?am))?|yeps*|yup+|yeah+|yeh|correct|okay|ok|sure(?:[,\s]+(?:ok(?:ay)?|thing))?|exactly|absolutely|definitely|perfect|sounds good|that(?:['’]s| is) (?:right|correct|perfect)|that works(?: for me)?|oo(?: po)?|opo|sakto|ใช่(?:ครับ|ค่ะ)?)(?:[,\s]+(?:please|exactly|correct|that(?:['’]s| is) (?:right|correct)|that works(?: for me)?|sounds good|perfect))?[.!\s]*$/i;
 const clearBookingConsent = /^(?:(?:oh|ah)[,\s]+)?(?:(?:yeps*|yeah+|yeh|yup+|yes)[,\s]+)?(?:(?:i (?:want to|wanna|would like to)|i['’]d like to|let(?:['’]s| us)|please|go ahead and) (?:book|confirm|send)(?: (?:it|that date|that time|that slot|the appointment|the request|the booking))?|yeps*|yeah+|yeh|yup+|sure[,\s]+(?:thing|ok(?:ay)?)|oo(?: po)?|opo)(?:,? please)?[.!\s]*$/i;
@@ -136,6 +137,67 @@ const directBookingRequest = /\b(?:(?:can|could|may) (?:i|we) (?:(?:just|simply)
 const browsingOnly = /\b(?:i(?:['’]m| am) (?:just|only) (?:asking|looking|checking)|just (?:asking|wondering) about (?:the |this )?(?:service|treatment)|not (?:looking|ready) to book)\b/i;
 const asksServiceDetails = /\b(?:starting price|ending price|typical (?:price|cost)|how (?:much|many visits|long)|what (?:does|is|are).{0,35}(?:include|cost|price)|what(?:['’]s| is) included)\b/i;
 const asksForScheduleInReply = /\b(?:what|which|is there a|do you have a) (?:date|day|time|day and time)\b.{0,65}\b(?:works?|prefer|come in|suit|in mind|flexible)\b|\b(?:what|which) (?:date|day|time) (?:were you|would you)\b/i;
+const asksForPatientName = /\b(?:what(?:’s|'s| is) (?:your|the) (?:full )?name|(?:what|whose) (?:full )?name (?:should|can|do)|who(?:’s|'s| is) coming in|(?:share|send|give|provide|get|have) (?:me )?(?:your|the|their) (?:full )?name|first and last name)\b/i;
+const replyFiller = /^(?:hi(?: there)?|hello|hey|got it|i see|okay|sure|of course|thanks|thank you|happy to help|feel free to ask(?: if you have (?:any )?(?:more )?questions)?|let me know if you have (?:any )?(?:more )?questions)$/i;
+const replySentences = reply => reply.split(/(?<=[.!?])\s+(?=[\p{Lu}“"])/u);
+const replyPhrase = phrase => phrase.normalize("NFKC").toLowerCase().replace(/[’']/g, "")
+  .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+function bookingQuestion(sentence) {
+  if (/\b(?:backup|alternative|different|another|other)\b/i.test(sentence)) return "";
+  if (asksForPatientName.test(sentence)) return "name";
+  if (/\bwhen would you (?:like|prefer) to (?:come in|visit)\b/i.test(sentence)) return "slot";
+  if (!asksForScheduleInReply.test(sentence)) return "";
+  return /\b(?:date|day) and (?:exact )?time\b/i.test(sentence) ? "slot" :
+    /\b(?:what|which|a) time\b/i.test(sentence) ? "time" : "date";
+}
+
+function varyMessengerReply(draft, priorReplies) {
+  if (!priorReplies.length) return draft.reply;
+  const priorSentences = priorReplies.flatMap(replySentences);
+  const seen = new Set(priorSentences.map(replyPhrase));
+  const genericClosing = /^(?:feel free to ask|let me know)(?: if you have (?:any )?(?:more )?questions)?$/;
+  const hadGenericClosing = [...seen].some(phrase => genericClosing.test(phrase));
+  const opening = /^(hi(?: there)?|hello|hey|got it|i see|okay|sure|of course|thanks|thank you)[,!]\s+/i;
+  for (const sentence of priorSentences) {
+    const prefix = sentence.match(opening)?.[1];
+    if (prefix) seen.add(replyPhrase(prefix));
+  }
+  const sentences = replySentences(draft.reply);
+  const variants = {
+    name: ["Whose name should the clinic expect for this visit?", "Who should I list for this appointment?",
+      "Please send the name of the person coming in."],
+    time: ["What hour should I put down for that day?", "Which time should I ask the clinic to check?",
+      "Could you share a preferred time for that date?"],
+    date: ["Which day should I put on the request?", "What would be a good day for your visit?",
+      "Could you share the date you’d prefer?"],
+    slot: ["What date and time should I ask the clinic to check?", "When would you prefer to come in? A day and time is enough."]
+  };
+  const output = [];
+  for (let sentence of sentences) {
+    const prefix = sentence.match(opening);
+    if (prefix && seen.has(replyPhrase(prefix[1])) && !staffSendQuestion.test(sentence)) {
+      sentence = sentence.slice(prefix[0].length);
+      sentence = sentence.charAt(0).toUpperCase() + sentence.slice(1);
+    }
+    const key = replyPhrase(sentence);
+    if (sentences.length > 1 && ((seen.has(key) && replyFiller.test(key)) ||
+        (hadGenericClosing && genericClosing.test(key)))) continue;
+    if (seen.has(key)) {
+      const field = bookingQuestion(sentence);
+      if (draft.bookingActive && (!draft.replyLanguage || draft.replyLanguage === "en") && !staffSendQuestion.test(sentence)) {
+        sentence = variants[field]?.find(candidate => !seen.has(replyPhrase(candidate))) || sentence;
+      }
+    }
+    output.push(sentence);
+    seen.add(replyPhrase(sentence));
+  }
+  if (output.length === sentences.length && output.every((sentence, index) => sentence === sentences[index])) {
+    return draft.reply;
+  }
+  return output.join(" ") || draft.reply;
+}
+
 const urgentSlotQuestion = /\b(?:urgent|asap|as soon as possible)\b/i;
 const urgentCareFollowup = /\b(?:who (?:do|can|should) (?:i|we) (?:contact|call)|(?:where|who) (?:do|can|should) (?:i|we) go|hospital|emergency (?:room|dentist|department))\b|^\s*\?+\s*$/i;
 const emergencyDescription = /\b(?:(?:trouble|difficulty) (?:with )?(?:breathing|swallowing)|(?:can['’]?t|cannot) (?:breathe|swallow)|(?:severe|heavy|uncontrolled) bleeding|(?:swelling|swollen).{0,25}(?:eye|neck)|serious (?:face|facial|jaw) injury)\b/i;
@@ -988,7 +1050,15 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
 
   async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false, locationId) {
     const needsReview = page.selfService && !calendarGuidance;
-    const message = text.trim();
+    const visitorMessage = text.trim();
+    const acceptsWithThanks = needsReview && /^ok(?:ay)?[,!.\s]+/i.test(visitorMessage) &&
+      thanksAcknowledgment.test(visitorMessage) &&
+      ((previous?.pendingAction === "clarify_booking_clock" && !previous.clockNeedsMeridiem &&
+        /^Did you mean /i.test(previous.reply || "")) ||
+        (previous?.pendingAction === "review_booking_request" && !previous.autoBookingOffered &&
+          !previous.awaitingTimeChoice && fullPatientName(previous.patientName) &&
+          staffSendQuestion.test(previous.reply || "")));
+    const message = acceptsWithThanks ? "yes" : visitorMessage;
     const correctedTime = message.replace(/^(?:(?:oh|ah|no|sorry|actually)[,\s]+)?(?:i meant|i said|make it|change it to|move it to|it should be)[,\s]+/i, "");
     if (needsReview && thanksAcknowledgment.test(message)) {
       const replies = { en: "You’re welcome.", ceb: "Walay sapayan.", tl: "Walang anuman." };
@@ -1161,9 +1231,20 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         return review;
       }
       const names = askName[language] || askName.en;
-      const question = previous?.reply?.endsWith(names[0]) ? names[1] : names[0];
-      const acknowledgment = (language === "en" || !language) && draft.checkAvailability
-        ? "I can ask the clinic to check " + draft.requestedTime + ". " : "";
+      const recent = [...history.map(exchange => exchange.reply), previous?.reply].filter(Boolean);
+      const question = names.find(prompt => !recent.some(prior => prior.endsWith(prompt))) ||
+        names.find(prompt => !recent.at(-1)?.endsWith(prompt));
+      const changedTime = previous?.pendingAction === "booking_patient_name" && previous.dayLabel === draft.dayLabel &&
+        Number.isFinite(clockMinutes(previous.requestedClock)) && clockMinutes(previous.requestedClock) !== clockMinutes(draft.requestedClock);
+      let acknowledgment = "";
+      if (language === "en" || !language) {
+        if (changedTime) {
+          acknowledgment = previous.reply?.startsWith("I’ll put down ")
+            ? "Got it, " + draft.requestedClock + " instead. "
+            : "I’ll put down " + draft.requestedClock + " for " + draft.dayLabel.split(",")[0] + ". ";
+        }
+        else if (draft.checkAvailability) acknowledgment = "I can ask the clinic to check " + draft.requestedTime + ". ";
+      }
       return { ...draft, intent: "answer", pendingAction: "booking_patient_name", replyLanguage: language,
         reply: acknowledgment + question };
     };
@@ -1224,11 +1305,19 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         " we’re planning, or a booking you already have? Tell me which one and the new time you’d like." };
     }
     if (needsReview && !serviceQuestion && ["booking_patient_name", "review_booking_request"].includes(previous?.pendingAction)) {
-      const time = readChatClock(correctedTime);
+      const revision = /^(?:(?:ah|oh|actually|sorry|okay|ok|thanks|dank)(?:\s+(?:thanks|dank))?[,\s]+)?(?:(?:can|could|would) (?:i|we|you) )?(?:make (?:it|that)|(?:change|move|switch)(?: (?:it|that|the time))? to)\s+(.+)$/i.exec(message);
+      const time = readChatClock(revision?.[1] || correctedTime);
       const date = time && concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
       if (date && time?.clock && /^i (?:already )?(?:said|mentioned)\b/i.test(message) &&
           ["AM", "PM"].some(period => clockMinutes(time.clock + " " + period) === clockMinutes(previous.requestedClock))) {
         return { ...previous, reply: "I have " + previous.requestedClock + ". " + previous.reply };
+      }
+      if (date && revision && time?.clock) {
+        const openTimes = ["AM", "PM"].map(period => time.clock + " " + period)
+          .filter(clock => !outsideClinicHours(facts?.hours, clock, date));
+        if (openTimes.length === 1) {
+          return finalizeIntake({ ...previous, requestedDay: date, requestedClock: openTimes[0] }, previous.replyLanguage);
+        }
       }
       if (date && time?.clock) return proposeClock(previous, time.clock, date);
       if (date && time?.exact && previous.pendingAction === "booking_patient_name") {
@@ -1275,7 +1364,6 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     let reviewBackup;
     let confirmedReview = false;
     if (needsReview && previous?.pendingAction === "review_booking_request") {
-      const message = text.trim();
       const messages = bookingMessages[previous.replyLanguage];
       const patientName = correctedPatientName(message);
       if (patientName && patientName !== previous.patientName) {
@@ -1779,7 +1867,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const serviceChanged = differentService && (Boolean(selectedService) || (draft.serviceSelected === true &&
         (explicitlySelectedConsultation || mentionsService(text, proposedService))));
       const service = priorService && !serviceChanged ? priorService : proposedService;
-      const serviceNeedsCheck = Boolean(service && !selectedService && (draft.serviceNeedsCheck === true ||
+      const savedService = service && typeof facts?.services === "string" && facts.services.split(/\r?\n/)
+        .some(line => serviceLabel(approvedServiceName(line)) === serviceLabel(service));
+      const serviceNeedsCheck = Boolean(service && !selectedService && !savedService && (draft.serviceNeedsCheck === true ||
         (!serviceChanged && previous?.serviceNeedsCheck === true) ||
         (typeof facts?.services === "string" && facts.services.trim() && !mentionsService(facts.services, service))));
       const answerServiceQuestion = serviceQuestion && !requestsPerson.test(text) && draft.handoffReason !== "clinical";
@@ -1889,7 +1979,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         return { ...previous, ...request, bookingActive: continuing || bookingActive, intent: "answer",
           replyLanguage: draft.replyLanguage || previous?.replyLanguage, reply: draft.reply };
       }
-      if (needsReview && bookingActive && request.service && !request.requestedClock) {
+      const asksForSavedService = savedService && mentionsService(text, request.service || "") &&
+        /^(?:can|could|may) (?:i|we) do\b/i.test(text.trim());
+      if (needsReview && (bookingActive || asksForSavedService) && request.service && !request.requestedClock) {
         const dates = [...text.matchAll(dayMention)];
         if (dates.length === 1 && !/\b(?:or|either|instead of|not|can't|cannot)\b/i.test(text)) {
           const [{ 0: dayText, index }] = dates;
@@ -1898,7 +1990,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           const language = draft.replyLanguage || previous?.replyLanguage || "en";
           if (date && proposed && (!request.requestedDay || date === concreteChangeDay(request.requestedDay, timeZone, request.dayAnchor))) {
             if (proposed.clock) return proposeClock({ ...request, replyLanguage: language, dayAnchor: received }, proposed.clock, date);
-            return finalizeIntake({ ...request, requestedDay: date, requestedClock: proposed.exact, dayAnchor: received }, language);
+            return finalizeIntake({ ...request, bookingActive: true, requestedDay: date,
+              requestedClock: proposed.exact, dayAnchor: received }, language);
           }
         }
       }
@@ -1921,12 +2014,28 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const flexibleContinuation = continuing && nextWeekWindow.test(text.trim());
       const completeNamedRequest = needsReview && patientName && directBookingRequest.test(text) &&
         request.service && request.requestedDay && request.requestedClock;
+      const suppliedExactSlot = needsReview && continuing && bookingActive && request.service && request.dayLabel &&
+        !bookingObjection.test(text) && !/\b(?:or|either)\b/i.test(text) &&
+        quotedPreference(request.requestedDay, text, undefined, dayPreference) &&
+        quotedPreference(request.requestedClock, text, undefined, clockPreference);
       const intake = draft.intent === "booking" || serviceVerification || continuation || serviceContinuation || flexibleContinuation ||
-        completeNamedRequest;
+        completeNamedRequest || suppliedExactSlot;
       if (bookingActive && deferring.test(text.trim())) {
         return { intent: "answer", reply: "Of course. Take your time.", service, serviceNeedsCheck, requestedTime: "" };
       }
       if (intake) return finalizeIntake(request, draft.replyLanguage || previous?.replyLanguage);
+      if (needsReview && bookingActive && draft.intent === "answer" && request.service &&
+          !bookingObjection.test(text) && !answerServiceQuestion) {
+        const suppliedFields = replySentences(draft.reply).map(bookingQuestion);
+        const knownDate = request.dayLabel && request.requestedDay && !/^next /i.test(request.requestedDay);
+        const knownTime = Boolean(request.requestedClock);
+        if ((suppliedFields.includes("name") && knownDate && knownTime) ||
+            (suppliedFields.includes("date") && knownDate) ||
+            (suppliedFields.includes("time") && knownTime) ||
+            (suppliedFields.includes("slot") && (knownDate || knownTime))) {
+          return finalizeIntake(request, draft.replyLanguage || previous?.replyLanguage);
+        }
+      }
       return { intent: draft.intent, reply: draft.reply.trim().slice(0, 900), ...request,
         ...(submitted && draft.intent === "handoff" ? { targetCaseKey: submitted.event_key, requestAction: "follow_up" } : {}),
         ...(previousFollowup && draft.intent === "answer" ? { lastFollowup: previousFollowup } : {}) };
@@ -2267,6 +2376,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         draft = savedDraft;
       }
       if (message.source) draft = { ...draft, commentSource: message.source };
+      if (page.selfService) {
+        const after = new Date(Math.max(resetAt, received - day)).toISOString();
+        const sentReplies = await ledger.recentMessengerReplies(conversationKey, after, new Date(received).toISOString())
+          .catch(() => history.map(exchange => exchange.reply));
+        draft.reply = varyMessengerReply(draft, sentReplies);
+      }
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
         draft: { ...draft, messengerRelease }, case_key: draft.intent === "answer" ? null : outcomeKey("clinic_messenger_case", eventKey)
