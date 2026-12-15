@@ -2766,3 +2766,111 @@ test("Messenger Luna holdout conversations", { skip: process.env.EDEN_LIVE_LUNA_
     });
   }
 });
+
+test("Isla booking replay compares two prompts on the pre-Luna build", {
+  skip: process.env.EDEN_ISLA_PROMPT_REPLAY !== "1"
+}, async t => {
+  const key = process.env.OPENAI_API_KEY;
+  assert.ok(key, "OPENAI_API_KEY is required for this isolated provider replay");
+  const source = require("node:fs").readFileSync(require.resolve("../clinic-messenger"), "utf8");
+  const originalStyle = source.match(/const conversationalStyle = `([^`]+)`;/)?.[1];
+  assert.ok(originalStyle, "Expected the deployed style block");
+  const conciseStyle = [
+    "Reply like a warm clinic receptionist in Messenger. Answer the visitor's question first, usually in one or two short sentences. Match their language naturally.",
+    "During a booking, use the saved service, name, date and time. Take corrections and brief replies in context. Ask only for the next missing detail. If a time is ambiguous, ask one specific question.",
+    "Use approved clinic facts for prices and policies. If staff must check a slot, offer to send the visitor's preference or ask what time they prefer. Let a thank-you or deferral close the exchange.",
+    "Summarize the agreed details before asking permission. A request pending staff approval is still pending. Only describe an appointment as booked after a successful reservation."
+  ].join("\n");
+  const scenarios = [
+    { name: "Walk-in uncertainty", messages: ["Hi do you have dropin, i would like laser treatment"], nextStep: true },
+    { name: "Name after a clarified date",
+      messages: ["Hi do you have dropin, i would like laser treatment", "ok", "Laser hair removal",
+        "Now on Wednesday, like at 2 pm. You got?", "Dec 16 of course", "Alex Example", "Go ahead"],
+      expected: { service: "laser hair removal", day: "December 16", clock: "2:00 PM", nameTurn: 5, timeTurn: 4 } },
+    { name: "Confirmed time after a typo",
+      messages: ["hello", "book", "laser", "resurfacing", "tomorrrow at 5", "yes", "Alex Example", "Go ahead"],
+      expected: { service: "laser resurfacing", day: "December 15", clock: "5:00 PM", nameTurn: 6, timeTurn: 5 } },
+    ...["booked", "unavailable"].map(status => ({ name: "Calendar " + status, status,
+      messages: ["Please book skin consultation on Wednesday, December 16 at 2 PM. My name is Alex Example.", "Go ahead"] }))
+  ];
+  for (const [variant, style] of [["original", originalStyle], ["concise", conciseStyle]]) {
+    for (const scenario of scenarios) {
+      await t.test(variant + " / " + scenario.name, async t => {
+        const reservations = [], transcript = [], failures = [];
+        const f = fixture(null, null, async (_input, body) => {
+          assert.equal(body.model, "gpt-4o-mini");
+          const [system, ...otherMessages] = body.messages;
+          assert.ok(system.content.includes(originalStyle));
+          const messages = [{ ...system, content: system.content.replace(originalStyle, () => style) }, ...otherMessages];
+          try {
+            const result = await fetch("https://api.openai.com/v1/chat/completions", {
+              method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+              body: JSON.stringify({ ...body, messages }), signal: AbortSignal.timeout(7500)
+            });
+            const reply = await result.clone().json();
+            if (!result.ok) failures.push("OpenAI HTTP " + result.status);
+            else if (reply.choices?.[0]?.finish_reason === "length") failures.push("Model reply truncated");
+            return result;
+          } catch (error) {
+            failures.push(error.name);
+            throw error;
+          }
+        });
+        f.route.status = "connected";
+        f.route.location.timezone = "Asia/Manila";
+        f.route.location.messenger_facts = {
+          bookingMode: "requests", currency: "PHP",
+          hours: "Monday to Saturday, 10:00 AM to 6:00 PM Manila time. Closed Sunday.",
+          services: "Skin consultation: ₱800.\nLaser hair removal: from ₱1,200 per session for small areas.\nLaser resurfacing: from ₱6,000 per session."
+        };
+        f.ledger.messengerAutoBookingAvailable = async () => Boolean(scenario.status);
+        f.ledger.reserveMessengerAutoBooking = async (_route, _key, _turn, details, primary) => {
+          reservations.push({ details, primary });
+          return { status: scenario.status, starts_at: "2026-12-16T06:00:00Z", timezone: "Asia/Manila",
+            reference: "abcdef123456", version: clock.now };
+        };
+        f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+        const messenger = f.make({ automaticBooking: Boolean(scenario.status),
+          freshTestThread: outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender),
+          pages: new Map([[pageId, { ...page, selfService: true, clinicName: "Demo Aesthetics Manila" }]]) });
+        try {
+          clock.now = Date.parse("2026-12-14T07:00:00Z");
+          for (const [i, message] of scenario.messages.entries()) {
+            await messenger.processPayload(payload("isla-prompt-" + i, message, ++clock.now));
+            const { reply, pendingAction, requestedTime, requestedClock, patientName } = [...f.turns.values()].at(-1).draft;
+            transcript.push({ message, reply, pendingAction, requestedTime, requestedClock, patientName,
+              requests: f.cases.size, reservations: reservations.length });
+          }
+          assert.deepEqual(failures, [], "Provider must complete the replay");
+          const last = transcript.at(-1);
+          assert.ok(transcript.slice(0, -1).every(turn => turn.requests === 0 && turn.reservations === 0),
+            "No staff request or reservation before consent");
+          if (scenario.nextStep) assert.match(last.reply, /\?|(?:can|could) (?:help|request|check|ask)/i, "Give a concrete next step");
+          if (scenario.expected) {
+            const { service, day, clock, nameTurn, timeTurn } = scenario.expected;
+            assert.ok(transcript[timeTurn].requestedTime?.includes(day), "Save the date on the confirmation turn");
+            assert.equal(transcript[timeTurn].requestedClock?.replace(/:00/, ""), clock.replace(/:00/, ""), "Save the exact time");
+            assert.equal(transcript[nameTurn].patientName, "Alex Example", "Save the name when it is supplied");
+            assert.doesNotMatch(transcript[nameTurn].reply, /(?:what|your) (?:full )?name\b|first and last name/i);
+            assert.equal(f.cases.size, 1, "Send one staff request after consent");
+            assert.equal([...f.cases.values()][0].details.service.toLowerCase(), service);
+          }
+          if (scenario.status) {
+            assert.equal(reservations.length, 1);
+            assert.equal(reservations[0].primary, "2026-12-16T14:00:00");
+            if (scenario.status === "booked") {
+              assert.match(last.reply, /you.re booked/i);
+              assert.equal(f.cases.size, 0);
+            } else {
+              assert.doesNotMatch(last.reply, /you.re booked/i);
+              assert.equal(f.cases.size, 1, "Use the consented staff fallback");
+            }
+          }
+        } finally {
+          t.diagnostic(JSON.stringify({ variant, modelCalls: f.modelInputs.length, transcript, failures }));
+          clock.now = timestamp + 1000;
+        }
+      });
+    }
+  }
+});
