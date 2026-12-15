@@ -293,6 +293,19 @@ function bookingReply(text, timeZone) {
   };
 }
 
+function reviewedClockChange(text) {
+  // Look for a change in the current visit, even after a greeting or acknowledgment.
+  if (/\b(?:no|not|never|don['’]?t|can['’]?t|cannot|unless|if|cancel|backup|my appointment|existing appointment)\b/i.test(text) ||
+      [...text.matchAll(dayMention)].length) return null;
+  const change = /\b(?:(?:change|move|switch|reschedule)(?:\s+(it|that|(?:the |my )?(?:booking )?time))?\s+to|make\s+(it|that)|(?:can|could|may|would)\s+(?:i|we|you)\s+(?:do|try))\s+(.+)$/i.exec(text);
+  const alternative = !change && /(?:^|[,.!…;]\s*)(?:at\s+)?(.+?)\s+(?:instead|would work better|works better)[.!?\s]*$/i.exec(text);
+  const preference = change?.[3] || alternative?.[1];
+  if (!preference) return null;
+  const time = readChatClock(preference);
+  return time || (/\btime\b/i.test(change?.[1] || "") || /^(?:at\s+)?(?:\d|earlier\b|later\b|an? (?:earlier|later)\b)/i.test(preference)
+    ? {} : null);
+}
+
 function readChatClock(text) {
   const phrase = normalizeDotClock(text.replace(clockLeadIn, "").replace(/[,!.?\s]+$/, ""))
     .replace(/(?:\s*,?\s+(?:works(?: for me)?|is fine|would work|can work|i can(?: do)?|available|open|free|please|ok(?:ay)?|then|instead))+$/i, "");
@@ -1316,10 +1329,14 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         " we’re planning, or a booking you already have? Tell me which one and the new time you’d like." };
     }
     if (needsReview && !serviceQuestion && ["booking_patient_name", "review_booking_request"].includes(previous?.pendingAction)) {
-      const changeMessage = message.replace(/^(?:(?:yes|yep|yeah|ah|oh|actually|sorry|okay|ok|sure|thanks|dank|but|btw|by the way)[,!.…;:\s]+)+/i, "");
-      const revision = /^(?:(?:can|could|may|would) (?:i|we|you) )?(?:please )?(?:make (?:it|that)|(?:change|move|switch|reschedule)(?: (?:it|that|the time))? to)\s+(.+)$/i.exec(changeMessage);
-      const time = readChatClock(revision?.[1] || correctedTime);
+      const revision = reviewedClockChange(message);
+      const time = revision || readChatClock(correctedTime);
       const date = time && concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
+      if (revision && !time.exact && !time.clock) {
+        return { ...previous, intent: "answer",
+          ...(previous.pendingAction === "review_booking_request" && { awaitingTimeChoice: true }),
+          reply: "What new time would you prefer" + (date ? " on " + date : "") + "? Please include a.m. or p.m." };
+      }
       if (date && time?.clock && /^i (?:already )?(?:said|mentioned)\b/i.test(message) &&
           ["AM", "PM"].some(period => clockMinutes(time.clock + " " + period) === clockMinutes(previous.requestedClock))) {
         return { ...previous, reply: "I have " + previous.requestedClock + ". " + previous.reply };
@@ -1330,6 +1347,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         if (openTimes.length === 1) {
           return finalizeIntake({ ...previous, requestedDay: date, requestedClock: openTimes[0] }, previous.replyLanguage);
         }
+        return proposeClock(previous, time.clock, date, true);
       }
       if (date && revision && time?.exact) {
         const closed = outsideClinicHours(facts?.hours, time.exact, date);
@@ -1592,8 +1610,15 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if (serviceQuestion) {
         return answer("I don’t have those details to quote here. If the website lists something different, you can share what you saw.");
       }
-      if (previous?.bookingActive || directBookingRequest.test(message)) {
-        return answer("I’m having trouble checking your booking request right now. Please try again in a moment.");
+      if (previous?.pendingAction === "review_booking_request" && previous.requestedTime) {
+        return { ...answer("I have " + previous.requestedTime + " on your request. Would you like to keep it or change something?"),
+          awaitingTimeChoice: true };
+      }
+      if (previous?.bookingActive) {
+        return answer("Could you tell me what you’d like to add or change for this visit?");
+      }
+      if (directBookingRequest.test(message)) {
+        return answer("Which service would you like to come in for, and what day and time suit you?");
       }
       if (/\b(?:opening hours|what time.*(?:open|close)|hours are you open|when.*open)\b/i.test(message) && facts?.hours) {
         return answer("Our usual hours are " + facts.hours.trim() + ".");
