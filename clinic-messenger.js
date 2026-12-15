@@ -1196,7 +1196,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     };
     const finalizeIntake = async (request, language) => {
       // Old drafts can carry a review flag. Validate the current slot independently.
-      const { intent, reply, pendingAction, ...preference } = request;
+      const { intent, reply, pendingAction, awaitingTimeChoice, ...preference } = request;
       const draft = finalizeBooking(preference, previous, facts, timeZone, received, language, history);
       if (!needsReview || draft.intent === "answer") return draft;
       if (!request.requestedDay || !request.requestedClock) {
@@ -1316,7 +1316,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         " we’re planning, or a booking you already have? Tell me which one and the new time you’d like." };
     }
     if (needsReview && !serviceQuestion && ["booking_patient_name", "review_booking_request"].includes(previous?.pendingAction)) {
-      const revision = /^(?:(?:ah|oh|actually|sorry|okay|ok|thanks|dank)(?:\s+(?:thanks|dank))?[,\s]+)?(?:(?:can|could|would) (?:i|we|you) )?(?:make (?:it|that)|(?:change|move|switch)(?: (?:it|that|the time))? to)\s+(.+)$/i.exec(message);
+      const changeMessage = message.replace(/^(?:(?:yes|yep|yeah|ah|oh|actually|sorry|okay|ok|sure|thanks|dank|but|btw|by the way)[,!.…;:\s]+)+/i, "");
+      const revision = /^(?:(?:can|could|may|would) (?:i|we|you) )?(?:please )?(?:make (?:it|that)|(?:change|move|switch|reschedule)(?: (?:it|that|the time))? to)\s+(.+)$/i.exec(changeMessage);
       const time = readChatClock(revision?.[1] || correctedTime);
       const date = time && concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
       if (date && time?.clock && /^i (?:already )?(?:said|mentioned)\b/i.test(message) &&
@@ -1329,6 +1330,14 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         if (openTimes.length === 1) {
           return finalizeIntake({ ...previous, requestedDay: date, requestedClock: openTimes[0] }, previous.replyLanguage);
         }
+      }
+      if (date && revision && time?.exact) {
+        const closed = outsideClinicHours(facts?.hours, time.exact, date);
+        if (closed && previous.pendingAction === "review_booking_request") {
+          return { ...previous, awaitingTimeChoice: true,
+            reply: closedTimeReply(time.exact, closed, previous.replyLanguage, previous.requestedClock) };
+        }
+        return finalizeIntake({ ...previous, requestedClock: time.exact }, previous.replyLanguage);
       }
       if (date && time?.clock) return proposeClock(previous, time.clock, date);
       if (date && time?.exact && previous.pendingAction === "booking_patient_name") {
@@ -1376,6 +1385,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     let confirmedReview = false;
     if (needsReview && previous?.pendingAction === "review_booking_request") {
       const messages = bookingMessages[previous.replyLanguage];
+      if (previous.awaitingTimeChoice && /^(?:keep (?:it|that time|the original time)|(?:the )?original time (?:works|is fine))(?:,? please)?[.!\s]*$/i.test(message)) {
+        const { awaitingTimeChoice, ...retained } = previous;
+        return reviewRequest(retained, retained.patientName, retained.replyLanguage);
+      }
       const patientName = correctedPatientName(message);
       if (patientName && patientName !== previous.patientName) {
         const updated = await finalizeIntake({ ...previous, patientName, contact: undefined, appointmentReminder: undefined },
@@ -1447,6 +1460,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const changesDay = [...primaryText.matchAll(dayMention)].some(([, date]) =>
         concreteChangeDay(date, timeZone, received) !== primaryDay);
       confirmedReview = !changesDay && reviewConsent(message, previous.requestedClock, Boolean(reviewBackup?.time), previous.service);
+      if (previous.awaitingTimeChoice && (confirmedReview || /^ok(?:ay)?[.!\s]*$/i.test(message))) {
+        return { ...previous, reply: "Should I keep " + previous.requestedClock + " on your request, or would you prefer a different time?" };
+      }
       if (reviewBackup?.closed) return { ...previous,
         reply: closedTimeReply(reviewBackup.clock, reviewBackup.closed, previous.replyLanguage, previous.requestedClock) };
       if (reviewBackup?.reply) return { ...previous, reply: reviewBackup.reply };
