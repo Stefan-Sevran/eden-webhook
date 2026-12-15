@@ -661,6 +661,17 @@ function closedTimeReply(clock, range, language, retained = "", repeated = false
   return "The clinic is closed at " + clock + ". We’re open from " + opens + " to " + closes.replace(/\.$/, "") + ". " + action;
 }
 
+const asksClinicNumber = /\b(?:what(?:['’]s| is) (?:your|the clinic['’]s|the) (?:phone |contact |reception )?number|(?:what|which) (?:phone|contact) number (?:do you have|you got|should i call|can i call)|(?:can|could) (?:i (?:call|phone) (?:the clinic|reception|to double[- ]?check)|you (?:share|give me|send me) (?:your|the clinic['’]s) (?:phone |contact )?number)|how (?:can|do) i (?:call|reach) (?:the clinic|reception|you))\b/i;
+
+function savedClinicPhone(facts) {
+  const matches = [facts?.bookingRules, facts?.additionalDetails].filter(value => typeof value === "string")
+    .flatMap(value => [...value.matchAll(/(?:^|[.!?;]\s+|\n)\s*(demo\s+)?(?:public\s+)?(?:clinic(?:\s+phone)?|reception(?:\s+phone)?|phone|callback)\s*(?:number)?\s*:\s*(\+?[\d(][\d() \t-]{6,22}\d)(?=\s*(?:[.!?;,]|$))/gi)])
+    .filter(([, , number]) => /^\d{8,15}$/.test(number.replace(/\D/g, "")));
+  const numbers = new Set(matches.map(([, , number]) => number.replace(/\D/g, "")));
+  if (numbers.size !== 1) return null;
+  return { number: matches[0][2], demo: matches.some(([, label]) => Boolean(label)) };
+}
+
 const walkInMention = /\b(?:walk[ -]?ins?|drop[ -]?ins?|drop by)\b/i;
 const dailyWalkInPolicy = new RegExp("(?:^|[.!?;]\\s+|\\n)walk[ -]?ins?(?: for ([^.!?;\\n]+?))? " +
   "(?:are )?(?:accepted|welcome|available|allowed)(?: daily| every day),?\\s+(?:from )?(" + clockPattern + ")" +
@@ -1189,6 +1200,16 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         reply = "I’m sorry this is urgent. I don’t have a live opening to give you here. Please call a nearby dental clinic and ask if they can see you today. " + emergencyAdvice;
       }
       return { intent: "answer", discussingUrgentCare: true, reply };
+    }
+    if (needsReview && asksClinicNumber.test(message) && !requestsPerson.test(message)) {
+      const phone = savedClinicPhone(facts);
+      const pending = submitted?.kind === "booking.requested" && !staffActionOf(submitted);
+      const update = pending ? " Your request is still pending. The clinic team will confirm here in Messenger." : "";
+      const reply = phone?.demo
+        ? "The saved demo reception number is " + phone.number + ". It’s a non-working test number, so please follow up here in Messenger." + update
+        : phone ? "You can call the clinic at " + phone.number + "." + update
+          : "You can reach the clinic team here in Messenger." + update;
+      return { ...previous, intent: "answer", reply };
     }
     const walkIn = needsReview && walkInReply(message, previous, facts, timeZone, received);
     if (walkIn) return { ...previous, intent: "answer", ...walkIn };
