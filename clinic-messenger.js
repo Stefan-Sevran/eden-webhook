@@ -425,6 +425,47 @@ function correctedPatientName(text) {
   return fullPatientName(name) && !/\b(?:and|but|please|thanks|can|could|would|book|at|tomorrow|instead)\b/i.test(name) ? name : "";
 }
 
+function combinedDraftCorrection(text, facts) {
+  const parts = text.split(/(?:[,;]\s*and\s+|;\s*|\s+and\s+)(?=(?:put|book|list)\s+(?:(?:it|that)\s+)?under\b|(?:the |my |their )?name\b|(?:change|switch|correct|update)\b|(?:(?:on )?(?:this |next )?)?(?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)/i);
+  if (parts.length < 2 || /\b(?:or|either|unless|cancel|backup|existing appointment)\b/i.test(text)) return null;
+  const change = {};
+  for (const part of parts) {
+    const name = correctedPatientName(part) ||
+      /\b(?:put|book|list)\s+(?:(?:it|that)\s+)?under\s+(.+?)[.!?\s]*$/i.exec(part)?.[1];
+    if (fullPatientName(name) && !/\b(?:and|but|actually|instead|please)\b/i.test(name)) {
+      if (change.patientName) return null;
+      change.patientName = name;
+      continue;
+    }
+    const service = /^(?:(?:actually|and)[,\s]+)?(?:change|switch)(?:\s+(?:(?:the )?service|it))?\s+to\s+(.+)$/i.exec(part.trim())?.[1];
+    const approved = service && approvedBookingService("I want to book " + service, facts);
+    if (approved) {
+      if (change.service) return null;
+      change.service = approved;
+      continue;
+    }
+    const schedule = part.trim().replace(/^(?:(?:yes|actually|sorry|wait|instead)[.!…,:\s]+)+/i, "")
+      .replace(/^(?:(?:can|could|would) (?:i|we|you) )?(?:change|move|switch)(?: (?:it|that|the date))? to\s+/i, "")
+      .replace(/^on\s+/i, "").replace(/[.!?]+$/, "");
+    const dayAndTime = schedule.match(informalDayAndClock);
+    const dayOnly = dateCorrection(schedule);
+    if (dayAndTime && !change.requestedDay && !change.time) {
+      change.requestedDay = dayAndTime[1];
+      change.time = readChatClock(dayAndTime[2]);
+      if (change.time) continue;
+      return null;
+    }
+    if (dayOnly && !change.requestedDay) {
+      change.requestedDay = dayOnly.requestedDay;
+      continue;
+    }
+    const time = reviewedClockChange(part);
+    if (!time || change.time || !(time.clock || time.exact)) return null;
+    change.time = time;
+  }
+  return change;
+}
+
 function quotedPreference(value, message, previous, pattern) {
   const quote = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
   if (quote.length > 64 || !pattern.test(quote)) return "";
@@ -1329,6 +1370,25 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         " we’re planning, or a booking you already have? Tell me which one and the new time you’d like." };
     }
     if (needsReview && !serviceQuestion && ["booking_patient_name", "review_booking_request"].includes(previous?.pendingAction)) {
+      const combined = combinedDraftCorrection(message, facts);
+      if (combined) {
+        const { requestedDay, time, service, patientName } = combined;
+        const request = { ...previous,
+          ...(requestedDay && { requestedDay, dayAnchor: received }),
+          ...(service && { service, serviceNeedsCheck: false, backupRequestedTime: "" }),
+          ...(patientName && patientName !== previous.patientName && {
+            patientName, contact: undefined, appointmentReminder: undefined
+          })
+        };
+        const date = concreteChangeDay(request.requestedDay, timeZone, request.dayAnchor ?? received);
+        if (date && time?.clock) {
+          const open = ["AM", "PM"].map(period => time.clock + " " + period)
+            .filter(clock => !outsideClinicHours(facts?.hours, clock, date));
+          if (open.length === 1) return finalizeIntake({ ...request, requestedDay: date, requestedClock: open[0] }, request.replyLanguage);
+          return proposeClock(request, time.clock, date, true);
+        }
+        return finalizeIntake({ ...request, requestedClock: time?.exact || request.requestedClock }, request.replyLanguage);
+      }
       const revision = reviewedClockChange(message);
       const time = revision || readChatClock(correctedTime);
       const date = time && concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
