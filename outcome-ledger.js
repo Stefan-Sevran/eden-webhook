@@ -608,6 +608,17 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     return row;
   }
 
+  async function recentMessengerReplies(conversationKey, after, before) {
+    const params = new URLSearchParams({
+      conversation_key: `eq.${conversationKey}`, state: "eq.sent",
+      select: "reply:draft->>reply", "draft->>freshTestControl": "is.null",
+      and: `(received_at.gt.${after},received_at.lt.${before})`,
+      order: "received_at.desc,updated_at.desc,event_key", limit: "100"
+    });
+    const rows = await database(`clinic_messenger_turns?${params}`);
+    return rows.map(row => row.reply).filter(reply => typeof reply === "string" && reply);
+  }
+
   async function prepareMessengerTurn(turn) {
     const [row] = await database("clinic_messenger_turns?on_conflict=event_key", {
       method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=representation" },
@@ -703,7 +714,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,
     updateMessengerSetup, touchMessengerTestConnection, activateMessengerSelfService, saveMessengerPageChoice, messengerPageChoice,
     messengerPatientReschedule, messengerAutoBookingAvailable, reserveMessengerAutoBooking, finishMessengerAutoBookingConfirmation, claimMessengerDelivery, messengerDeliveryStillDue, resolveMessengerDelivery, setAppointmentReminder, stopAppointmentReminders,
-    messengerCase, recordMessengerVisitResponse, amendMessengerRequest, messengerTurn, recentMessengerTurn, prepareMessengerTurn, updateMessengerTurn };
+    messengerCase, recordMessengerVisitResponse, amendMessengerRequest, messengerTurn, recentMessengerTurn, recentMessengerReplies, prepareMessengerTurn, updateMessengerTurn };
 }
 
 module.exports = { outcomeKey, hasOpsAccess, parseAlertEmails, createOutcomeLedger };
