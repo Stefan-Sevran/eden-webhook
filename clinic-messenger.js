@@ -2254,7 +2254,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     let customerMessage = "";
     const primaryTestThread = page.selfService && !testId && conversationKey === freshTestThread;
     const canStartFresh = primaryTestThread || (page.selfService && !testId && resetOnlyTestThreads.includes(conversationKey));
-    const canAutoBook = automaticBooking && primaryTestThread;
+    const canAutoBook = automaticBooking && canStartFresh;
     if (!turn && canStartFresh && !hasAttachment) {
       const reset = quickReply === startFreshTest || /^start fresh test[.!\s]*$/i.test(text.trim());
       const openControls = /^eden test controls[.!\s]*$/i.test(text.trim());
