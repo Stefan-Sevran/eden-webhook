@@ -1168,7 +1168,25 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         reply: acknowledgment + question };
     };
     if (needsReview && !serviceQuestion && !requestsPerson.test(message)) {
-      const choices = ambiguousBookingServices(message, facts);
+      if (!previous?.bookingActive && !submitted && /^(?:book|make an appointment)[.!\s]*$/i.test(message)) {
+        return { intent: "answer", bookingActive: true, pendingAction: "choose_booking_service",
+          replyLanguage: previous?.replyLanguage || "en", reply: "What service would you like to book?" };
+      }
+      const choosingService = previous?.pendingAction === "choose_booking_service";
+      const serviceReply = choosingService && /^[\p{L}][\p{L}\p{N} -]{1,70}[.!]?$/u.test(message)
+        ? message.replace(/[.!]$/, "") : "";
+      const exactService = serviceReply && approvedBookingService("I want to book " + serviceReply, facts);
+      const matchingChoices = serviceReply ? (previous.bookingServiceChoices || [])
+        .filter(service => mentionsService(service, serviceReply)) : [];
+      const choices = exactService ? [exactService] : matchingChoices.length ? matchingChoices :
+        ambiguousBookingServices(serviceReply ? "I want to book " + serviceReply : message, facts);
+      if (choosingService && choices.length === 1) {
+        const language = previous.replyLanguage || "en";
+        const request = { ...previous, service: choices[0], bookingServiceChoices: undefined, pendingAction: undefined };
+        if (request.requestedDay && request.requestedClock) return finalizeIntake(request, language);
+        return { ...request, intent: "answer", replyLanguage: language,
+          reply: "What date and time would you prefer for " + choices[0].toLowerCase() + "?" };
+      }
       if (choices.length) {
         const list = new Intl.ListFormat("en", { type: "disjunction" }).format(choices);
         return { ...bookingPreference({}, message, previous, timeZone, received, true, {}),
@@ -1219,6 +1237,13 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
     }
     if (needsReview && !serviceQuestion && previous?.pendingAction === "booking_patient_name") {
+      const dateReply = dateCorrection(message.replace(/[,\s]+of course[.!?]*$/i, ""));
+      const currentDay = concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
+      if (dateReply && !dateReply.requestedClock && currentDay && previous.requestedClock &&
+          concreteChangeDay(dateReply.requestedDay, timeZone, received) === currentDay) {
+        return { ...previous, intent: "answer", reply: "Yes, I have " + previous.requestedTime +
+          ". What name should I put on the request?" };
+      }
       const nameQuestion = text.trim().match(/^(?:(?:my|whose) (?:full )?name|(?:ang )?pangalan ko|(?:ang )?akong (?:tibuok )?ngalan)[?!.\s]*$/i);
       if (nameQuestion) {
         const question = nameQuestion[0].toLowerCase();
@@ -1493,7 +1518,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     }
     const pendingClock = previous?.pendingAction === "clarify_booking_clock" && previous.clockToConfirm;
     if (needsReview && !serviceQuestion && (previous?.bookingActive || previous?.service)) {
-      const dateAndTime = correctedTime.replace(clockLeadIn, "");
+      const dateAndTime = correctedTime.replace(clockLeadIn, "").replace(/\btomor+ow\b/gi, "tomorrow");
       const dayFirst = dateAndTime.match(informalDayAndClock);
       const timeFirst = !dayFirst && dateAndTime.match(informalClockAndDay);
       const requestedDay = dayFirst?.[1] || timeFirst?.[2];
