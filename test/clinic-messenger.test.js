@@ -2874,3 +2874,59 @@ test("Isla booking replay compares two prompts on the pre-Luna build", {
     }
   }
 });
+
+test("Messenger retains a restated calendar date and confirms a time with a misspelled relative day", async () => {
+  const start = Date.parse("2026-12-14T07:00:00Z");
+  for (const { messages, expectedDay, expectedClock } of [
+    { messages: ["Please book laser resurfacing on Wednesday, December 16 at 2 PM.", "Dec 16 of course"],
+      expectedDay: "December 16", expectedClock: /2(?::00)? PM/i },
+    { messages: ["book", "laser", "resurfacing", "tomorrrow at 5", "yes"],
+      expectedDay: "December 15", expectedClock: /5(?::00)? PM/i }
+  ]) {
+    const f = fixture(null, null, ({ message }) => {
+      assert.match(message, /^Please book laser resurfacing/);
+      return { intent: "booking", reply: "I can help.", replyLanguage: "en", service: "Laser resurfacing" };
+    });
+    f.route.status = "connected";
+    f.route.location.timezone = "Asia/Manila";
+    f.route.location.messenger_facts = {
+      bookingMode: "requests", hours: "Daily 10:00 AM to 6:00 PM",
+      services: "Laser hair removal: from ₱1,200.\nLaser resurfacing: from ₱6,000."
+    };
+    const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+    try {
+      clock.now = start;
+      let turn = 0;
+      async function say(message) {
+        await messenger.processPayload(payload("date-and-name-" + turn++, message, ++clock.now));
+        return [...f.turns.values()].at(-1).draft;
+      }
+      for (const message of messages) {
+        const draft = await say(message);
+        if (message === "tomorrrow at 5") {
+          assert.equal(draft.pendingAction, "clarify_booking_clock");
+          assert.match(draft.reply, /5:00 PM/);
+          assert.match(draft.requestedDay, /December 15/);
+        }
+        assert.equal(f.cases.size, 0);
+      }
+      const date = [...f.turns.values()].at(-1).draft;
+      assert.match(date.requestedTime, new RegExp(expectedDay));
+      assert.match(date.requestedClock, expectedClock);
+      assert.equal(date.pendingAction, "booking_patient_name");
+      const named = await say("Alex Example");
+      assert.equal(named.patientName, "Alex Example");
+      assert.equal(named.pendingAction, "review_booking_request");
+      assert.equal(f.cases.size, 0);
+      await say("Go ahead");
+      assert.equal(f.cases.size, 1);
+      const [request] = f.cases.values();
+      assert.equal(request.kind, "booking.requested");
+      assert.equal(request.details.patientName, "Alex Example");
+      assert.match(request.details.requestedTime, new RegExp(expectedDay));
+      assert.match(request.details.requestedTime, expectedClock);
+    } finally {
+      clock.now = timestamp + 1000;
+    }
+  }
+});
