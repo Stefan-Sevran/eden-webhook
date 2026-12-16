@@ -672,6 +672,18 @@ function savedClinicPhone(facts) {
   return { number: matches[0][2], demo: matches.some(([, label]) => Boolean(label)) };
 }
 
+const asksCancellationPolicy = /\b(?:can|could|may|would)\s+(?:i|we)\s+(?:still\s+)?(?:cancel|reschedule)\b|\b(?:cancellation|rescheduling)\s+(?:policy|fee|notice)\b|\bwhat happens if (?:i|we) (?:cancel|reschedule|change my mind)\b/i;
+const asksInsurancePolicy = /\b(?:insurance|hmo)\b.{0,45}\b(?:accepted|accept|cover(?:ed|age)?|take|policy)\b|\b(?:accept|take|use|which|any|in-network)\b.{0,45}\b(?:insurance|hmo)\b/i;
+
+function savedPolicy(facts, label) {
+  const values = [facts?.bookingRules, facts?.additionalDetails]
+    .filter(value => typeof value === "string").flatMap(value => value.split(/\r?\n/))
+    .filter(line => line.trim().toLowerCase().startsWith(label + ":"))
+    .map(line => line.slice(line.indexOf(":") + 1).trim()).filter(Boolean);
+  const unique = new Set(values);
+  return unique.size === 1 ? values[0] : "";
+}
+
 const walkInMention = /\b(?:walk[ -]?ins?|drop[ -]?ins?|drop by)\b/i;
 const dailyWalkInPolicy = new RegExp("(?:^|[.!?;]\\s+|\\n)walk[ -]?ins?(?: for ([^.!?;\\n]+?))? " +
   "(?:are )?(?:accepted|welcome|available|allowed)(?: daily| every day),?\\s+(?:from )?(" + clockPattern + ")" +
@@ -1201,14 +1213,28 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
       return { intent: "answer", discussingUrgentCare: true, reply };
     }
+    if (needsReview && !requestsPerson.test(message)) {
+      const asksPolicy = /\b(?:policy|fee|notice|if (?:i|we))\b/i.test(message);
+      const mentionsCancellation = asksCancellationPolicy.test(message) &&
+        (asksPolicy || (message.includes("?") && !clockMention.test(message) && ![...message.matchAll(dayMention)].length));
+      const insurance = asksInsurancePolicy.test(message) && savedPolicy(facts, "insurance policy");
+      if (mentionsCancellation || insurance) {
+        const cancellation = mentionsCancellation && (savedPolicy(facts, "cancellation policy") ||
+          "You can message the clinic here to ask about changing or cancelling a visit. The team can confirm any notice period or fee.");
+        const draftNote = mentionsCancellation && previous?.bookingActive && !submitted
+          ? " I’ll keep your current details here if you decide to continue." : "";
+        return { ...previous, intent: "answer", reply: [cancellation, insurance].filter(Boolean).join(" ") + draftNote };
+      }
+    }
     if (needsReview && asksClinicNumber.test(message) && !requestsPerson.test(message)) {
       const phone = savedClinicPhone(facts);
       const pending = submitted?.kind === "booking.requested" && !staffActionOf(submitted);
-      const update = pending ? " Your request is still pending. The clinic team will confirm here in Messenger." : "";
+      const update = "Your request is still pending, and the clinic team will confirm here in Messenger.";
       const reply = phone?.demo
-        ? "The saved demo reception number is " + phone.number + ". It’s a non-working test number, so please follow up here in Messenger." + update
-        : phone ? "You can call the clinic at " + phone.number + "." + update
-          : "You can reach the clinic team here in Messenger." + update;
+        ? "The demo reception number is " + phone.number + ". It’s a non-working test number. " +
+          (pending ? update : "For booking updates, reply here in Messenger.")
+        : phone ? "You can call the clinic at " + phone.number + "." + (pending ? " " + update : "")
+          : pending ? update : "You can reach the clinic team here in Messenger.";
       return { ...previous, intent: "answer", reply };
     }
     const walkIn = needsReview && walkInReply(message, previous, facts, timeZone, received);
