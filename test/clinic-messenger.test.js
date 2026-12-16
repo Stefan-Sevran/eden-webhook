@@ -2510,3 +2510,93 @@ test("Messenger links a cancellation after attendance and carries it across a re
     clock.now = timestamp + 1000;
   }
 });
+
+test("Messenger saves conversational backup times and asks which meridiem when it cannot infer one", async () => {
+  for (const [hours, turns, expected] of [
+    ["Monday to Saturday, 10:00 AM to 6:00 PM Manila time. Closed Sunday.",
+      ["3.30 same day"], "December 18, 2026 at 3:30 PM"],
+    ["Monday to Saturday, 10:00 AM to 6:00 PM Manila time. Closed Sunday.",
+      ["Saturday", "half past four"], "December 19, 2026 at 4:30 PM"],
+    ["", ["sometime later", "Saturday 3.30", "pm"], "December 19, 2026 at 3:30 PM"],
+    ["", ["15:30 on Saturday"], "December 19, 2026 at 15:30"]
+  ]) {
+    const f = fixture(null, null, ({message}) => {
+      if (message.startsWith("Can I book")) return { intent: "booking", service: "Glow Reset facial", reply: "What time works?" };
+      throw new Error("Shorthand should be resolved from the booking context");
+    });
+    f.route.status = "connected";
+    f.route.location.timezone = "Asia/Manila";
+    f.route.location.messenger_facts = {services:"Glow Reset facial: ₱2,100.", bookingMode:"requests", hours};
+    const make = () => f.make({ pages: new Map([[pageId, {...page, selfService:true}]]) });
+    try {
+      clock.now = Date.parse("2026-12-16T03:00:00Z");
+      let index = 0;
+      const say = async text => {
+        await make().processPayload(payload("shorthand-" + index++, text, ++clock.now));
+        return f.sends.at(-1).message.text;
+      };
+      await say("Can I book it for Friday?");
+      assert.match(await say("3'"), /3:00 PM on Friday/);
+      assert.match(await say("y"), /full name/);
+      assert.match(await say("Alex Example"), /send it to the clinic/);
+      assert.match(await say("What substances are being used? Are they certified and approved?"), /exact products.*approval status/);
+      assert.equal(f.cases.size, 0);
+      // The side question leaves the existing review in place.
+      assert.match(await say("yes"), /backup time/);
+      const [request] = f.cases.values();
+      for (const [i, turn] of turns.entries()) {
+        const reply = await say(turn);
+        if (i < turns.length - 1) {
+          assert.match(reply, /backup/i);
+          assert.equal(request.details.backupRequestedTime, undefined);
+        } else {
+          assert.match(reply, /added.*backup/i);
+        }
+      }
+      assert.match(request.details.requestedTime, /December 18, 2026 at 3:00 PM/);
+      assert.ok(request.details.backupRequestedTime.endsWith(expected), request.details.backupRequestedTime);
+      assert.equal(f.cases.size, 1);
+      assert.equal(f.modelInputs.length, 1);
+    } finally {
+      clock.now = timestamp + 1000;
+    }
+  }
+});
+
+test("Messenger retains rebooking shorthand through the next question and waits for staff-send approval", async () => {
+  const f = fixture(null, null, () => { throw new Error("Rebooking should use the prior appointment"); });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {services:"Glow Reset facial: ₱2,100.", bookingMode:"requests", hours:"Daily 10 AM to 6 PM."};
+  const make = () => f.make({ pages: new Map([[pageId, {...page, selfService:true}]]) });
+  const m = make();
+  try {
+    clock.now = Date.parse("2026-12-16T03:00:00Z");
+    // Seed the same thread with a cancelled appointment, as after a confirmed cancellation.
+    const conversation = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+    const original = {event_key:"previous-visit", account_id:accountId, location_id:locationId, kind:"booking.requested",
+      details:{pageId, senderId:sender, service:"Glow Reset facial", patientName:"Alex Example", requestedTime:"Friday, December 18, 2026 at 3:00 PM"}};
+    f.cases.set(original.event_key, original);
+    f.touch({ action:"handled", recorded_action:"cancelled" });
+    f.turns.set("previous-turn", {state:"sent", received_at:new Date(clock.now-1000).toISOString(),
+      conversation_key:conversation, case_key:original.event_key, draft:{intent:"booking", service:original.details.service, reply:"Your original visit was booked."}});
+    let index = 0;
+    const say = async text => {
+      await m.processPayload(payload("rebook-shorthand-" + index++, text, ++clock.now));
+      return f.sends.at(-1).message.text;
+    };
+    assert.match(await say("Yep, can I book again around 4.30?"), /Which date|What date/);
+    assert.match(await say("Friday or Saturday"), /Which date|What date/);
+    assert.match(await say("Sat"), /Did you mean 4:30 PM on Saturday/);
+    assert.match(await say("y"), /Saturday.*4:30 PM.*Alex Example.*send/i);
+    assert.equal(f.cases.size, 1);
+    assert.match(await say("ok"), /Request sent.*Saturday.*4:30 PM/i);
+    const [, next] = f.cases.values();
+    assert.equal(next.kind, "booking.requested");
+    assert.equal(next.details.patientName, "Alex Example");
+    assert.equal(f.cases.size, 2);
+    assert.equal(f.modelInputs.length, 0);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
