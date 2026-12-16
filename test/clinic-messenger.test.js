@@ -2600,3 +2600,34 @@ test("Messenger retains rebooking shorthand through the next question and waits 
     clock.now = timestamp + 1000;
   }
 });
+
+test("Messenger handles an explicit move after a backup and links it to the booked visit", async () => {
+  const f = fixture(null, null, () => { throw Error("A clear move should resolve from the appointment"); });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {services:"Glow Reset facial: ₱2,100.", bookingMode:"requests", hours:"Daily 10 AM to 6 PM."};
+  const m = f.make({pages:new Map([[pageId, {...page, selfService:true}]])});
+  try {
+    clock.now = Date.parse("2026-12-16T03:00:00Z");
+    const conversation = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+    const original = {event_key:"confirmed-visit", account_id:accountId, location_id:locationId, kind:"booking.requested",
+      details:{pageId, senderId:sender, service:"Glow Reset facial", patientName:"Alex Example",
+        requestedTime:"Friday, December 18, 2026 at 3:00 PM", backupRequestedTime:"Friday, December 18, 2026 at 3:30 PM"}};
+    f.cases.set(original.event_key, original);
+    f.touch({action:"booked", recorded_action:"booked", appointment_at:"2026-12-18T07:00:00Z"});
+    f.turns.set("previous-booking", {state:"sent", received_at:new Date(clock.now-1000).toISOString(),
+      conversation_key:conversation, case_key:original.event_key,
+      draft:{intent:"booking", service:original.details.service, reply:"Your appointment is booked.", awaitingBackup:true}});
+    await m.processPayload(payload("move-confirmed-1", "Oh! Can you change from 3 pm to 2 pm same day?", ++clock.now));
+    assert.match(f.sends.at(-1).message.text, /move the appointment to .*December 18, 2026 at 2(?::00)? PM.*current time stays booked/i);
+    const [, change] = f.cases.values();
+    assert.equal(change.details.relatedRequestKey, original.event_key);
+    assert.equal(change.details.messengerRequestAction, "change_time");
+    assert.equal(change.details.patientName, "Alex Example");
+    assert.match(original.details.requestedTime, /3:00 PM/);
+    assert.match(original.details.backupRequestedTime, /3:30 PM/);
+    assert.equal(f.modelInputs.length, 0);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
