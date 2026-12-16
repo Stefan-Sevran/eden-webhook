@@ -38,6 +38,11 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
         (!receivedAfter || turn.received_at > receivedAfter) &&
         (!skipTestControls || !turn.draft.freshTestControl));
     },
+    async recentMessengerReplies(key, after, before) {
+      return [...turns.values()].filter(turn => turn.conversation_key === key && turn.state === "sent" &&
+        turn.received_at > after && turn.received_at < before && !turn.draft.freshTestControl)
+        .map(turn => turn.draft.reply);
+    },
     async messengerCase(route, key, candidatePage, candidateSender) {
       const event = cases.get(key);
       return event?.account_id === route.account_id && event.location_id === route.location_id &&
@@ -1702,12 +1707,12 @@ test("polite acknowledgments preserve the time and separate booking consent", as
   }
   try {
     await say("Do you have any times Friday?");
-    await say("2");
-    const time = await say("ok, thanks");
+    const closing = await say("Thanks");
+    assert.equal(closing.reply, "You’re welcome.");
+    const time = await say("2");
     assert.equal(time.pendingAction, "clarify_booking_clock");
     assert.equal(time.clockToConfirm, "2:00");
-    assert.equal(time.reply, "You’re welcome.");
-    const agreed = await say("yep");
+    const agreed = await say("ok, thanks");
     assert.equal(agreed.requestedClock, "2:00 PM");
     assert.equal(f.cases.size, 0);
     // Start another thread scenario with a known service and a pending review.
@@ -1717,16 +1722,16 @@ test("polite acknowledgments preserve the time and separate booking consent", as
     g.route.location.timezone = "Asia/Manila";
     g.route.location.messenger_facts = { services: "Standard cleaning ₱1,500. Extended cleaning ₱2,500.", bookingMode: "requests" };
     const other = g.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
-    const messages = ["Do you offer cleaning?", "Can do on Friday at 2?", "yep", "Alex Example", "Okay, thank you", "Yes"];
+    const messages = ["Do you offer cleaning?", "Can do on Friday at 2?", "yep", "Alex Example", "ok, thanks", "ok, thanks"];
     for (const [index, message] of messages.entries()) {
       clock.now = tuesday + 100 * index;
       await other.processPayload(payload("polite-review-" + index, message, clock.now));
-      if (index === 4) {
+      if (index === 3) {
         assert.equal(g.cases.size, 0);
         assert.equal([...g.turns.values()].at(-1).draft.pendingAction, "review_booking_request");
       }
     }
-    assert.equal(g.cases.size, 1);
+    assert.equal(g.cases.size, 1, JSON.stringify(g.sends.map(send => send.message.text)));
     const [request] = g.cases.values();
     assert.equal(request.kind, "booking.requested");
     assert.match(request.details.requestedTime, /Friday.*2:00 PM/);
@@ -1736,12 +1741,15 @@ test("polite acknowledgments preserve the time and separate booking consent", as
 });
 
 test("automatic Messenger booking tries approved choices only after consent", async () => {
-  for (const reservationStatus of ["booked", "unavailable", "disabled", "other thread"]) {
+  for (const scenario of ["booked", "unavailable", "disabled", "other thread", "second private thread"]) {
+    const secondary = scenario === "second private thread";
+    const reservationStatus = secondary ? "booked" : scenario;
     const f = fixture(null, null, () => ({ intent: "answer", reply: "We do. What day works?",
       service: "Cleaning", replyLanguage: "en" }));
     f.route.status = "connected";
     f.route.location.timezone = "Asia/Manila";
-    f.route.location.messenger_facts = {services:"Standard cleaning ₱1,500.", address:"2 Great Street", bookingMode:"requests"};
+    f.route.location.messenger_facts = {services:"Standard cleaning ₱1,500.", address:"2 Great Street", bookingMode:"requests",
+      ...(reservationStatus === "booked" && {bookingRules:"Cancellation policy: Message us at least 24 hours before your visit. There is no cancellation fee."}) };
     f.ledger.messengerAutoBookingAvailable = async (id, service) => {
       assert.notEqual(reservationStatus, "other thread");
       assert.equal(id, locationId);
@@ -1758,20 +1766,37 @@ test("automatic Messenger booking tries approved choices only after consent", as
         reference:key.slice(0, 12), version: clock.now };
     };
     const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId,
-      reservationStatus === "other thread" ? "another sender" : sender);
-    const messenger = f.make({ automaticBooking: true, freshTestThread, pages: new Map([[pageId, {...page, selfService:true}]]) });
+      reservationStatus === "other thread" || secondary ? "another sender" : sender);
+    const privateThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+    const messenger = f.make({ automaticBooking: true, freshTestThread, resetOnlyTestThreads: secondary ? [privateThread] : [],
+      pages: new Map([[pageId, {...page, selfService:true}]]) });
     const tuesday = Date.parse("2026-12-08T07:10:00Z");
     try {
       let last;
       const consent = reservationStatus === "booked" ? "Oh yeh I wanna book" : "Yes";
+      const acknowledgment = ["disabled", "other thread"].includes(reservationStatus) ? "Thanks" : "ok, thanks";
       for (const [index, message] of ["Do you offer cleaning?", "Can do on Friday at 2?", "yep",
-        "Alex Example", "Backup: 3 PM", "ok, thanks", consent].entries()) {
+        "Alex Example", "Backup: 3 PM", acknowledgment, "Yes, and if i can cancel. But most likely i will really visit", consent].entries()) {
         clock.now = tuesday + index * 100;
+        if (reservationStatus === "booked" && index === 4) {
+          await messenger.processPayload(payload("conditional-before-backup",
+            "Yes, and if i can cancel. But most likely i will really visit", clock.now - 1));
+          assert.match(f.sends.at(-1).message.text, /24 hours.*Reply Yes to book your chosen time if it’s available/i);
+          assert.equal(attempts.length, 0);
+          assert.equal(f.cases.size, 0);
+        }
         last = payload("auto-booking-" + index, message, clock.now);
         await messenger.processPayload(last);
         if (message !== consent) {
           assert.equal(attempts.length, 0);
           assert.equal(f.cases.size, 0);
+        }
+        if (index === 6) {
+          const reply = f.sends.at(-1).message.text;
+          assert.match(reply, reservationStatus === "booked" ? /24 hours.*no cancellation fee/i : /team can confirm any notice period or fee/i);
+          assert.doesNotMatch(reply, /demo|you’re booked/i);
+          assert.match(reply, ["disabled", "other thread"].includes(reservationStatus)
+            ? /Reply Yes to send your request/ : /Reply Yes to book your first available choice/);
         }
       }
       await messenger.processPayload(last);
@@ -1782,7 +1807,7 @@ test("automatic Messenger booking tries approved choices only after consent", as
         assert.equal(attempts[0].primary, "2026-12-11T14:00:00");
         assert.equal(attempts[0].backup, "2026-12-11T15:00:00");
         assert.equal(attempts[0].details.patientName, "Alex Example");
-        assert.match(f.sends[4].message.text, /book your first available choice/);
+        assert.match(f.sends[reservationStatus === "booked" ? 5 : 4].message.text, /book your first available choice/);
       }
       if (reservationStatus === "booked") {
         assert.ok(confirmationResults.length);
@@ -1915,7 +1940,7 @@ test("an enabled cleaning rule overrides a mistaken verification flag and books 
       const review = await say("Ah sorry, got the name wrong. Should be Eden Corrected Name");
       assert.match(review, /Tuesday, December 15, 2026 at 10 AM · Eden Corrected Name/);
       assert.doesNotMatch(review, /Eden First Name/);
-      assert.match(review, enabled ? /book it if it’s free/ : /send it to the clinic/);
+      assert.match(review, enabled ? /book that time if it’s available/ : /send it to the clinic/);
       assert.deepEqual(reservations, []);
       assert.equal(f.cases.size, 0);
       assert.match(await say("Yes"), enabled ? /You’re booked/ : /Request sent/);

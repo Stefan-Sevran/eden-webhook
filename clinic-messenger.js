@@ -1214,9 +1214,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { intent: "answer", discussingUrgentCare: true, reply };
     }
     if (needsReview && !requestsPerson.test(message)) {
+      const reviewingBooking = previous?.pendingAction === "review_booking_request" && !submitted;
+      const asksAboutCondition = reviewingBooking &&
+        /\b(?:if|whether)\s+(?:i|we)\s+(?:can|could|may|would be able to)\s+(?:still\s+)?(?:cancel|reschedule)\b/i.test(message);
       const asksPolicy = /\b(?:policy|fee|notice|if (?:i|we))\b/i.test(message);
-      const mentionsCancellation = asksCancellationPolicy.test(message) &&
-        (asksPolicy || (message.includes("?") && !clockMention.test(message) && ![...message.matchAll(dayMention)].length));
+      const mentionsCancellation = asksAboutCondition || (asksCancellationPolicy.test(message) &&
+        (asksPolicy || (message.includes("?") && !clockMention.test(message) && ![...message.matchAll(dayMention)].length)));
       const mentionsInsurance = asksInsurancePolicy.test(message);
       const insurancePolicy = mentionsInsurance && savedPolicy(facts, "insurance policy");
       if (mentionsCancellation || insurancePolicy) {
@@ -1225,7 +1228,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         const insurance = mentionsInsurance && (insurancePolicy ||
           "The clinic team can confirm whether your insurance or HMO applies.");
         const draftNote = mentionsCancellation && previous?.bookingActive && !submitted
-          ? " I’ll keep your current details here if you decide to continue." : "";
+          ? reviewingBooking && !previous.awaitingTimeChoice
+            ? previous.autoBookingOffered
+              ? " Reply Yes to book your " + (previous.backupRequestedTime ? "first available choice." : "chosen time if it’s available.")
+              : " Reply Yes to send your request to the clinic for confirmation."
+            : " I’ll keep your current details here if you decide to continue."
+          : "";
         return { ...previous, intent: "answer", reply: [cancellation, insurance].filter(Boolean).join(" ") + draftNote };
       }
     }
@@ -1260,7 +1268,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const automatic = request.autoBookingOffered === true;
       const displayService = request.service.replace(/^\p{L}/u, initial => initial.toUpperCase());
       const summary = displayService + " · " + request.requestedTime + " · " + patientName + ".";
-      const next = automatic ? (backup ? "Would you like me to book your first available choice?" : "Would you like me to book it if it’s free?") :
+      const next = automatic ? (backup ? "Would you like me to book your first available choice?" : "Would you like me to book that time if it’s available?") :
         "Would you like me to send it to the clinic for confirmation?";
       const english = backup
         ? "I’ve added " + backup + " as your backup. " + next
@@ -1283,7 +1291,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     };
     const clarifyReview = () => {
       const questions = previous.autoBookingOffered
-        ? ["Just checking, should I book that time if it’s free?", "Want me to go ahead and check that slot?"]
+        ? ["Just checking, should I book that time if it’s available?", "Want me to go ahead and check that slot?"]
         : ["Just checking, should I send that request to the clinic?", "Want me to ask the clinic to confirm that time?"];
       return { ...previous, reply: questions[previous.reply === questions[0] ? 1 : 0] };
     };
@@ -1967,6 +1975,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           messages: [
             { role: "system", content: `You are the AI receptionist for ${page.clinicName}. ${explainProcedures ? 'Use approved facts for all claims about this clinic.' : 'Use only the approved facts below.'} Never diagnose, prescribe, promise a slot, or say an appointment is confirmed. For urgent dental availability, acknowledge the urgency and explain what the visitor can do now. If there is no verified slot or urgent clinic contact, suggest calling a nearby dental clinic for urgent care. Reserve emergency services guidance for serious warning signs, such as difficulty breathing or swallowing, or a serious injury. On a follow-up like “Who do I contact?” or “You mean a hospital?”, stay with the urgent-care question and answer it directly. Never invent a local provider, phone number or availability. Hand off questions asking for a person’s clinical assessment, product safety for that person, or a change to an existing appointment, and explicit requests for a staff member. General questions about what a procedure involves or the usual types of ingredients can get brief, neutral educational context. Avoid recommending a method, implying one works better, or guaranteeing safety. Direct personal questions about exposure or risks to a dentist. When the visitor sounds worried, lead with a short acknowledgment specific to that concern. For an ordinary general question about X-rays, “Good question. It’s understandable to wonder about the radiation.” sounds more natural than a generic greeting or a clinical lecture. Then answer plainly in a sentence or two. Do not gather or repeat medical history.
 ${conversationalStyle}
+Describe a visit or contact detail as a demo or test only when the approved clinic facts explicitly label it that way.
 When the visitor switches languages within one message, answer in the language of their last substantive question. English service or insurance terms alone do not make a Cebuano or Tagalog question English.
 ${englishQuestion ? "The visitor ended with a clear English question. Write this reply in English and set replyLanguage to en." : ""}
 If a visitor asks about insurance or HMO while discussing a booking, answer the coverage question first. Use the clinic’s approved terms. If their plan is missing and the answer depends on it, ask which plan they have. Keep any booking details they already gave for later.
