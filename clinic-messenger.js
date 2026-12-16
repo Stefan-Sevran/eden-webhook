@@ -743,14 +743,20 @@ function parseSchedulingAnswer(text) {
 }
 
 function requestedMove(text) {
-  const request = /^(?:(?:ah|oh|actually|okay|ok|hey)[,.!…\s]+)*(?:(?:can|could|would|may) (?:i|we|you) |(?:i|we) (?:want|need|would like) to |please )?(?:move|change|reschedule|switch|push)\b\s*(?:(?:it|that|this|(?:(?:my|our|the|this) )?(?:appointment|booking|time|visit))\s+)?(?:(?:from\s+([^?!]+?)\s+)?to\s+)?([^?!]+)[?!\s]*$/i.exec(text.trim());
-  if (!request || /\b(?:backup|policy|fee)\b/i.test(text)) return null;
-  const [, source, target] = request;
+  const afterThanks = text.trim().replace(/^(?:thanks|thank you)[,!…\s]+/i, "");
+  const followup = afterThanks.replace(/^(?:(?:can|could|may) (?:i|we) (?:do|make|request|get) (?:one |a )?(?:(?:last|final|more|another) )?(?:re[- ]?booking|reschedule|time change)(?: please)?|one (?:last|final|more) (?:change|re[- ]?booking)(?: please)?)[?!.…,:\s]+/i, "");
+  const reported = /\b(?:i|we) (?:just )?(?:called|phoned|rang|spoke (?:to|with) (?:the clinic|reception|them))\b[^?]*?\b(?:said|told me|confirmed|agreed)\b[^?]*?\b(?:reschedul(?:e|ed|ing)|mov(?:e|ed|ing)|chang(?:e|ed|ing)|rebook(?:ed|ing)?)\s+(?:(?:it|me|us|the appointment|my appointment)\s+)?(?:to|for)\s+(.+)$/i.exec(afterThanks);
+  if (/\b(?:unless|instead of|don['’]t|do not|didn['’]t|did not|never|wouldn['’]t|won['’]t|cannot|can['’]t|if)\b/i.test(afterThanks)) return null;
+  const request = /^(?:(?:ah|oh|actually|okay|ok|hey)[,.!…\s]+)*(?:(?:can|could|would|may) (?:i|we|you) |(?:i|we) (?:want|need|would like) to |please )?(?:move|change|reschedule|switch|push)\b\s*(?:(?:it|that|this|(?:(?:my|our|the|this) )?(?:appointment|booking|time|visit))\s+)?(?:(?:from\s+([^?!]+?)\s+)?to\s+)?([^?!]+)[?!\s]*$/i.exec(followup);
+  if ((!request && !reported) || /\b(?:backup|policy|fee)\b/i.test(afterThanks)) return null;
+  const source = request?.[1];
+  const target = reported?.[1] || request[2];
   if (source && !parseSchedulingAnswer(source)) return null;
   const preference = target.replace(/\b(?:on the |the )?same day\b/i, "").trim();
   if (!preference || /^(?:(?:the|my|our|this|that)\s+)?(?:appointment|booking|time|visit)$/i.test(preference)) return null;
   const slot = parseSchedulingAnswer(preference);
-  return slot || (/\b(?:from|to|same day|instead|earlier|later)\b/i.test(text) ? {} : null);
+  return slot || /\b(?:from|to|same day|instead|earlier|later)\b/i.test(afterThanks)
+    ? { ...slot, reportedByPhone: Boolean(reported) } : null;
 }
 
 function readBackup(message, primaryDay, primaryClock, facts, timeZone, received, offered = false, retainedDay, retainedClock) {
@@ -1067,25 +1073,38 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           preference.requestedTime + "?" };
     }
     const lastChange = previous?.lastFollowup;
-    const alreadyRequested = concreteDay === verifiedDay &&
-      clockMinutes(preference.requestedClock) === clockMinutes(savedRequestClock(submitted, timeZone));
-    if (alreadyRequested ||
-        (lastChange?.action === "change_time" && lastChange.targetCaseKey === submitted?.event_key &&
-          lastChange.requestedTime === preference.requestedTime)) {
+    const requestedMinutes = clockMinutes(preference.requestedClock);
+    const existingClock = savedRequestClock(submitted, timeZone);
+    const alreadyRequested = concreteDay === verifiedDay && requestedMinutes === clockMinutes(existingClock);
+    const [lastDay, lastClock] = (lastChange?.requestedTime || "").split(" at ");
+    const sameChange = lastChange?.action === "change_time" && lastChange.targetCaseKey === submitted?.event_key &&
+      concreteDay === lastDay && requestedMinutes === clockMinutes(lastClock);
+    if (alreadyRequested || sameChange) {
       const confirmed = ["booked", "rescheduled", "restored"].includes(staffActionOf(submitted)) && alreadyRequested;
+      if (correction?.reportedByPhone) {
+        return { intent: "answer", lastFollowup: lastChange, replyLanguage: language,
+          reply: confirmed
+            ? "Yes, Eden Calendar shows your appointment for " + concreteDay + " at " + existingClock + "."
+            : "The clinic already has the request for " + preference.requestedTime +
+              ". The new time is pending confirmation in Eden Calendar." };
+      }
       return { intent: "answer", lastFollowup: lastChange, replyLanguage: language,
         reply: confirmed
           ? messages?.confirmed(serviceBefore, preference.requestedTime) || "The clinic confirmed your " + serviceBefore + " for " + preference.requestedTime + "."
           : messages?.pending(serviceBefore, preference.requestedTime) || "Your " + serviceBefore + " request for " + preference.requestedTime + " is waiting for the clinic to confirm." };
     }
     const isBooked = ["booked", "rescheduled", "restored"].includes(staffActionOf(submitted));
-    const reply = correction?.directMove && isBooked
+    const reply = correction?.reportedByPhone
+      ? "Thanks for the update. I’ve asked the clinic team to verify the change to " + preference.requestedTime +
+        ". They’ll confirm the time here."
+      : correction?.directMove && isBooked
       ? "I’ve sent your request to move the appointment to " + preference.requestedTime +
         " to the clinic team. Your current time stays booked until they confirm the change here."
       : messages?.changed(preference.requestedTime) ||
         (correction ? "Thanks for clarifying. I’ve sent the updated request for " : "I’ve passed the request for ") +
           preference.requestedTime + " to the clinic team. They’ll confirm the change here.";
-    return acknowledge(reply, { ...anchor, ...preference, replyLanguage: language });
+    return acknowledge(reply, { ...anchor, ...preference, replyLanguage: language,
+      ...(correction?.reportedByPhone && { reportedByPhone: true }) });
   }
 
   function finalizeBooking(request, previous, facts, timeZone, received, replyLanguage, history = []) {
@@ -1685,18 +1704,19 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const date = move.day ? concreteChangeDay(move.day, timeZone, received) : currentDay;
       if (move.exact || (move.day && date && !move.clock)) {
         return appointmentFollowup({ requestAction: "change_time" }, message, previous, submitted, timeZone, received,
-          { requestedDay: date, requestedClock: move.exact || savedRequestClock(submitted, timeZone), directMove: true });
+          { requestedDay: date, requestedClock: move.exact || savedRequestClock(submitted, timeZone),
+            directMove: true, reportedByPhone: move.reportedByPhone });
       }
       if (move.clock) {
         const choices = ["AM", "PM"].map(period => move.clock + " " + period)
           .filter(clock => !outsideClinicHours(facts?.hours, clock, date));
         if (date && choices.length === 1) {
           return appointmentFollowup({ requestAction: "change_time" }, message, previous, submitted, timeZone, received,
-            { requestedDay: date, requestedClock: choices[0], directMove: true });
+            { requestedDay: date, requestedClock: choices[0], directMove: true, reportedByPhone: move.reportedByPhone });
         }
       }
       return { intent: "answer", pendingAction: "change_time", targetCaseKey: submitted.event_key,
-        requestedDay: date, changeClock: move.clock, dayAnchor: received,
+        requestedDay: date, changeClock: move.clock, reportedByPhone: move.reportedByPhone, dayAnchor: received,
         reply: move.clock && date ? "Did you mean " + move.clock + " AM or PM for the new time?" :
           move.clock ? "What date should I use for " + move.clock + "?" : "What new day and time would work for you?" };
     }
@@ -2088,7 +2108,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
       return appointmentFollowup({ requestAction: "change_time", requestedClock: changedClock },
         normalizeDotClock(text), previous, submitted, timeZone, received,
-        date && changeAnswer?.exact ? { requestedDay: date, requestedClock: changeAnswer.exact } : undefined);
+        date && changeAnswer?.exact ? { requestedDay: date, requestedClock: changeAnswer.exact,
+          reportedByPhone: previous?.reportedByPhone } : undefined);
     }
     if (previous?.pendingAction === "new_after_closed" &&
         (approveNewRequest.test(message) || (needsReview && agreesToSuggestedTime.test(message))) &&
@@ -2648,10 +2669,13 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         });
       const caseKey = priorCase?.draft?.targetCaseKey || priorCase?.case_key;
       let submitted = caseKey && await ledger.messengerCase(route, caseKey, pageId, senderId);
+      const lastChange = priorCase?.draft?.lastFollowup;
       const context = previous && Date.parse(previous.received_at) > received - day
-        ? { ...previous.draft, ...(previous.case_key ? { bookingActive: false } : {}) } : null;
+        ? { ...(lastChange?.targetCaseKey === caseKey && { lastFollowup: lastChange }), ...previous.draft,
+          ...(previous.case_key ? { bookingActive: false } : {}) } : null;
       if (priorCase && submitted?.kind === "inquiry.followup_needed" && !submitted.details.requestedTime &&
-          (explicitChangedClock(text, route.location.timezone) || dateCorrection(text)?.explicit || context?.pendingAction === "change_time")) {
+          (requestedMove(text) || explicitChangedClock(text, route.location.timezone) || dateCorrection(text)?.explicit ||
+            context?.pendingAction === "change_time")) {
         const datedTurn = await ledger.recentMessengerTurn(conversationKey, {
           caseSince, withPreference: true
         });
@@ -2804,6 +2828,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           ...(turn.draft.backupRequestedTime ? { backupRequestedTime: turn.draft.backupRequestedTime } : {}),
           ...(turn.draft.bookingFor ? { bookingFor: turn.draft.bookingFor } : {}),
           ...(requestAction ? { messengerRequestAction: requestAction } : {}),
+          ...(turn.draft.reportedByPhone && { rescheduleReportedByPhone: true }),
           ...(related ? { relatedRequestKey: targetCaseKey } : {}),
           ...(commentSource ? { commentPilotPostId: commentSource.postId, commentPilotCode: commentSource.code } : {}),
           ...(intent === "booking" ? { bookingId: key } : {})

@@ -2631,3 +2631,56 @@ test("Messenger handles an explicit move after a backup and links it to the book
     clock.now = timestamp + 1000;
   }
 });
+
+test("Messenger can reschedule a rescheduled visit and verifies a reported phone change", async () => {
+  const f = fixture(null, null, () => { throw Error("The existing appointment can answer this"); });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {services:"Glow Reset facial: ₱2,100.", bookingMode:"requests",
+    hours:"Daily 10 AM to 6 PM.", bookingInstructions:"Demo reception number: +1 202-555-0142. Non-working test number."};
+  const make = () => f.make({pages:new Map([[pageId, {...page, selfService:true}]])});
+  try {
+    clock.now = Date.parse("2026-12-16T07:30:00Z");
+    const thread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+    const booking = {event_key:"original-visit", account_id:accountId, location_id:locationId, kind:"booking.requested",
+      details:{pageId, senderId:sender, service:"Glow Reset facial", patientName:"Alex Example",
+        requestedTime:"Friday, December 18, 2026 at 3:00 PM"}};
+    const previousChange = {...booking, event_key:"previous-change", kind:"inquiry.followup_needed"};
+    f.cases.set(booking.event_key, booking);
+    f.cases.set(previousChange.event_key, previousChange);
+    const at = time => f.touch({action:"booked", recorded_action:"rescheduled", appointment_at:time});
+    at("2026-12-18T06:00:00Z");
+    f.turns.set("previous-change-turn", {state:"sent", received_at:new Date(clock.now-1000).toISOString(),
+      conversation_key:thread, case_key:previousChange.event_key,
+      draft:{intent:"handoff", requestAction:"change_time", targetCaseKey:booking.event_key,
+        reply:"I’ve sent your request to move to 2 pm.", requestedTime:"Friday, December 18, 2026 at 2 pm"}});
+    let turn = 0;
+    const say = async text => {
+      await make().processPayload(payload("repeat-move-" + turn++, text, ++clock.now));
+      return f.sends.at(-1).message.text;
+    };
+    assert.match(await say("Thanks! Can I do one final rebooking please? Change to 1 pm Friday dec 18"),
+      /December 18, 2026 at 1 pm.*current time stays booked/i);
+    const request = [...f.cases.values()].at(-1);
+    assert.equal(request.details.relatedRequestKey, booking.event_key);
+    assert.equal(request.details.patientName, "Alex Example");
+    const phone = "Ok, I called and they said they would rescheduled to 13.00 friday 18 dec";
+    await say("Can i call instead? What is your number?");
+    assert.match(await say(phone), /already has the request.*pending confirmation/i);
+    assert.equal(f.cases.size, 3);
+    at("2026-12-18T05:00:00Z");
+    assert.match(await say(phone), /Eden Calendar shows.*1:00 PM/i);
+    assert.equal(f.cases.size, 3);
+    assert.match(await say("I spoke with the clinic and they confirmed they moved it to 14.30 on Friday 18 Dec"),
+      /asked the clinic team to verify.*14:30/i);
+    const verification = [...f.cases.values()].at(-1);
+    assert.equal(verification.details.relatedRequestKey, booking.event_key);
+    assert.equal(verification.details.rescheduleReportedByPhone, true);
+    assert.equal(f.cases.size, 4);
+    assert.equal((await f.ledger.messengerCase(f.route, booking.event_key, pageId, sender)).staffAction.appointment_at,
+      "2026-12-18T05:00:00Z");
+    assert.equal(f.modelInputs.length, 0);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
