@@ -48,6 +48,11 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
       return event?.account_id === route.account_id && event.location_id === route.location_id &&
         event.details.pageId === candidatePage && event.details.senderId === candidateSender ? { ...event, staffAction } : null;
     },
+    async messengerCancellationBookings(route, candidatePage, candidateSender) {
+      return [...cases.values()].filter(event => event.kind === "booking.requested" &&
+        event.account_id === route.account_id && event.location_id === route.location_id &&
+        event.details.pageId === candidatePage && event.details.senderId === candidateSender);
+    },
     async amendMessengerRequest(route, candidatePage, candidateSender, key, changeKey, draft) {
       const event = await this.messengerCase(route, key, candidatePage, candidateSender);
       if (!event || staffAction) return false;
@@ -2449,4 +2454,59 @@ test("Messenger service regressions with the live model", {
 }, t => {
   assert.ok(process.env.OPENAI_API_KEY, "Set OPENAI_API_KEY to run the synthetic live-model evaluation");
   return exerciseServiceRegressions(t, process.env.OPENAI_API_KEY);
+});
+
+test("Messenger links a cancellation after attendance and carries it across a return visit", async () => {
+  const f = fixture(null, null, () => { throw new Error("Cancellation should not depend on the model"); });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  const bookingKey = "abcdef1234560000";
+  const starts = "2026-12-18T02:00:00Z";
+  const book = (event_key, senderId, service, appointment_at) => ({
+    event_key, account_id: accountId, location_id: locationId, kind: "booking.requested",
+    details: { pageId, senderId, service, patientName: "Evelina Example" },
+    staffAction: { action: "booked", appointment_at, created_at: "2026-12-16T01:00:00Z" }
+  });
+  f.cases.set(bookingKey, book(bookingKey, sender, "Skin consultation", starts));
+  f.cases.set("other-sender", book("other-sender", "5555500000", "Skin consultation", starts));
+  f.ledger.recordMessengerVisitResponse = async () => true;
+  const make = () => f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  const say = async (m, id, text) => {
+    await m.processPayload(payload(id, text, ++clock.now));
+    return f.sends.at(-1).message.text;
+  };
+  try {
+    clock.now = Date.parse("2026-12-16T02:00:00Z");
+    const first = make();
+    assert.match(await say(first, "cancel-attend", "ATTEND abcdef123456-1797382800000"), /plan to attend/);
+    assert.match(await say(first, "cancel-first", "Oh! Sorry, I must cancel my booking"),
+      /sent your cancellation request for skin consultation on Friday, December 18, 2026 at 10:00 AM.*confirm/i);
+    const tasks = () => [...f.cases.values()].filter(row => row.kind === "inquiry.followup_needed");
+    assert.equal(tasks().length, 1);
+    assert.equal(tasks()[0].status, "NEEDS_STAFF");
+    assert.equal(tasks()[0].details.relatedRequestKey, bookingKey);
+    assert.equal(tasks()[0].details.messengerRequestAction, "cancel");
+    assert.equal(tasks()[0].details.patientName, "Evelina Example");
+    assert.equal(f.cases.get(bookingKey).staffAction.action, "booked");
+
+    clock.now += 26 * 60 * 60 * 1000;
+    const returning = make();
+    assert.match(await say(returning, "cancel-repeat", "Please cancel my skin consultation on Friday, December 18, 2026 at 10:00 AM"),
+      /already has your cancellation request/);
+    assert.equal(tasks().length, 1);
+
+    f.cases.set("another-slot", book("another-slot", sender, "Skin consultation", "2026-12-18T07:00:00Z"));
+    assert.match(await say(returning, "cancel-policy-only", "Can I cancel if I change my mind?"), /notice period or fee/);
+    assert.match(await say(returning, "cancel-ambiguous", "Please cancel my booking"), /which appointment/i);
+    assert.equal(tasks().length, 1);
+    assert.match(await say(returning, "cancel-day", "Friday"), /which appointment/i);
+    assert.equal(tasks().length, 1);
+    assert.match(await say(returning, "cancel-time", "3 PM"), /sent your cancellation request.*3:00 PM/i);
+    assert.equal(tasks().length, 2);
+    assert.equal(tasks()[1].details.relatedRequestKey, "another-slot");
+    assert.equal(f.cases.get("another-slot").staffAction.action, "booked");
+    assert.equal(f.modelInputs.length, 0);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
 });

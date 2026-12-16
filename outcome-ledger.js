@@ -458,6 +458,27 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     return { ...row, staffAction };
   }
 
+  async function messengerCancellationBookings(route, pageId, senderId, since) {
+    const scope = { account_id: `eq.${route.account_id}`, location_id: `eq.${route.location_id}` };
+    const params = new URLSearchParams({
+      ...scope, select: "event_key,kind,details,occurred_at", channel: "eq.facebook_messenger",
+      kind: "eq.booking.requested", occurred_at: `gte.${since}`,
+      "details->>pageId": `eq.${pageId}`, "details->>senderId": `eq.${senderId}`,
+      order: "occurred_at.desc,event_key", limit: "51"
+    });
+    const bookings = await database(`clinic_outcomes?${params}`);
+    if (bookings.length > 50) return null;
+    if (!bookings.length) return [];
+    const followups = new URLSearchParams({
+      ...scope, select: "event_key,action,recorded_action,appointment_at",
+      event_key: `in.(${bookings.map(booking => booking.event_key).join(",")})`
+    });
+    const states = await database(`clinic_followup_states?${followups}`);
+    const stateByBooking = new Map(states.map(state => [state.event_key, state]));
+    return bookings.filter(booking => booking.details?.demo !== true)
+      .map(booking => ({ ...booking, staffAction: stateByBooking.get(booking.event_key) }));
+  }
+
   function recordMessengerVisitResponse(route, pageId, senderId, response) {
     return database("rpc/record_messenger_visit_response", {
       method: "POST", body: JSON.stringify({
@@ -714,7 +735,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,
     updateMessengerSetup, touchMessengerTestConnection, activateMessengerSelfService, saveMessengerPageChoice, messengerPageChoice,
     messengerPatientReschedule, messengerAutoBookingAvailable, reserveMessengerAutoBooking, finishMessengerAutoBookingConfirmation, claimMessengerDelivery, messengerDeliveryStillDue, resolveMessengerDelivery, setAppointmentReminder, stopAppointmentReminders,
-    messengerCase, recordMessengerVisitResponse, amendMessengerRequest, messengerTurn, recentMessengerTurn, recentMessengerReplies, prepareMessengerTurn, updateMessengerTurn };
+    messengerCase, messengerCancellationBookings, recordMessengerVisitResponse, amendMessengerRequest, messengerTurn, recentMessengerTurn, recentMessengerReplies, prepareMessengerTurn, updateMessengerTurn };
 }
 
 module.exports = { outcomeKey, hasOpsAccess, parseAlertEmails, createOutcomeLedger };

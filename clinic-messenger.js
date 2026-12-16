@@ -2088,6 +2088,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const separateBooking = forOtherPatient || secondBooking.test(text) || (pastBooking && directBookingRequest.test(text)) ||
         (requestAction === confirmedNewRequest && !family && /\b(?:another|separate|additional|one more|second)\b/i.test(text)) ||
         (previous?.newBooking === true && previous?.bookingActive === true);
+      if (requestAction === "cancel" && needsReview) {
+        return { intent: "answer", pendingAction: "identify_cancellation",
+          reply: "Which appointment would you like to cancel? Please send the service, date and time." };
+      }
       if (requestAction === "cancel" && previousFollowup?.action === "cancel") {
         return { intent: "answer", lastFollowup: previousFollowup,
           reply: "The clinic team already has your cancellation request and will follow up here." };
@@ -2236,6 +2240,57 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     return createHmac("sha256", appSecret).update(JSON.stringify(["messenger-reschedule", thread, choice])).digest("hex");
   }
 
+  async function patientCancellation(route, pageId, senderId, text, received, previous) {
+    const command = /^(?:(?:oh|ah|hi|hey|sorry|actually)[!,.…\s]+)*(?:(?:please|kindly)\s+|(?:i|we)\s+(?:(?:really\s+)?(?:need|want|have|would like) to|must|gotta)\s+|(?:can|could|would) you\s+(?:please\s+)?)?cancel(?:l?ing)?\b[\s,:-]*/i.exec(text);
+    const conditional = /\b(?:if|unless|instead of|not sure|might|or reschedule|don[’']t cancel|do not cancel)\b/i.test(text);
+    const pending = previous?.pendingAction === "identify_cancellation" && !deferring.test(text);
+    if ((!command && !pending) || conditional || requestsPerson.test(text)) return null;
+    const details = text.slice(command?.[0].length || 0).trim();
+    const dateParts = [...details.matchAll(dayMention)];
+    const dateLabel = dateParts.length === 1 && dateParts[0][1];
+    const timeZone = route.location.timezone;
+    const date = dateLabel && concreteChangeDay(dateLabel, timeZone, received);
+    const clock = details.match(clockMention)?.[0];
+    const subject = details.replace(dayMention, "").replace(clockMention, "")
+      .replace(/\b(?:my|our|the|that|this|it|appointment|booking|visit|request|on|at|for|please|thanks)\b/gi, "")
+      .replace(/[\s,.;!?]+/g, " ").trim();
+    const clarify = "Which appointment would you like to cancel? Please send the service, date and time.";
+    try {
+      const bookings = await ledger.messengerCancellationBookings(route, pageId, senderId,
+        new Date(received - referenceWindow).toISOString());
+      if (!bookings) return { intent: "answer", reply: "Please share the service, date and time with the clinic team here so they can find the right appointment." };
+      const active = bookings.filter(booking => {
+        const action = staffActionOf(booking);
+        return !["cancelled", "handled", "completed", "no_show"].includes(action) &&
+          (!booking.staffAction?.appointment_at || Date.parse(booking.staffAction.appointment_at) > received);
+      });
+      if (!command && !date && !clock && !active.some(booking => serviceLabel(booking.details.service || "") === serviceLabel(subject))) return null;
+      const prior = !command && previous?.cancellationCriteria;
+      const criteria = { service: subject || prior?.service || "", date: date || prior?.date || "", clock: clock || prior?.clock || "" };
+      const matches = dateParts.length > 1 || (dateLabel && !date) ? [] : active.filter(booking =>
+        (!criteria.service || serviceLabel(booking.details.service || "") === serviceLabel(criteria.service)) &&
+        (!criteria.date || savedRequestDay(booking, timeZone, received) === criteria.date) &&
+        (!criteria.clock || clockMinutes(savedRequestClock(booking, timeZone)) === clockMinutes(criteria.clock)));
+      if (matches.length !== 1) return { intent: "answer", pendingAction: "identify_cancellation",
+        ...(matches.length > 1 && { cancellationCriteria: criteria }),
+        reply: active.length ? clarify : "Please send the service, date and time so the clinic team can help find your booking." };
+      const [booking] = matches;
+      const { service, patientName } = booking.details;
+      const bookedDate = savedRequestDay(booking, timeZone, received);
+      const bookedClock = savedRequestClock(booking, timeZone);
+      const requestedTime = bookedDate && bookedClock ? bookedDate + " at " + bookedClock : booking.details.requestedTime || "";
+      const label = (service || "appointment").toLowerCase() + (requestedTime ? " on " + requestedTime : "");
+      const caseKey = outcomeKey("clinic_messenger_cancellation", booking.event_key, booking.staffAction?.appointment_at || "pending");
+      const existing = await ledger.messengerCase(route, caseKey, pageId, senderId);
+      if (existing) return { intent: "answer", reply: "The clinic already has your cancellation request for " + label + ". They’ll update you here." };
+      return { caseKey, intent: "handoff", requestAction: "cancel", targetCaseKey: booking.event_key, service, requestedTime,
+        patientName, reply: "I’ve sent your cancellation request for " + label + " to the clinic. They’ll confirm here once it’s cancelled." };
+    } catch {
+      logger.warn("Clinic Messenger cancellation lookup unavailable");
+      return { intent: "answer", reply: "Please share the service, date and time here so the clinic team can help with your cancellation." };
+    }
+  }
+
   async function patientReschedule(route, pageId, senderId, thread, eventKey, text, payload) {
     if (!patientRescheduleEnabled(route.location_id)) return null;
     const open = typeof payload === "string" && payload.match(/^(RESCHEDULE|MORE_DAYS) ([a-f0-9]{12})-(\d{13})$/);
@@ -2333,6 +2388,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const resetAt = resetTurn ? Date.parse(resetTurn.received_at) : -Infinity;
     if (received <= resetAt) return;
     const contextOptions = canStartFresh ? { skipTestControls: true, ...(resetTurn && { receivedAfter: resetTurn.received_at }) } : undefined;
+    let previousTurn;
+    const readPrevious = () => (previousTurn ??= ledger.recentMessengerTurn(conversationKey, contextOptions));
     const visitResponseTap = typeof quickReply === "string" &&
       /^(?:(?:ATTEND|VISITED|MISSED) [a-f0-9]{12}-\d{13}|RATE [a-f0-9]{12}-\d{13} [1-5])$/.test(quickReply);
     const responseText = visitResponseTap ? quickReply : text.trim();
@@ -2376,6 +2433,19 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         } }, case_key: null
       });
     }
+    if (!turn && page.selfService && !testId && !hasAttachment && text.trim()) {
+      const previous = await readPrevious();
+      if (previous && Date.parse(previous.received_at) > received) return;
+      const pending = previous && Date.parse(previous.received_at) > received - day ? previous.draft : null;
+      const cancellation = await patientCancellation(route, pageId, senderId, text.trim(), received, pending);
+      if (cancellation) {
+        const { caseKey, ...draft } = cancellation;
+        turn = await ledger.prepareMessengerTurn({
+          event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
+          draft: { ...draft, messengerRelease }, case_key: caseKey || null
+        });
+      }
+    }
     if (!turn && page.selfService && !testId && !hasAttachment) {
       const reschedule = await patientReschedule(route, pageId, senderId, conversationKey, eventKey, text, quickReply);
       if (reschedule) {
@@ -2400,7 +2470,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     }
     const calendarPilot = calendarPilots.get(pageId);
     if (!turn && !testId && calendarPilot?.matches(pageId, route)) {
-      const previous = await ledger.recentMessengerTurn(conversationKey, contextOptions);
+      const previous = await readPrevious();
       if (previous && Date.parse(previous.received_at) > received) return;
       const active = previous && Date.parse(previous.received_at) > received - day;
       const history = (recentConversations.get(conversationKey) || [])
@@ -2421,7 +2491,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       });
     }
     if (!turn) {
-      const previous = await ledger.recentMessengerTurn(conversationKey, contextOptions);
+      const previous = await readPrevious();
       if (previous && Date.parse(previous.received_at) > received) return;
       const caseSince = new Date(Math.max(received - referenceWindow, resetAt + 1)).toISOString();
       const priorCase = previous?.case_key && Date.parse(previous.received_at) > received - referenceWindow
