@@ -673,7 +673,7 @@ function savedClinicPhone(facts) {
 }
 
 const asksCancellationPolicy = /\b(?:can|could|may|would)\s+(?:i|we)\s+(?:still\s+)?(?:cancel|reschedule)\b|\b(?:cancellation|rescheduling)\s+(?:policy|fee|notice)\b|\bwhat happens if (?:i|we) (?:cancel|reschedule|change my mind)\b/i;
-const asksInsurancePolicy = /\b(?:insurance|hmo)\b.{0,45}\b(?:accepted|accept|cover(?:ed|age)?|take|policy)\b|\b(?:accept|take|use|which|any|in-network)\b.{0,45}\b(?:insurance|hmo)\b/i;
+const asksInsurancePolicy = /\b(?:insurance|hmos?)\b.{0,45}\b(?:accepted|accept|cover(?:ed|age)?|take|policy)\b|\b(?:accept|take|use|which|any|in-network)\b.{0,45}\b(?:insurance|hmos?)\b/i;
 
 function savedPolicy(facts, label) {
   const values = [facts?.bookingRules, facts?.additionalDetails]
@@ -1217,10 +1217,13 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const asksPolicy = /\b(?:policy|fee|notice|if (?:i|we))\b/i.test(message);
       const mentionsCancellation = asksCancellationPolicy.test(message) &&
         (asksPolicy || (message.includes("?") && !clockMention.test(message) && ![...message.matchAll(dayMention)].length));
-      const insurance = asksInsurancePolicy.test(message) && savedPolicy(facts, "insurance policy");
-      if (mentionsCancellation || insurance) {
+      const mentionsInsurance = asksInsurancePolicy.test(message);
+      const insurancePolicy = mentionsInsurance && savedPolicy(facts, "insurance policy");
+      if (mentionsCancellation || insurancePolicy) {
         const cancellation = mentionsCancellation && (savedPolicy(facts, "cancellation policy") ||
           "You can message the clinic here to ask about changing or cancelling a visit. The team can confirm any notice period or fee.");
+        const insurance = mentionsInsurance && (insurancePolicy ||
+          "The clinic team can confirm whether your insurance or HMO applies.");
         const draftNote = mentionsCancellation && previous?.bookingActive && !submitted
           ? " I’ll keep your current details here if you decide to continue." : "";
         return { ...previous, intent: "answer", reply: [cancellation, insurance].filter(Boolean).join(" ") + draftNote };
