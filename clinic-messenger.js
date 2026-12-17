@@ -846,9 +846,10 @@ function readBackup(message, primaryDay, primaryClock, facts, timeZone, received
     const clock = (hour % 12 || 12) + ":" + String(minutes % 60).padStart(2, "0") + (hour < 12 ? " AM" : " PM");
     return readBackup(clock, primaryDay, primaryClock, facts, timeZone, received, true);
   }
+  const conditionalBackup = offered && /\bif\b[^,]*\b(?:not available|taken|unavailable|full)\b\s*,\s*(.+?)\s+(?:would work|works|is fine)(?:\s+(?:as|for)\s+(?:a |my |the )?backup)?[.!\s]*$/i.exec(message)?.[1];
   const offeredClock = offered && new RegExp("^(?:sure[,\\s]+)?(" + clockPattern +
     ")\\s+(?:can be|would work as|works as|is)\\s+(?:a |my |the )?backup(?: time)?[.!\\s]*$", "i").exec(message)?.[1];
-  const proposal = (offeredClock || (match ? message.slice(match.index + match[0].length) : message.replace(/^backup(?: time)?\s*[:,-]?\s*/i, "")))
+  const proposal = (conditionalBackup || offeredClock || (match ? message.slice(match.index + match[0].length) : message.replace(/^backup(?: time)?\s*[:,-]?\s*/i, "")))
     .replace(/(?:[,\s]+(?:works(?: for me)?|is fine|please|ok(?:ay)?|thanks))+[.!?\s]*$/i, "").replace(/[.!?]+$/, "").trim();
   const removesSameDay = /\b(?:on the |the )?same day\b/i;
   const sameDay = removesSameDay.test(proposal);
@@ -1555,6 +1556,14 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         return { ...previous, intent: "answer", reply: answers + draftNote };
       }
     }
+    const paymentQuestion = /\b(?:payment plans?|installments?|discounts?|extra fees|additional fees|other fees)\b/i.test(message);
+    const savedPaymentDetails = [facts?.bookingRules, facts?.additionalDetails, facts?.services].filter(Boolean).join("\n");
+    if (needsReview && paymentQuestion && !requestsPerson.test(message) && !directBookingRequest.test(message) &&
+        !/\b(?:payment plans?|installments?|discounts?|extra fees|additional fees|other fees)\b/i.test(savedPaymentDetails)) {
+      const prices = pricesAskedWithPolicy(message, facts, previous?.service);
+      return { ...previous, intent: "answer", reply: [...prices,
+        "The clinic can confirm whether payment plans, discounts, or additional charges apply."].join(" ") };
+    }
     if (needsReview && (asksClinicNumber.test(message) || (walkInMention.test(message) && asksForWalkInCall.test(message))) &&
         !requestsPerson.test(message)) {
       const phone = savedClinicPhone(facts);
@@ -1709,9 +1718,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         const reply = previous.bookingFor || /^whose/i.test(question) ? family[language] : personal[language];
         return { ...previous, replyLanguage: language, reply: previous.reply === reply ? neutral[language] : reply };
       }
-      const name = text.trim().replace(/^(?:my name is|their name is|her name is|his name is|name:)\s+/i, "");
+      const typed = text.trim().replace(/^(?:my name is|their name is|her name is|his name is|name:)\s+/i, "");
+      const leadingName = /^([\p{Lu}][\p{L}\p{M}’'-]*(?: +[\p{L}\p{M}’'-]+){1,5})(?=\s+is (?:coming in|the patient)\b|[.!;,]\s+(?:thanks|thank you|salamat|yes|please|i approve)\b)/iu
+        .exec(typed)?.[1];
+      const name = statedPatientName(text, previous.bookingFor) || leadingName || typed;
       if (fullPatientName(name) && !agreesToSuggestedTime.test(name) &&
-          !/^(?:i|we|no|yes|what|when|why|how|which|can|could|would|please|thanks|ok(?:ay)?|maybe|tomorrow|today|on|noon|midnight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(name)) {
+          !/^(?:i|we|no|yes|what|when|why|how|which|can|could|would|will|does|is|are|please|thanks|ok(?:ay)?|maybe|tomorrow|today|on|noon|midnight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(name)) {
         return finalizeIntake({ ...previous, patientName: name }, previous.replyLanguage);
       }
     }

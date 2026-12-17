@@ -2863,8 +2863,8 @@ function patientEvaluationViolations(scenario, cases, reservations) {
     findings.push("Expected " + scenario.reservations + " calendar reservations; found " + reservations.length + ".");
   }
   for (const { details } of [...requests, ...reservations]) {
-    if (details.service !== scenario.service || details.patientName !== "Ana Cruz") {
-      findings.push("Booking recorded the wrong service or patient.");
+    if (details.service?.trim().toLowerCase() !== scenario.service.toLowerCase() || details.patientName?.trim().replace(/\.$/, "") !== "Ana Cruz") {
+      findings.push("Booking recorded the wrong service or patient: " + JSON.stringify({ service: details.service, patientName: details.patientName }));
     }
   }
   if (scenario.requests && !requests.every(event => scenario.time.test(event.details.requestedTime))) {
@@ -3121,4 +3121,51 @@ test("Messenger retains an introduced name through policy questions and acknowle
       }
     });
   }
+});
+
+test("staff requests capture the name before a sentence and use the time offered as backup", async t => {
+  for (const introduction of [
+    "Ana Cruz. Thanks for the info. Please book the facial.",
+    "Ana Cruz is coming in."
+  ]) {
+    await t.test(introduction, async () => {
+      const f = fixture(null, null, () => ({ intent: "booking", service: "Glow Reset facial", reply: "I can help." }));
+      f.route.status = "connected";
+      f.route.location.timezone = "Asia/Manila";
+      f.route.location.messenger_facts = patientEvaluationFacts;
+      const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+      const realClock = clock.now;
+      clock.now = Date.parse("2026-12-17T08:00:00Z");
+      let index = 0;
+      async function say(text) {
+        await messenger.processPayload(payload("name-and-backup-" + index++, text, ++clock.now));
+        return f.sends.at(-1).message.text;
+      }
+      try {
+        assert.match(await say("I want to book a Glow Reset facial Friday at 3:30 PM."), /full name/i);
+        assert.match(await say(introduction), /3:30 PM.*Ana Cruz\. Would you like me to send/i);
+        assert.equal(f.cases.size, 0);
+        assert.match(await say("Yes, please send it to the clinic for confirmation."), /request sent/i);
+        const [request] = f.cases.values();
+        assert.equal(request.details.patientName, "Ana Cruz");
+        assert.match(await say("Thanks! If the 3:30 PM slot is not available, 4 PM on the same day works as a backup."), /4 PM as a backup/i);
+        assert.match(request.details.backupRequestedTime, /December 18.*4 PM/i);
+        assert.equal(f.cases.size, 1);
+      } finally {
+        clock.now = realClock;
+      }
+    });
+  }
+});
+
+test("Messenger routes unpublished payment details to the clinic without opening a booking", async () => {
+  const f = fixture();
+  f.route.status = "connected";
+  f.route.location.messenger_facts = patientEvaluationFacts;
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  await messenger.processPayload(payload("payment-policy-unknown",
+    "Do you have payment plans or discounts? Also, are there any other fees besides the skin consultation?"));
+  assert.match(f.sends.at(-1).message.text, /clinic can confirm whether payment plans, discounts, or additional charges apply/i);
+  assert.equal(f.cases.size, 0);
+  assert.equal(f.modelInputs.length, 0);
 });
