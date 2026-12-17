@@ -6,6 +6,15 @@ const senderId = "1000000002";
 const testName = "Avery Example";
 const modelUrl = "https://api.openai.com/v1/chat/completions";
 
+function verifiedAddress(saved, reply) {
+  if (!reply) return false;
+  const normalize = value => value.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(" ") || "";
+  const noLocation = /\b(?:no physical location|doesn.t have a physical location|does not have a physical location)\b/i;
+  if (noLocation.test(saved)) return noLocation.test(reply);
+  const address = normalize(saved.split(/\r?\n/)[0]);
+  return Boolean(address && normalize(reply).includes(address));
+}
+
 function simulatedStart(primary, timeZone) {
   const offset = new Intl.DateTimeFormat("en", { timeZone, timeZoneName: "longOffset" })
     .formatToParts(new Date(primary + "Z")).find(part => part.type === "timeZoneName").value;
@@ -108,11 +117,9 @@ function createMessengerOnboardingCheck({ openaiKey, fetchImpl = fetch }) {
       const results = await Promise.all([
         simulate({ ...setup, run: async ({ send, outcomes, reservations, failed }) => {
           const turn = await send("Where is your clinic located?");
-          const normalize = value => value.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(" ") || "";
-          const address = normalize(facts.address.split(/[.\n]/)[0]);
-          const verified = address && normalize(turn.reply || "").includes(address);
           return { label: "Approved address and no booking on an information turn",
-            passed: Boolean(turn.sent && !failed() && verified && !outcomes.size && !reservations.size),
+            passed: Boolean(turn.sent && !failed() && verifiedAddress(facts.address, turn.reply) &&
+              !outcomes.size && !reservations.size),
             reply: turn.reply };
         } }),
         ...scenarios.map(({ service, automatic }) => simulate({ ...setup, automatic,

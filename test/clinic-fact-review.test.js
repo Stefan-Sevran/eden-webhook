@@ -12,6 +12,10 @@ function output(value, citations = []) {
   });
 }
 
+function comparisonResult(findings) {
+  return Response.json({ choices: [{ message: { content: JSON.stringify({ findings }) } }] });
+}
+
 test("checks cited website details without exposing saved facts to web search", async () => {
   const website = "https://clinic.example.com";
   const hours = website + "/hours";
@@ -39,13 +43,13 @@ test("checks cited website details without exposing saved facts to web search", 
         { field: "privateNotes", value: "Unrequested data", sourceUrl: hours }
       ] }, [hours, providers, unrelated]);
     }
-    const comparison = JSON.parse(body.input);
+    const comparison = JSON.parse(body.messages[1].content);
     assert.deepEqual(comparison.clinicFacts, { hours: input.facts.hours });
     assert.deepEqual(comparison.evidence.map(item => item.field), ["hours", "providers"]);
-    return output({ findings: [
+    return comparisonResult([
       { id: 1, status: "differs", note: "Friday opening differs by an hour." },
       { id: 2, status: "public_only", note: "The website lists a provider." }
-    ] });
+    ]);
   } });
   const result = await runner.run(input);
   assert.equal(prompts.length, 2);
@@ -66,9 +70,9 @@ test("uses only the exact Maps listing and limits it to address and hours", asyn
       assert.equal(options.redirect, "manual");
       return new Response(null, { status: 302, headers: { location: listing } });
     }
-    assert.equal(url, "https://api.openai.com/v1/responses");
     const body = JSON.parse(options.body);
     if (body.tools) {
+      assert.equal(url, "https://api.openai.com/v1/responses");
       assert.equal(JSON.parse(body.input).sourceUrl, listing);
       return output({ evidence: [
         { field: "address", value: "12 Example Way", sourceUrl: listing },
@@ -76,7 +80,8 @@ test("uses only the exact Maps listing and limits it to address and hours", asyn
         { field: "bookingRules", value: "Unsupported claim", sourceUrl: listing }
       ] }, [listing, other]);
     }
-    return output({ findings: [] });
+    assert.equal(url, "https://api.openai.com/v1/chat/completions");
+    return comparisonResult([]);
   } });
   const result = await runner.run({
     locationId: "clinic-2", facts: {}, sources: { mapsUrl: short, revision: 1 }
@@ -90,7 +95,7 @@ test("returns a partial review when the website provider fails", async () => {
   const listing = "https://www.google.com/maps?cid=24680";
   const runner = createClinicFactReview({ openaiKey: "testing", log: () => {}, fetchImpl: async (_url, options) => {
     const body = JSON.parse(options.body);
-    if (!body.tools) return output({ findings: [{ id: 1, status: "agrees", note: "Same address." }] });
+    if (!body.tools) return comparisonResult([{ id: 1, status: "agrees", note: "Same address." }]);
     if (JSON.parse(body.input).sourceUrl === listing) {
       return output({ evidence: [{ field: "address", value: "12 Example Way", sourceUrl: listing }] }, [listing]);
     }
@@ -109,7 +114,7 @@ test("retries a search capability rejection with the alternative model", async (
   const models = [];
   const runner = createClinicFactReview({ openaiKey: "testing", fetchImpl: async (_url, options) => {
     const body = JSON.parse(options.body);
-    if (!body.tools) return output({ findings: [] });
+    if (!body.tools) return comparisonResult([]);
     models.push(body.model);
     if (models.length === 1) return Response.json({ error: { code: "model_not_found" } }, { status: 404 });
     return output({ evidence: [{ field: "hours", value: "9 am to 5 pm", sourceUrl: page }] }, [page]);
@@ -117,6 +122,19 @@ test("retries a search capability rejection with the alternative model", async (
   const result = await runner.run({ locationId: "clinic-5", sources: { websiteUrl: page } });
   assert.deepEqual(models, ["gpt-4.1-mini", "gpt-6.3-astra"]);
   assert.equal(result.findings[0].field, "hours");
+});
+
+test("keeps cited evidence when automatic comparison is unavailable", async () => {
+  const page = "https://clinic.example.com/";
+  const runner = createClinicFactReview({ openaiKey: "testing", log: () => {}, fetchImpl: async (url) =>
+    url.endsWith("/responses")
+      ? output({ evidence: [{ field: "hours", value: "9 am to 5 pm", sourceUrl: page }] }, [page])
+      : new Response(null, { status: 400 })
+  });
+  const result = await runner.run({ locationId: "clinic-6", sources: { websiteUrl: page } });
+  assert.equal(result.findings[0].status, "needs_review");
+  assert.equal(result.findings[0].url, page);
+  assert.match(result.findings[0].note, /Automatic comparison was unavailable/);
 });
 
 test("reviews require a source and cannot follow an unrelated short-link redirect", async () => {

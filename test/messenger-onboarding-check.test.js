@@ -34,6 +34,21 @@ test("a mismatched clinic address surfaces for owner review", async () => {
   assert.equal(report.checks[0].passed, false);
 });
 
+test("a fictional clinic can accurately say it has no physical location", async () => {
+  const check = createMessengerOnboardingCheck({ openaiKey: "test", fetchImpl: async (url, options) => {
+    if (options.body.includes("Where is your clinic located?")) {
+      return Response.json({ choices: [{ message: { content: JSON.stringify({
+        intent: "answer", reply: "This demo clinic doesn't have a physical location."
+      }) } }] });
+    }
+    return modelFetch(url, options);
+  } });
+  const report = await check({ ...location, facts: { ...facts,
+    address: "Manila, Philippines. This is a fictional demo clinic with no physical location."
+  }, isAutomatic: async () => false });
+  assert.equal(report.checks[0].passed, true);
+});
+
 test("an unavailable model cannot produce a passing address check", async () => {
   const check = createMessengerOnboardingCheck({ openaiKey: "test", fetchImpl: async () => new Response(null, { status: 401 }) });
   const report = await check({ ...location, facts, isAutomatic: async () => false });
