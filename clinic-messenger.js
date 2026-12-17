@@ -82,7 +82,23 @@ const confirmsConsultationOnly = /^(?:(?:yes|yeah|yeh|yeps*|yup)(?:[,\s]+ok(?:ay
 const consultationLabel = /^(?:dental )?consult(?:ation|ing)$/i;
 const directBookingQuestion = /\b(?:can|could|may) (?:i|we) (?:book|confirm)\b[^.!?]*\b(?:directly|with you|here (?:on|in) messenger)\b[^.!?]*\?/i;
 
-function reviewConsent(text, primaryClock, proposedBackup = false, service = "") {
+const affirmativeReviewLead = /^(?:ye+s+|yeah+|yep+|yup+|oo(?: po)?|opo|sige(?: po)?)[,\s]+/i;
+const authorizeAutoBooking = /^(?:book(?: (?:it|that|this|the appointment|the slot|that time))?|(?:check and book|check that (?:time|slot) and book)(?: it)?)$/i;
+const authorizeStaffRequest = /^(?:send (?:it|(?:this|the|that|my) (?:booking )?request)(?: to (?:the )?clinic(?: team)?)?(?: for confirmation)?|ask (?:the )?(?:clinic(?: team)?|staff|team) to confirm (?:it|that(?: time| slot)?|(?:the|my) (?:appointment|booking|request)))(?: for (?:me|us))?$/i;
+
+function approvesReviewedAction(message, automatic) {
+  if (message.includes("?") || bookingObjection.test(message)) return false;
+  const command = message.replace(/[.!\s]+$/, "")
+    .replace(affirmativeReviewLead, "")
+    .replace(/^(?:please\s+)?go ahead(?:\s+and\s+)?/i, "")
+    .replace(/^please\s+/i, "")
+    .replace(/(?:[,\s]+(?:na(?: po)?|po|please|salamat(?: po)?|thank you|thanks))+$/i, "")
+    .trim();
+  if (/^(?:oo|opo|sige)(?: po)?[,\s]+(?:go na|go ahead|tuloy na)(?: po)?[.!\s]*$/i.test(message)) return true;
+  return (automatic ? authorizeAutoBooking : authorizeStaffRequest).test(command);
+}
+
+function reviewConsent(text, primaryClock, proposedBackup = false, service = "", automatic) {
   const message = text.trim().replace(/^[?\s]+/, "").replace(/[\s😉🙂😊👍👌\uFE0F]+$/u, "");
   if (/^(?:ye+s+|(?:yes|ye+s+) (?:please|go ahead|book it)|of course(?:,? please)?|i (?:already )?said ye+s+(?: already)?)[.!\s]*$/i.test(message)) return true;
   if (approveNewRequest.test(message) || clearBookingConsent.test(message)) return true;
@@ -90,6 +106,7 @@ function reviewConsent(text, primaryClock, proposedBackup = false, service = "")
   if (/^(?:(?:yes|yeah|yeh|yeps*|yup)[,\s]+(?:ok(?:ay)?|go ahead|that works(?: for me)?|sounds good)|sure|go for it|sounds good)(?:,? please)?[.!\s]*$/i.test(message)) return true;
   if (consultationLabel.test(service) && /^(?:yes|yeah|yeh|yeps*|yup)\b/i.test(message) && confirmsConsultationOnly.test(message)) return true;
   if (bookingObjection.test(message)) return false;
+  if (automatic !== undefined && !proposedBackup && approvesReviewedAction(message, automatic)) return true;
   if (/^yes\b[^?]*\bi (?:already )?said yes[,\s]+let(?:['’]s| us) book[.!\s]*$/i.test(message) &&
       !clockMention.test(message) && !/\b(?:but|wait|different|change|earlier|later)\b/i.test(message)) return true;
   const decision = message.match(new RegExp(
@@ -1717,7 +1734,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const acknowledgesStaffRequest = sendPrompt && !previous.autoBookingOffered &&
         fullPatientName(previous.patientName) && previous.reply.trimEnd().endsWith(sendPrompt);
       confirmedReview = !changesDay && (acknowledgesStaffRequest ||
-        reviewConsent(message, previous.requestedClock, Boolean(reviewBackup?.time), previous.service));
+        reviewConsent(message, previous.requestedClock,
+          Boolean(reviewBackup?.time || (previous.autoBookingOffered && previous.backupRequestedTime)),
+          previous.service, previous.autoBookingOffered === true));
       if (previous.awaitingTimeChoice && (confirmedReview || /^ok(?:ay)?[.!\s]*$/i.test(message))) {
         return { ...previous, reply: "Should I keep " + previous.requestedClock + " on your request, or would you prefer a different time?" };
       }
@@ -2789,7 +2808,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         }
         const shouldReserve = canAutoBook && draft.intent === "booking" && draft.tryAutoBooking === true &&
           context?.pendingAction === "review_booking_request" &&
-          reviewConsent(message.text, context.requestedClock, Boolean(draft.backupRequestedTime), context.service);
+          reviewConsent(message.text, context.requestedClock,
+            Boolean(draft.backupRequestedTime), context.service, true);
         if (shouldReserve) {
           const primary = localAppointmentTime(draft.requestedTime);
           const backup = localAppointmentTime(draft.backupRequestedTime);

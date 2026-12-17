@@ -2968,3 +2968,81 @@ test("adaptive Messenger patient evaluation", {
     });
   }
 });
+
+test("reviewed Messenger bookings accept explicit staff and Taglish approval exactly once", async t => {
+  const cases = [
+    ["staff", "Yes, please send it to the clinic for confirmation."],
+    ["staff", "Yes, please send the request to the clinic for confirmation."],
+    ["staff", "Yes, please ask the clinic to confirm that time for me."],
+    ["staff", "Sige po, please send my booking request to the clinic."],
+    ["auto", "Oo, go na!"],
+    ["auto", "Oo, please go ahead and book it na."],
+    ["auto", "Yes, please check and book it na."],
+    ["auto", "Oo, book na please."]
+  ];
+  for (const [mode, consent] of cases) {
+    await t.test(mode + " – " + consent, async () => {
+      const auto = mode === "auto";
+      const reservations = [];
+      const f = fixture(null, null, () => ({
+        intent: "answer", reply: "I can help with the skin consultation.", service: "Skin consultation"
+      }));
+      f.route.status = "connected";
+      f.route.location.timezone = "Asia/Manila";
+      f.route.location.messenger_facts = patientEvaluationFacts;
+      f.ledger.messengerAutoBookingAvailable = async () => auto;
+      f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+      f.ledger.reserveMessengerAutoBooking = async (_route, key, _turn, details, time) => {
+        reservations.push({ details, time });
+        return { status: "booked", starts_at: "2026-12-19T06:30:00Z",
+          timezone: "Asia/Manila", reference: key.slice(0, 12), version: clock.now };
+      };
+      const messenger = f.make({ automaticBooking: true,
+        freshTestThread: outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender),
+        pages: new Map([[pageId, { ...page, selfService: true }]]) });
+      const realClock = clock.now;
+      clock.now = Date.parse("2026-12-17T08:00:00Z");
+      let index = 0;
+      async function say(text) {
+        const incoming = payload("review-approval-" + index++, text, ++clock.now);
+        await messenger.processPayload(incoming);
+        return incoming;
+      }
+      try {
+        for (const question of [
+          "How much is a skin consultation?",
+          "Could you tell me if I can book an appointment here?",
+          "Is that time available?"
+        ]) {
+          await say(question);
+          assert.equal(f.cases.size + reservations.length, 0, question);
+        }
+        await say("Please book a skin consultation Saturday at 2:30 PM. My name is Ana Cruz.");
+        assert.match(f.sends.at(-1).message.text, /December 19.*2:30 PM/);
+        for (const question of [
+          "Yes, but what is the cancellation fee?",
+          "Yes, please book it if I can cancel."
+        ]) {
+          await say(question);
+          assert.equal(f.cases.size + reservations.length, 0, question);
+        }
+        const approved = await say(consent);
+        await messenger.processPayload(approved);
+        assert.equal(f.cases.size, auto ? 0 : 1);
+        assert.equal(reservations.length, auto ? 1 : 0);
+        if (auto) {
+          assert.equal(reservations[0].time, "2026-12-19T14:30:00");
+          assert.match(f.sends.at(-1).message.text, /booked.*2:30 PM/i);
+        } else {
+          const [request] = f.cases.values();
+          assert.equal(request.kind, "booking.requested");
+          assert.equal(request.details.patientName, "Ana Cruz");
+          assert.match(request.details.requestedTime, /December 19.*2:30 PM/i);
+          assert.match(f.sends.at(-1).message.text, /request sent/i);
+        }
+      } finally {
+        clock.now = realClock;
+      }
+    });
+  }
+});
