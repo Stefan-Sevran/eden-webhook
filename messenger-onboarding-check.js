@@ -32,11 +32,32 @@ async function simulate({ locationId, facts, timezone, clinicName, automatic, ke
     location: { timezone, messenger_facts: facts } };
   const outcomes = new Map();
   const reservations = new Map();
+  const occupied = new Map();
   const turns = new Map();
   const replies = [];
   const received = Date.now();
   let sequence = 0;
   let failed = false;
+  function putAppointment(record, slot, action) {
+    if (occupied.has(slot)) return false;
+    if (record.slot) occupied.delete(record.slot);
+    occupied.set(slot, record.event_key);
+    record.slot = slot;
+    record.staffAction = { action: "booked", recorded_action: action, appointment_at: simulatedStart(slot, timezone) };
+    record.version = (record.version || received - 1) + 1;
+    return true;
+  }
+  function approve(record, request) {
+    if (request.details.relatedRequestKey !== record.event_key) return false;
+    if (request.details.messengerRequestAction === "cancel") {
+      if (!record.slot || record.staffAction?.action !== "booked") return false;
+      occupied.delete(record.slot);
+      record.staffAction = { ...record.staffAction, action: "cancelled", recorded_action: "cancelled" };
+      return true;
+    }
+    if (request.details.messengerRequestAction !== "change_time") return false;
+    return putAppointment(record, record.slot.replace(/T.*/, "T12:00:00"), "rescheduled");
+  }
   const ledger = {
     async messengerLocation() { return route; },
     async messengerTurn(key) { return turns.get(key); },
@@ -50,6 +71,10 @@ async function simulate({ locationId, facts, timezone, clinicName, automatic, ke
     },
     async recentMessengerReplies() { return replies; },
     async messengerCase(_scope, key) { return reservations.get(key) || outcomes.get(key); },
+    async messengerCancellationBookings() {
+      return [...reservations.values(), ...outcomes.values()].filter(record => record.kind === "booking.requested");
+    },
+    async amendMessengerRequest() { return false; },
     async prepareMessengerTurn(turn) {
       if (!turns.has(turn.event_key)) turns.set(turn.event_key, { ...turn, state: "prepared" });
       return turns.get(turn.event_key);
@@ -62,10 +87,22 @@ async function simulate({ locationId, facts, timezone, clinicName, automatic, ke
     },
     async messengerAutoBookingAvailable() { return automatic; },
     async reserveMessengerAutoBooking(_route, caseKey, _turnKey, details, primary) {
-      reservations.set(caseKey, { kind: "booking.requested", event_key: caseKey, details,
-        staffAction: { action: "booked" }, slot: primary });
-      return { status: "booked", starts_at: simulatedStart(primary, timezone), timezone,
-        reference: caseKey.slice(0, 12), version: received };
+      const record = { kind: "booking.requested", event_key: caseKey, details };
+      if (!putAppointment(record, primary, "booked")) return { status: "unavailable" };
+      reservations.set(caseKey, record);
+      return { status: "booked", starts_at: record.staffAction.appointment_at, timezone,
+        reference: caseKey.slice(0, 12), version: record.version };
+    },
+    async messengerPatientReschedule(_route, _pageId, _senderId, input) {
+      const record = [...reservations.values()].find(item => item.event_key.startsWith(input.reference || "-") &&
+        item.version === input.version && item.staffAction?.action === "booked");
+      if (!record) return { status: "unavailable" };
+      const proposed = record.slot.replace(/T.*/, "T12:00:00");
+      const next = simulatedStart(proposed, timezone);
+      const identity = { reference: record.event_key.slice(0, 12), service: record.details.service, timezone };
+      if (!input.slot) return { ...identity, status: "options", version: record.version, slots: [next] };
+      if (next !== input.slot || !putAppointment(record, proposed, "rescheduled")) return { status: "taken" };
+      return { ...identity, status: "moved", version: record.version, starts_at: record.staffAction.appointment_at };
     },
     async finishMessengerAutoBookingConfirmation() {}
   };
@@ -86,15 +123,65 @@ async function simulate({ locationId, facts, timezone, clinicName, automatic, ke
       throw Error("Unexpected outbound request in Messenger onboarding check");
     }
   });
-  async function send(text, turnId = ++sequence) {
+  async function send(text, turnId = ++sequence, quickReply) {
     await processor.processPayload({ object: "page", entry: [{ id: pageId, messaging: [{
-      timestamp: received + turnId, sender: { id: senderId }, message: { mid: "test-" + turnId, text }
+      timestamp: received + turnId, sender: { id: senderId },
+      message: { mid: "test-" + turnId, text, ...(quickReply && { quick_reply: { payload: quickReply } }) }
     }] }] });
     const turn = [...turns.values()].find(item => Date.parse(item.received_at) === received + turnId);
     return { draft: turn?.draft, reply: replies.at(-1), replyCount: replies.length,
       turnId, sent: turn?.state === "sent" };
   }
-  return run({ send, outcomes, reservations, failed: () => failed, received });
+  return run({ send, outcomes, reservations, occupied, putAppointment, approve, failed: () => failed, received });
+}
+
+async function lifecycleChecks({ send, outcomes, reservations, occupied, putAppointment, approve, failed }, record, date,
+  consent, automatic, timezone) {
+  const type = automatic ? "Automatic booking" : "Staff-confirmed booking";
+  const moveLabel = type + " · Reschedule and release the original slot";
+  const cancelLabel = type + " · Cancel and release the replacement slot";
+  const day = new Date(date + " UTC").toISOString().slice(0, 10);
+  const original = day + "T11:00:00";
+  const replacement = day + "T12:00:00";
+  if (!automatic && (record.staffAction || occupied.size || !putAppointment(record, original, "booked"))) {
+    return [{ label: moveLabel, passed: false }, { label: cancelLabel, passed: false }];
+  }
+  const handoffs = action => [...outcomes.values()].filter(row =>
+    row.details.messengerRequestAction === action && row.details.relatedRequestKey === record.event_key);
+  const change = consent.draft.quickReplies?.find(item => item.payload.startsWith("RESCHEDULE "));
+  let moved;
+  let movePassed;
+  if (change) {
+    const choices = await send(change.title, undefined, change.payload);
+    const choice = choices.draft?.quickReplies?.find(item => item.payload.startsWith("MOVE "));
+    const retained = occupied.get(original) === record.event_key && !occupied.has(replacement);
+    moved = choice ? await send(choice.title, undefined, choice.payload) : choices;
+    movePassed = retained && Boolean(choice) && !handoffs("change_time").length;
+  } else {
+    moved = await send("Can you move my appointment to " + date + " at 12:00 PM?");
+    const [request, duplicate] = handoffs("change_time");
+    movePassed = occupied.get(original) === record.event_key && !occupied.has(replacement) &&
+      Boolean(request) && !duplicate && / at 12:00 PM$/i.test(request.details.requestedTime) && approve(record, request);
+  }
+  movePassed = Boolean(moved.sent && movePassed && !failed() && occupied.size === 1 &&
+    !occupied.has(original) && occupied.get(replacement) === record.event_key &&
+    record.staffAction.recorded_action === "rescheduled" &&
+    record.staffAction.appointment_at === simulatedStart(replacement, timezone) &&
+    (automatic ? reservations.size === 1 : [...outcomes.values()].filter(row => row.kind === "booking.requested").length === 1));
+  if (!movePassed) {
+    return [{ label: moveLabel, passed: false, reply: moved.reply },
+      { label: cancelLabel, passed: false, reply: "This check needs a successful reschedule first." }];
+  }
+  const cancelled = await send("Please cancel my appointment.");
+  const retainedUntilStaff = occupied.get(replacement) === record.event_key;
+  const [request, duplicate] = handoffs("cancel");
+  const replay = await send("Please cancel my appointment.", cancelled.turnId);
+  const cancelPassed = Boolean(cancelled.sent && !failed() && retainedUntilStaff && request && !duplicate &&
+    replay.replyCount === cancelled.replyCount && handoffs("cancel").length === 1 &&
+    request.details.patientName === testName && request.details.service === record.details.service &&
+    approve(record, request) && record.staffAction.action === "cancelled" && occupied.size === 0);
+  return [{ label: moveLabel, passed: true, reply: moved.reply },
+    { label: cancelLabel, passed: cancelPassed, reply: cancelled.reply }];
 }
 
 function createMessengerOnboardingCheck({ openaiKey, fetchImpl = fetch }) {
@@ -123,7 +210,8 @@ function createMessengerOnboardingCheck({ openaiKey, fetchImpl = fetch }) {
             reply: turn.reply };
         } }),
         ...scenarios.map(({ service, automatic }) => simulate({ ...setup, automatic,
-          run: async ({ send, outcomes, reservations, failed, received }) => {
+          run: async simulation => {
+            const { send, outcomes, reservations, failed, received } = simulation;
             const label = informationOnly ? "No reservations in information-only mode" :
               automatic ? "Automatic booking after consent" : "Staff confirmation after consent";
             const date = new Intl.DateTimeFormat("en-US", {
@@ -147,16 +235,19 @@ function createMessengerOnboardingCheck({ openaiKey, fetchImpl = fetch }) {
             const replay = await send("Yes", consent.turnId);
             const records = [...(automatic ? reservations : outcomes).values()];
             const unexpected = automatic ? outcomes.size : reservations.size;
-            return { label, passed: Boolean(consent.sent && replay.replyCount === consent.replyCount &&
+            const passed = Boolean(consent.sent && replay.replyCount === consent.replyCount &&
               !failed() && !unexpected && records.length === 1 &&
               records[0].kind === "booking.requested" && records[0].details.patientName === testName &&
               records[0].details.requestedTime === review.draft.requestedTime &&
-              records[0].details.service?.toLowerCase() === service.toLowerCase()), reply: consent.reply };
+              records[0].details.service?.toLowerCase() === service.toLowerCase());
+            const booking = { label, passed, reply: consent.reply };
+            if (!passed) return booking;
+            return [booking, ...await lifecycleChecks(simulation, records[0], date, consent, automatic, timezone)];
           }
         }))
       ]);
       if (!scenarios.length) results.push({ label: "Identify a service from the approved Clinic Facts", passed: false });
-      return { checks: results };
+      return { checks: results.flat() };
     } finally {
       running.delete(locationId);
     }

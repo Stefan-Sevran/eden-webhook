@@ -24,8 +24,22 @@ const modelFetch = async (url, options) => {
 test("runs the real Messenger handler with isolated booking and delivery adapters", async () => {
   const check = createMessengerOnboardingCheck({ openaiKey: "test", fetchImpl: modelFetch });
   const report = await check({ ...location, facts, isAutomatic: async service => service === "Skin consultation" });
-  assert.equal(report.checks.length, 3);
+  assert.equal(report.checks.length, 7);
   assert.ok(report.checks.every(item => item.passed), JSON.stringify(report.checks));
+});
+
+test("uses the patient’s signed time choice where self-rescheduling is enabled", async t => {
+  const settings = { RENDER_SERVICE_NAME: "eden-webhook-staging",
+    CLINIC_MESSENGER_AUTO_RESCHEDULE_LOCATION: location.locationId };
+  for (const [key, value] of Object.entries(settings)) {
+    const previous = process.env[key];
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+    process.env[key] = value;
+  }
+  const check = createMessengerOnboardingCheck({ openaiKey: "test", fetchImpl: modelFetch });
+  const report = await check({ ...location, facts, isAutomatic: async () => true });
+  assert.ok(report.checks.every(item => item.passed), JSON.stringify(report.checks));
+  assert.match(report.checks.find(item => item.label.includes("Reschedule")).reply, /appointment has moved to/i);
 });
 
 test("a mismatched clinic address surfaces for owner review", async () => {

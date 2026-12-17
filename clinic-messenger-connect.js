@@ -259,7 +259,9 @@ function createMessengerConnect({ appId, appSecret, configId, encryptionKey, led
     }
     if (language?.trim()) facts.language = language.trim();
     if (bookingMode) facts.bookingMode = bookingMode;
-    const saved = await ledger.saveMessengerFacts(target, facts);
+    const saved = await ledger.saveMessengerFacts(target, {
+      ...facts, profileApprovedAt: new Date(now()).toISOString()
+    });
     if (!saved) throw connectionError(404, "Clinic location not found");
     return { facts: saved };
   }
