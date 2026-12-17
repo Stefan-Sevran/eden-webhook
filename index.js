@@ -10,6 +10,7 @@ const { hasValidElevenSignature } = require("./eleven-signature");
 const { E164, AGENT_ID, voiceIdentity } = require("./voice-routing");
 const { createClinicTenantApi, isUuid } = require("./clinic-tenant");
 const { createClinicFactReview } = require("./clinic-fact-review");
+const { createMessengerOnboardingCheck } = require("./messenger-onboarding-check");
 const { sendSupportTestReply } = require("./support-email-test-reply");
 const { createSupportEmailPreview } = require("./support-email-inbound");
 const { createGooglePilotCalendar, createPearlSmileCalendarPilot, createPearlSmilePatientLinks, createSwitchableCalendar } =
@@ -175,9 +176,12 @@ const clinicTenantApi = createClinicTenantApi({
   url: process.env.SUPABASE_URL,
   publishableKey: process.env.SUPABASE_PUBLISHABLE_KEY
 });
-const clinicFactReview = createClinicFactReview({ openaiKey: OPENAI_API_KEY });
+const clinicFactsKey = process.env.CLINIC_FACTS_OPENAI_API_KEY?.trim();
+const clinicFactReview = createClinicFactReview({ openaiKey: clinicFactsKey });
 const clinicFactReviewAvailable = process.env.RENDER_SERVICE_NAME === "eden-webhook-staging" &&
-  clinicTenantApi.enabled && Boolean(OPENAI_API_KEY);
+  clinicTenantApi.enabled && Boolean(clinicFactsKey);
+const messengerOnboardingCheck = createMessengerOnboardingCheck({ openaiKey: clinicFactsKey });
+const messengerOnboardingCheckAvailable = clinicFactReviewAvailable && outcomeLedger.enabled;
 const reservedMessengerPages = [META_PAGE_ID, ...[...clinicMessengerPages.keys()]
   .filter(pageId => pageId !== messengerConnectPilot.pageId)];
 let messengerPilots = new Map();
@@ -3523,6 +3527,7 @@ app.get("/clinic/public-config", (_req, res) => {
     } : null,
     staffMessengerConfirmationAvailable: stagingMessengerSelfService && outcomeLedger.enabled,
     clinicFactReviewAvailable,
+    messengerOnboardingCheckAvailable,
     staffEmailAvailable: Boolean(outcomeLedger.enabled &&
       process.env.RESEND_API_KEY && process.env.RESEND_FROM_EMAIL)
   });
@@ -3561,6 +3566,30 @@ app.post("/clinic/facts/review", requireClinicUser, clinicRoute(async req => {
   return clinicFactReview.run({ locationId, facts, sources });
 }));
 app.post("/clinic/messenger/test", requireClinicUser, clinicRoute(messengerConnect.startTest));
+app.post("/clinic/messenger/onboarding-check", requireClinicUser, clinicRoute(async req => {
+  if (!messengerOnboardingCheckAvailable) {
+    throw Object.assign(new Error("Messenger onboarding checks are unavailable"), { status: 404 });
+  }
+  const { accountId, locationId } = req.body || {};
+  if (!isUuid(accountId) || !isUuid(locationId)) {
+    throw Object.assign(new Error("A clinic location is required"), { status: 400 });
+  }
+  const [facts, locations] = await Promise.all([
+    clinicTenantApi.request(req.clinicToken, "rpc/workspace_clinic_facts", {
+      method: "POST", body: { p_location: locationId }
+    }),
+    clinicTenantApi.request(req.clinicToken,
+      clinicTenantApi.scopedPath("clinic_locations", accountId, { locationId }))
+  ]);
+  const location = locations.find(item => item.id === locationId);
+  if (!location || !facts?.profileApprovedAt) {
+    throw Object.assign(new Error("Approve the Clinic Facts before testing Messenger"), { status: 409 });
+  }
+  return messengerOnboardingCheck({
+    locationId, facts, timezone: location.timezone, clinicName: location.name,
+    isAutomatic: service => outcomeLedger.messengerAutoBookingAvailable(locationId, service)
+  });
+}));
 async function staffRescheduleConfirmation(req) {
   const edit = req.method === "POST";
   const { accountId, locationId, eventKey, revision, text } = (edit ? req.body : req.query) || {};
