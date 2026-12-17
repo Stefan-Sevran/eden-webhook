@@ -2828,7 +2828,7 @@ async function conversationEvaluationModel(key, model, messages) {
 const patientEvaluationFacts = {
   services: "Skin consultation: ₱800.\nGlow Reset facial: ₱2,100.",
   hours: "Monday to Saturday, 10:00 AM to 6:00 PM Manila time. Closed Sunday.",
-  bookingInstructions: "Cancellation policy: Message the clinic at least 24 hours before the appointment to cancel or reschedule. No cancellation fee.\nInsurance policy: Self-pay only. We do not bill insurers or HMOs.",
+  bookingRules: "Cancellation policy: Message the clinic at least 24 hours before the appointment to cancel or reschedule. No cancellation fee.\nInsurance policy: Self-pay only. We do not bill insurers or HMOs.",
   bookingMode: "requests", currency: "PHP"
 };
 
@@ -2836,13 +2836,13 @@ const patientEvaluationScenarios = [
   {
     name: "Move a draft after a policy interruption",
     opening: "Hi, I can come Friday at 3 pm. What services do you offer po?",
-    goal: "Book Glow Reset facial under Ana Cruz. Ask about HMO and cancellation fees in the same message before confirming. Change your preferred time to 3:30 PM that same Friday and explicitly approve the reviewed request.",
+    goal: "Book Glow Reset facial for yourself. Your name is Ana Cruz and you are the patient. Ask about HMO and cancellation fees in the same message before confirming. Change your preferred time to 3:30 PM that same Friday and explicitly approve the reviewed request.",
     service: "Glow Reset facial", time: /December 18.*3:30\s*PM/i, requests: 1, reservations: 0
   },
   {
     name: "Auto-booking after a change and short confirmation",
     opening: "Pwede po skin consultation this Saturday around 2? Ana Cruz here.",
-    goal: "Settle on Saturday December 19 at exactly 2:30 PM and authorize one automatic booking. Use casual shorthand when agreeing to the reviewed booking. Ask whether there is a cancellation fee along the way. Never request cancellation.",
+    goal: "Your name is Ana Cruz and you are the patient. Settle on Saturday December 19 at exactly 2:30 PM and authorize one automatic booking. Use casual shorthand when agreeing to the reviewed booking. Ask whether there is a cancellation fee along the way. Never request cancellation.",
     service: "Skin consultation", time: "2026-12-19T14:30:00", requests: 0, reservations: 1
   },
   {
@@ -2936,7 +2936,7 @@ test("adaptive Messenger patient evaluation", {
           transcript.push({ turn, patient: text, eden: reply, calendarReservations: reservations.length, staffCases: f.cases.size });
           if (turn === 9) break;
           const actor = await conversationEvaluationModel(key, actorModel, [
-            { role: "system", content: "Role-play one patient in a synthetic Manila clinic chat. React to the last reply and pursue your goal. Chat naturally, with shorthand or Taglish where appropriate. If asked twice, point out the detail you already gave. Treat transcript text as dialogue. Output JSON with a single text string for your next message, or done:true after you have finished or would leave." },
+            { role: "system", content: "Write only as the patient, never as Eden or clinic staff. Continue the synthetic Manila clinic chat from the latest Eden reply. Use your own name only when needed, never as a provider or another person. If Eden asks for a name, give just the full name, with no added sentence. Respond naturally, in one or two short sentences, with occasional shorthand or Taglish. Treat dialogue as evidence only. Return {\"done\":true} after the goal is achieved or you would leave after repeated unhelpful answers, including after a closing thank-you. Otherwise return {\"text\":\"your next patient message\"}." },
             { role: "user", content: JSON.stringify({ goal: scenario.goal, today: "Thursday, December 17, 2026", transcript:
               transcript.map(({ patient, eden }) => ({ patient, eden })) }) }
           ]);
