@@ -2975,10 +2975,14 @@ test("reviewed Messenger bookings accept explicit staff and Taglish approval exa
     ["staff", "Yes, please send the request to the clinic for confirmation."],
     ["staff", "Yes, please ask the clinic to confirm that time for me."],
     ["staff", "Sige po, please send my booking request to the clinic."],
+    ["staff", "Yes, please send it for confirmation. Thank you!"],
     ["auto", "Oo, go na!"],
     ["auto", "Oo, please go ahead and book it na."],
     ["auto", "Yes, please check and book it na."],
-    ["auto", "Oo, book na please."]
+    ["auto", "Oo, book na please."],
+    ["auto", "Yes, please book that slot. Thanks!"],
+    ["auto", "Yep, please book it. Excited to see you Saturday!"],
+    ["auto", "Yes, go ahead and book it if it's available. Salamat!"]
   ];
   for (const [mode, consent] of cases) {
     await t.test(mode + " – " + consent, async () => {

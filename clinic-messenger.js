@@ -83,12 +83,17 @@ const consultationLabel = /^(?:dental )?consult(?:ation|ing)$/i;
 const directBookingQuestion = /\b(?:can|could|may) (?:i|we) (?:book|confirm)\b[^.!?]*\b(?:directly|with you|here (?:on|in) messenger)\b[^.!?]*\?/i;
 
 const affirmativeReviewLead = /^(?:ye+s+|yeah+|yep+|yup+|oo(?: po)?|opo|sige(?: po)?)[,\s]+/i;
-const authorizeAutoBooking = /^(?:book(?: (?:it|that|this|the appointment|the slot|that time))?|(?:check and book|check that (?:time|slot) and book)(?: it)?)$/i;
+const authorizeAutoBooking = /^(?:book(?: (?:it|that|this|the appointment|the slot|that slot|that time))?|(?:check and book|check that (?:time|slot) and book)(?: it)?)$/i;
 const authorizeStaffRequest = /^(?:send (?:it|(?:this|the|that|my) (?:booking )?request)(?: to (?:the )?clinic(?: team)?)?(?: for confirmation)?|ask (?:the )?(?:clinic(?: team)?|staff|team) to confirm (?:it|that(?: time| slot)?|(?:the|my) (?:appointment|booking|request)))(?: for (?:me|us))?$/i;
 
 function approvesReviewedAction(message, automatic) {
-  if (message.includes("?") || bookingObjection.test(message)) return false;
-  const command = message.replace(/[.!\s]+$/, "")
+  const approval = message.replace(
+    /[.!]\s+(?:thanks(?: so much)?|thank you(?: very much)?|salamat(?: po)?|(?:excited|looking forward) to see(?:ing)? you(?: then| (?:on )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))?)[.!\s]*$/i, "");
+  const action = automatic
+    ? approval.replace(/\s+if (?:it(?:['’]s| is)|that (?:time|slot) is) (?:still )?(?:available|free)[.!\s]*$/i, "")
+    : approval;
+  if (action.includes("?") || bookingObjection.test(action)) return false;
+  const command = action.replace(/[.!\s]+$/, "")
     .replace(affirmativeReviewLead, "")
     .replace(/^(?:please\s+)?go ahead(?:\s+and\s+)?/i, "")
     .replace(/^please\s+/i, "")
@@ -105,8 +110,8 @@ function reviewConsent(text, primaryClock, proposedBackup = false, service = "",
   if (/^(?:(?:heck|hell)[,\s]+(?:yes|yea+h+|yeps*)|yes\s*(?:sir|ma['’]?am)|absolutely|definitely|for sure)(?:,? please)?[.!\s]*$/i.test(message)) return true;
   if (/^(?:(?:yes|yeah|yeh|yeps*|yup)[,\s]+(?:ok(?:ay)?|go ahead|that works(?: for me)?|sounds good)|sure|go for it|sounds good)(?:,? please)?[.!\s]*$/i.test(message)) return true;
   if (consultationLabel.test(service) && /^(?:yes|yeah|yeh|yeps*|yup)\b/i.test(message) && confirmsConsultationOnly.test(message)) return true;
-  if (bookingObjection.test(message)) return false;
   if (automatic !== undefined && !proposedBackup && approvesReviewedAction(message, automatic)) return true;
+  if (bookingObjection.test(message)) return false;
   if (/^yes\b[^?]*\bi (?:already )?said yes[,\s]+let(?:['’]s| us) book[.!\s]*$/i.test(message) &&
       !clockMention.test(message) && !/\b(?:but|wait|different|change|earlier|later)\b/i.test(message)) return true;
   const decision = message.match(new RegExp(
