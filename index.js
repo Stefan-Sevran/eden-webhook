@@ -3574,12 +3574,14 @@ app.post("/clinic/messenger/onboarding-check", requireClinicUser, clinicRoute(as
   if (!isUuid(accountId) || !isUuid(locationId)) {
     throw Object.assign(new Error("A clinic location is required"), { status: 400 });
   }
+  const locationFilter = new URLSearchParams({
+    select: "id,name,timezone", account_id: "eq." + accountId, id: "eq." + locationId
+  });
   const [facts, locations] = await Promise.all([
     clinicTenantApi.request(req.clinicToken, "rpc/workspace_clinic_facts", {
       method: "POST", body: { p_location: locationId }
     }),
-    clinicTenantApi.request(req.clinicToken,
-      clinicTenantApi.scopedPath("clinic_locations", accountId, { locationId }))
+    clinicTenantApi.request(req.clinicToken, "clinic_locations?" + locationFilter)
   ]);
   const location = locations.find(item => item.id === locationId);
   if (!location || !facts?.profileApprovedAt) {
