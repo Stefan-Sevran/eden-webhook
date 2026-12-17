@@ -275,8 +275,16 @@ const bookingMessages = {
   }
 };
 
-function bookingStatusLanguage(text, previousLanguage) {
-  if (asksBookingStatus.test(text) || asksWhetherToCome.test(text)) return "en";
+const bookedTimeQuestion = /^(?:(?:please )?(?:(?:can|could|would|will) you (?:please )?)?(?:double[- ]?check|check|confirm|tell me|remind me)\s+)?(?:what (?:day and time|date and time|time and date|time|day|date)|when)\s+(?:(?:am i|are we|i(?:['’]m| am)|we(?:['’]re| are))\s+(?:currently\s+)?(?:booked|scheduled|coming in)|(?:is|was)\s+(?:my|our|the)\s+[^?!]{0,85}\b(?:appointment|booking|visit|booked|scheduled|confirmed)|(?:my|our|the)\s+[^?!]{0,85}\s+(?:is|was)\s+(?:currently\s+)?(?:booked|scheduled|confirmed)|(?:do you have|you have)\s+(?:me|us)\s+(?:down|booked|scheduled))\b/i;
+const confirmBookedTime = /^(?:(?:can|could|would|will) you (?:please )?)?(?:double[- ]?check|check|confirm|tell me|remind me)\s+(?:the\s+)?(?:confirmed\s+|booked\s+)?(?:day and time|date and time|time and date|time|day|date)\s+(?:of|for|on)\s+(?:my|our)\s+[^?!]{0,85}\b(?:appointment|booking|visit)\b/i;
+
+function bookingStatusLanguage(text, previousLanguage, service) {
+  const question = text.replace(/^(?:hi|hey|hello|thanks|thank you)[,.!…\s]+/i, "");
+  const serviceQuestion = service && /^(?:what (?:time|date|day)|when) (?:is|was) (?:my|our) (.+?)[?.!\s]*$/i.exec(question);
+  if (asksBookingStatus.test(question) || asksWhetherToCome.test(question) ||
+      bookedTimeQuestion.test(question) || confirmBookedTime.test(question) ||
+      (serviceQuestion && serviceLabel(serviceQuestion[1]) === serviceLabel(service)) ||
+      (service && /^what time should (?:i|we) (?:be there|come in|arrive)[?.!\s]*$/i.test(question))) return "en";
   if (/\b(?:ba ko|na ba ko|akong appointment|ang akong booking)\b/i.test(text) &&
       /\b(?:booked|confirmed|na[- ]?book|na[- ]?confirm|gi[- ]?confirm|naka[- ]?book)\b/i.test(text)) {
     return previousLanguage === "tl" ? "tl" : "ceb";
@@ -752,7 +760,10 @@ function requestedMove(text) {
   const source = request?.[1];
   const target = reported?.[1] || request[2];
   if (source && !parseSchedulingAnswer(source)) return null;
-  const preference = target.replace(/\b(?:on the |the )?same day\b/i, "").trim();
+  // A verification question after a phone report belongs to the reported slot, not the slot text.
+  const timeText = reported ? target.replace(
+    /(?:[.!?,…]\s*|\s+[–—-]\s+|\s+)(?:is that (?:what you (?:see|have)(?: (?:now|on file))?|(?:right|correct|confirmed|on (?:your|the) calendar))|(?:can|could|would) you (?:please )?(?:check|confirm|verify)(?: (?:that|it|the time|the new time))?(?: (?:for me|on (?:your|the) calendar))?|(?:right|correct|confirmed))[?!.\s]*$/i, "") : target;
+  const preference = timeText.replace(/\b(?:on the |the )?same day\b/i, "").trim();
   if (!preference || /^(?:(?:the|my|our|this|that)\s+)?(?:appointment|booking|time|visit)$/i.test(preference)) return null;
   const slot = parseSchedulingAnswer(preference);
   return slot || /\b(?:from|to|same day|instead|earlier|later)\b/i.test(afterThanks)
@@ -1963,7 +1974,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     const status = staffActionOf(submitted);
     const wasBooked = ["booked", "rescheduled", "restored"].includes(status);
     const pastBooking = wasBooked && Date.parse(submitted.staffAction.appointment_at) <= received;
-    const statusLanguage = needsReview && bookingStatusLanguage(text.trim(), previous?.replyLanguage);
+    const statusLanguage = needsReview && bookingStatusLanguage(text.trim(), previous?.replyLanguage,
+      submitted?.details?.service || (previous?.bookingActive ? previous.service : ""));
     if (statusLanguage && previous?.bookingActive &&
         previous.pendingAction === "review_booking_request") {
       const first = firstPatientName(previous);
@@ -1994,8 +2006,11 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         }[statusLanguage];
       } else if (confirmed) {
         reply = messages?.confirmed(service, timing) || "The clinic confirmed your " + service + " for " + timing + ".";
-        if (change && change !== timing) reply += messages?.pendingChange(change) ||
-          " The clinic still needs to confirm your requested change to " + change + ".";
+        const [pendingDay, pendingClock] = change.split(" at ");
+        if (change && (pendingDay !== existingDay || clockMinutes(pendingClock) !== clockMinutes(existingClock))) {
+          reply += messages?.pendingChange(change) ||
+            " The clinic still needs to confirm your requested change to " + change + ".";
+        }
       } else if (status === "cancelled") {
         reply = messages?.cancelled || "The clinic cancelled that appointment.";
       } else if (status === "handled") {

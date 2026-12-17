@@ -2659,6 +2659,18 @@ test("Messenger can reschedule a rescheduled visit and verifies a reported phone
       await make().processPayload(payload("repeat-move-" + turn++, text, ++clock.now));
       return f.sends.at(-1).message.text;
     };
+    for (const question of [
+      "Hi, can you confirm what time my Glow Reset facial is currently booked for?",
+      "What time do you have me down for?",
+      "Could you confirm the date and time of my appointment?",
+      "Remind me when I’m coming in",
+      "When am I scheduled?",
+      "When is my Glow Reset facial?",
+      "What time should I be there?"
+    ]) {
+      assert.match(await say(question), /clinic confirmed.*December 18, 2026 at 2:00 PM/i, question);
+      assert.equal(f.cases.size, 2);
+    }
     assert.match(await say("Thanks! Can I do one final rebooking please? Change to 1 pm Friday dec 18"),
       /December 18, 2026 at 1 pm.*current time stays booked/i);
     const request = [...f.cases.values()].at(-1);
@@ -2666,12 +2678,24 @@ test("Messenger can reschedule a rescheduled visit and verifies a reported phone
     assert.equal(request.details.patientName, "Alex Example");
     const phone = "Ok, I called and they said they would rescheduled to 13.00 friday 18 dec";
     await say("Can i call instead? What is your number?");
-    assert.match(await say(phone), /already has the request.*pending confirmation/i);
+    assert.match(await say(phone + ", can you confirm?"), /already has the request.*pending confirmation/i);
+    const pending = await say("What time is my appointment booked for?");
+    assert.match(pending, /at 2:00 PM.*requested change.*at 1 pm/i);
     assert.equal(f.cases.size, 3);
     at("2026-12-18T05:00:00Z");
-    assert.match(await say(phone), /Eden Calendar shows.*1:00 PM/i);
+    for (const report of [
+      phone,
+      "I spoke with the clinic and they said they moved it to 13.00 on Friday 18 Dec. Is that what you see now?",
+      "I called and they confirmed they moved it to 1 pm Friday Dec 18 — could you verify it?",
+      "I rang the clinic and they said they moved it to 1:00 PM on Friday, Dec 18, correct?"
+    ]) {
+      assert.match(await say(report), /Eden Calendar shows.*1:00 PM/i);
+    }
+    const confirmed = await say("When am I booked?");
+    assert.match(confirmed, /confirmed.*1:00 PM/i);
+    assert.doesNotMatch(confirmed, /pending|still needs/i);
     assert.equal(f.cases.size, 3);
-    assert.match(await say("I spoke with the clinic and they confirmed they moved it to 14.30 on Friday 18 Dec"),
+    assert.match(await say("I spoke with the clinic and they confirmed they moved it to 14.30 on Friday 18 Dec. Is that on your calendar?"),
       /asked the clinic team to verify.*14:30/i);
     const verification = [...f.cases.values()].at(-1);
     assert.equal(verification.details.relatedRequestKey, booking.event_key);
