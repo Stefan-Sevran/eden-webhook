@@ -1134,9 +1134,11 @@ test("automatic Messenger delivery sends a versioned attendance button and skips
   let isCurrent = true;
   const results = [];
   let kind = "confirmation";
+  const bookingKey = "abcdef123456" + "0".repeat(52);
+  const revision = "2026-11-05T12:00:00.000Z";
   f.ledger.claimMessengerDelivery = async () => ({
     account_id: accountId, location_id: locationId, page_id: pageId, sender_id: sender,
-    event_key: "abcdef123456" + "0".repeat(52), version: 1794429002000,
+    event_key: bookingKey, revision, version: 1794429002000,
     kind, service: "Braces", appointment_at: "2026-11-09T07:00:00Z", timezone: "Asia/Manila"
   });
   f.ledger.messengerDeliveryStillDue = async () => isCurrent;
@@ -1147,6 +1149,12 @@ test("automatic Messenger delivery sends a versioned attendance button and skips
   });
   const enabledSince = "2026-11-05T00:00:00Z";
   await messenger.deliverAppointment(locationId, enabledSince);
+  f.cases.set(bookingKey, {event_key: bookingKey, account_id: accountId, location_id: locationId,
+    details: {pageId, senderId: sender}});
+  f.touch({action: "booked", recorded_action: "rescheduled", created_at: revision});
+  await messenger.deliverAppointment(locationId, enabledSince);
+  assert.match(f.sends.pop().message.text, /Braces has been rescheduled to Monday, November 9.*3:00 PM.*See you then!/);
+  assert.equal(results.pop(), "sent");
   kind = "reminder_2h";
   await messenger.deliverAppointment(locationId, enabledSince);
   kind = "feedback";
@@ -2249,7 +2257,8 @@ test("keeps a corrected morning time and the active intake through an older appo
 });
 
 test("Harborlight replay separates walk-ins, checks the revised Monday, and accepts natural consent", async () => {
-  for (const consent of ["Yep please", "Yep, please!", "Yes for chrissake i said yes, let us book", "Heck yeah!"]) {
+  for (const consent of ["Yep please", "Yep, please!", "Yes for chrissake i said yes, let us book", "Heck yeah!",
+    "yess", "I said yes already 😉", "? of course"]) {
     const f = fixture(null, null, () => ({ intent: "booking", service: "cleaning", requestedDay: "Monday",
       requestedClock: "6 pm", replyLanguage: "en", reply: "You can drop by at 4!" }));
     f.route.status = "connected";
@@ -2295,7 +2304,7 @@ test("Harborlight replay separates walk-ins, checks the revised Monday, and acce
       assert.match(await say("Heck yeah?"), /Want me to go ahead and check/);
       assert.deepEqual(attempts, []);
       assert.equal(f.cases.size, 0);
-      assert.match(await say(consent), /You’re booked.*4:00 PM/);
+      assert.match(await say(consent), /You’re booked.*4:00 PM.*See you then! 🙂/);
       assert.deepEqual(attempts, ["2026-12-14T16:00:00"]);
     } finally {
       clock.now = timestamp + 1000;
@@ -2703,6 +2712,52 @@ test("Messenger can reschedule a rescheduled visit and verifies a reported phone
     assert.equal(f.cases.size, 4);
     assert.equal((await f.ledger.messengerCase(f.route, booking.event_key, pageId, sender)).staffAction.appointment_at,
       "2026-12-18T05:00:00Z");
+    assert.equal(f.modelInputs.length, 0);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
+test("Isla combines walk-in FAQs and handles reactions and an informal request to move a booked visit", async () => {
+  const f = fixture(null, null, () => { throw Error("These turns should use verified facts or booking context"); });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {services:"Skin consultation: ₱800\nLaser hair removal: From ₱1,200",
+    hours:"Monday to Saturday, 10:00 AM to 6:00 PM. Closed Sunday.", bookingMode:"requests",
+    bookingRules:"Demo reception number: +1 202-555-0142. Non-working test number."};
+  const make = () => f.make({pages:new Map([[pageId, {...page, selfService:true}]])});
+  try {
+    clock.now = Date.parse("2026-12-17T07:30:00Z");
+    let turn = 0;
+    const say = async text => {
+      await make().processPayload(payload("isla-mixed-" + turn++, text, ++clock.now));
+      return f.sends.at(-1).message.text;
+    };
+    assert.match(await say("Hi what services do you got? Opening hours? Can I walkin?"),
+      /Skin consultation.*laser hair removal.*10:00 AM to 6:00 PM.*check walk-in availability/i);
+    assert.match(await say("Ok i can order a skin consultation. Or is walkin better?"),
+      /For skin consultation, an appointment is the safer choice/i);
+    assert.match(await say("No walkin at all?"), /The clinic can confirm whether they’re taking walk-ins/i);
+    assert.match(await say("Oh! Btw, can i call you on phone to check walkin?"), /1 202-555-0142.*non-working test/i);
+    assert.equal(f.cases.size, 0);
+    const booking = {event_key:"isla-visit", account_id:accountId, location_id:locationId, kind:"booking.requested",
+      details:{pageId, senderId:sender, service:"Skin consultation", patientName:"Alex Example",
+        requestedTime:"Saturday, December 19, 2026 at 2:00 PM"}};
+    f.cases.set(booking.event_key, booking);
+    f.touch({action:"booked", recorded_action:"booked", appointment_at:"2026-12-19T06:00:00Z"});
+    const thread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+    f.turns.set("isla-booked-turn", {state:"sent", received_at:new Date(++clock.now).toISOString(),
+      conversation_key:thread, case_key:booking.event_key, draft:{intent:"booking", reply:"Your appointment is booked."}});
+    assert.match(await say("🙂"), /🙂/);
+    assert.match(await say("😞"), /Sorry.*What can I help/);
+    assert.match(await say("Oh dank! I must change time, sorry."), /What new date and time.*current appointment stays/i);
+    assert.equal(f.cases.size, 1);
+    assert.match(await say("3 pm"), /December 19, 2026 at 3 pm.*clinic team/i);
+    const change = [...f.cases.values()].at(-1);
+    assert.equal(change.details.relatedRequestKey, booking.event_key);
+    f.touch({action:"booked", recorded_action:"rescheduled", appointment_at:"2026-12-19T07:00:00Z"});
+    assert.match(await say("Epic! Thanks"), /welcome.*See you then/i);
+    assert.equal(f.cases.size, 2);
     assert.equal(f.modelInputs.length, 0);
   } finally {
     clock.now = timestamp + 1000;
