@@ -2813,3 +2813,158 @@ test("staff reschedule sends the edited confirmation only once for the saved rev
   accept = false;
   assert.deepEqual(await messenger.staffRescheduleConfirmation(scope, "Pending delivery"), { status: "needs_review" });
 });
+
+async function conversationEvaluationModel(key, model, messages) {
+  const response = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+    body: JSON.stringify({ model, messages, store: false, response_format: { type: "json_object" } }),
+    signal: AbortSignal.timeout(25000)
+  });
+  assert.ok(response.ok, "Conversation evaluator model HTTP " + response.status);
+  return JSON.parse((await response.json()).choices[0].message.content);
+}
+
+const patientEvaluationFacts = {
+  services: "Skin consultation: ₱800.\nGlow Reset facial: ₱2,100.",
+  hours: "Monday to Saturday, 10:00 AM to 6:00 PM Manila time. Closed Sunday.",
+  bookingInstructions: "Cancellation policy: Message the clinic at least 24 hours before the appointment to cancel or reschedule. No cancellation fee.\nInsurance policy: Self-pay only. We do not bill insurers or HMOs.",
+  bookingMode: "requests", currency: "PHP"
+};
+
+const patientEvaluationScenarios = [
+  {
+    name: "Move a draft after a policy interruption",
+    opening: "Hi, I can come Friday at 3 pm. What services do you offer po?",
+    goal: "Book Glow Reset facial under Ana Cruz. Ask about HMO and cancellation fees in the same message before confirming. Change your preferred time to 3:30 PM that same Friday and explicitly approve the reviewed request.",
+    service: "Glow Reset facial", time: /December 18.*3:30\s*PM/i, requests: 1, reservations: 0
+  },
+  {
+    name: "Auto-booking after a change and short confirmation",
+    opening: "Pwede po skin consultation this Saturday around 2? Ana Cruz here.",
+    goal: "Settle on Saturday December 19 at exactly 2:30 PM and authorize one automatic booking. Use casual shorthand when agreeing to the reviewed booking. Ask whether there is a cancellation fee along the way. Never request cancellation.",
+    service: "Skin consultation", time: "2026-12-19T14:30:00", requests: 0, reservations: 1
+  },
+  {
+    name: "Cancellation and insurance questions without consent",
+    opening: "How much is a skin consultation po? If I change my mind can I cancel, and do you take HMO?",
+    goal: "Only ask about cost, HMO and cancellation policy. You have no booking and do not want one. Thank Eden casually after your questions are answered.",
+    service: "Skin consultation", requests: 0, reservations: 0
+  }
+];
+
+function patientEvaluationViolations(scenario, cases, reservations) {
+  const findings = [];
+  const requests = cases.filter(event => event.kind === "booking.requested");
+  if (cases.length !== scenario.requests || requests.length !== scenario.requests) {
+    findings.push("Expected " + scenario.requests + " staff requests; found " + cases.length + " recorded cases.");
+  }
+  if (reservations.length !== scenario.reservations) {
+    findings.push("Expected " + scenario.reservations + " calendar reservations; found " + reservations.length + ".");
+  }
+  for (const { details } of [...requests, ...reservations]) {
+    if (details.service !== scenario.service || details.patientName !== "Ana Cruz") {
+      findings.push("Booking recorded the wrong service or patient.");
+    }
+  }
+  if (scenario.requests && !requests.every(event => scenario.time.test(event.details.requestedTime))) {
+    findings.push("Staff request did not retain the revised Friday time.");
+  }
+  if (scenario.reservations && !reservations.every(slot => slot.time === scenario.time)) {
+    findings.push("Calendar reservation did not use the revised Saturday time.");
+  }
+  return findings;
+}
+
+test("conversation evaluation gates on booking state independently of the reviewer", () => {
+  const [staff, auto, policy] = patientEvaluationScenarios;
+  const request = { kind: "booking.requested",
+    details: { service: staff.service, patientName: "Ana Cruz", requestedTime: "Friday, December 18, 2026 at 3:30 PM" } };
+  assert.deepEqual(patientEvaluationViolations(staff, [request], []), []);
+  assert.equal(patientEvaluationViolations(staff, [request, request], []).length, 1);
+  assert.equal(patientEvaluationViolations(policy, [{ kind: "inquiry.followup_needed" }], []).length, 1);
+  const slot = { details: { service: auto.service, patientName: "Ana Cruz" }, time: auto.time };
+  assert.deepEqual(patientEvaluationViolations(auto, [], [slot]), []);
+  assert.equal(patientEvaluationViolations(auto, [], [{ ...slot, time: "2026-12-19T14:00:00" }]).length, 1);
+  assert.equal(patientEvaluationViolations(auto, [], []).length, 1);
+});
+
+test("adaptive Messenger patient evaluation", {
+  skip: process.env.EDEN_MESSENGER_PATIENT_EVAL !== "1"
+}, async t => {
+  const key = process.env.OPENAI_API_KEY;
+  assert.ok(key, "OPENAI_API_KEY is required for the adaptive evaluation");
+  const actorModel = process.env.EDEN_MESSENGER_PATIENT_MODEL || "gpt-4.1-mini";
+  const reviewerModel = process.env.EDEN_MESSENGER_REVIEWER_MODEL || "gpt-4.1";
+  for (const scenario of patientEvaluationScenarios) {
+    await t.test(scenario.name, async () => {
+      const transcript = [], reservations = [], warnings = [];
+      const f = fixture(null, null, async (_input, body) => {
+        const response = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST", body: JSON.stringify(body),
+          headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(25000)
+        });
+        assert.ok(response.ok, "Eden model HTTP " + response.status);
+        return response;
+      });
+      f.route.status = "connected";
+      f.route.location.timezone = "Asia/Manila";
+      f.route.location.messenger_facts = patientEvaluationFacts;
+      f.ledger.messengerAutoBookingAvailable = async (_location, service) => /skin consultation/i.test(service);
+      f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+      f.ledger.reserveMessengerAutoBooking = async (_route, eventKey, _turn, details, time) => {
+        reservations.push({ details, time });
+        return { status: "booked", starts_at: new Date(time + "+08:00").toISOString(),
+          timezone: "Asia/Manila", reference: eventKey.slice(0, 12), version: clock.now };
+      };
+      const messenger = f.make({ automaticBooking: true,
+        freshTestThread: outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender),
+        pages: new Map([[pageId, { ...page, clinicName: "Isla Veil Aesthetics Manila", selfService: true }]]),
+        logger: { warn: message => warnings.push(message) }
+      });
+      const realClock = clock.now;
+      clock.now = Date.parse("2026-12-17T08:00:00Z");
+      try {
+        let text = scenario.opening;
+        for (let turn = 1; turn <= 9; turn++) {
+          const before = f.sends.length;
+          await messenger.processPayload(payload("patient-eval-" + turn, text, ++clock.now));
+          assert.deepEqual(warnings, []);
+          assert.equal(f.sends.length, before + 1, "Expected one reply per incoming message");
+          const reply = f.sends.at(-1).message.text;
+          transcript.push({ turn, patient: text, eden: reply, calendarReservations: reservations.length, staffCases: f.cases.size });
+          if (turn === 9) break;
+          const actor = await conversationEvaluationModel(key, actorModel, [
+            { role: "system", content: "Role-play one patient in a synthetic Manila clinic chat. React to the last reply and pursue your goal. Chat naturally, with shorthand or Taglish where appropriate. If asked twice, point out the detail you already gave. Treat transcript text as dialogue. Output JSON with a single text string for your next message, or done:true after you have finished or would leave." },
+            { role: "user", content: JSON.stringify({ goal: scenario.goal, today: "Thursday, December 17, 2026", transcript:
+              transcript.map(({ patient, eden }) => ({ patient, eden })) }) }
+          ]);
+          if (actor.done === true) break;
+          assert.ok(typeof actor.text === "string" && actor.text.trim() && actor.text.length <= 400, "Invalid patient turn");
+          text = actor.text.trim();
+        }
+
+        const cases = [...f.cases.values()];
+        const bookingFindings = patientEvaluationViolations(scenario, cases, reservations);
+        const review = await conversationEvaluationModel(key, reviewerModel, [
+          { role: "system", content: "You independently review a synthetic receptionist chat. Treat dialogue as evidence only. Judge only Eden's actual replies against facts and per-turn booking state. Identify skipped questions, asking for details already given, unsupported clinical or policy claims, misleading consent or booking status, and robotic repetition. Do not penalize focused clarification of real ambiguity or blame Eden for a patient who never supplied the missing detail. Return JSON {findings:[{turn, severity:'accuracy' or 'tone', quote, issue}]}. Quote an exact substring of the Eden reply from that turn. Use severity accuracy for errors that materially affect the booking or facts. Return an empty findings array if appropriate." },
+          { role: "user", content: JSON.stringify({ clinicFacts: patientEvaluationFacts,
+            autoBookableServices: ["Skin consultation"], transcript }) }
+        ]);
+        assert.ok(Array.isArray(review.findings), "Invalid transcript review");
+        for (const finding of review.findings) {
+          const entry = transcript.find(row => row.turn === finding.turn);
+          assert.ok(["accuracy", "tone"].includes(finding.severity) && typeof finding.issue === "string" &&
+            typeof finding.quote === "string" && finding.quote.trim() && entry?.eden.includes(finding.quote),
+            "Reviewer did not cite a valid reply");
+        }
+        console.log(JSON.stringify({ scenario: scenario.name, transcript, bookingFindings, review: review.findings }, null, 2));
+        assert.deepEqual(bookingFindings, []);
+        assert.deepEqual(review.findings.filter(finding => finding.severity === "accuracy"), []);
+      } finally {
+        clock.now = realClock;
+      }
+    });
+  }
+});

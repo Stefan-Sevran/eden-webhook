@@ -1,0 +1,37 @@
+name: Messenger patient evaluation
+
+on:
+  push:
+    branches:
+      - codex/messenger-conversation-qa
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  messenger-patient-evaluation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run Messenger regression suite
+        run: node --test test/clinic-messenger.test.js
+      - name: Run adaptive patient conversations and review
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          EDEN_MESSENGER_PATIENT_EVAL: '1'
+        run: |
+          set -o pipefail
+          node --test --test-name-pattern='adaptive Messenger patient evaluation' test/clinic-messenger.test.js | tee messenger-patient-evaluation.log
+      - name: Save synthetic transcripts and findings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: messenger-patient-evaluation
+          path: messenger-patient-evaluation.log
+          if-no-files-found: ignore
+          retention-days: 14
