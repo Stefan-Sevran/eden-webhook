@@ -2913,9 +2913,17 @@ test("adaptive Messenger patient evaluation", {
       f.route.location.messenger_facts = patientEvaluationFacts;
       f.ledger.messengerAutoBookingAvailable = async (_location, service) => /skin consultation/i.test(service);
       f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+      const bookedCases = new Map();
+      const lookupCase = f.ledger.messengerCase.bind(f.ledger);
+      f.ledger.messengerCase = (route, eventKey, page, visitor) =>
+        bookedCases.get(eventKey) || lookupCase(route, eventKey, page, visitor);
       f.ledger.reserveMessengerAutoBooking = async (_route, eventKey, _turn, details, time) => {
         reservations.push({ details, time });
-        return { status: "booked", starts_at: new Date(time + "+08:00").toISOString(),
+        const starts = new Date(time + "+08:00").toISOString();
+        bookedCases.set(eventKey, { event_key: eventKey, account_id: accountId, location_id: locationId,
+          kind: "booking.requested", occurred_at: new Date(clock.now).toISOString(), details,
+          staffAction: { action: "booked", appointment_at: starts } });
+        return { status: "booked", starts_at: starts,
           timezone: "Asia/Manila", reference: eventKey.slice(0, 12), version: clock.now };
       };
       const messenger = f.make({ automaticBooking: true,
@@ -3044,6 +3052,70 @@ test("reviewed Messenger bookings accept explicit staff and Taglish approval exa
           assert.match(request.details.requestedTime, /December 19.*2:30 PM/i);
           assert.match(f.sends.at(-1).message.text, /request sent/i);
         }
+      } finally {
+        clock.now = realClock;
+      }
+    });
+  }
+});
+
+test("one policy turn answers the saved service price, cancellation, and HMO", async () => {
+  const f = fixture();
+  f.route.status = "connected";
+  f.route.location.messenger_facts = patientEvaluationFacts;
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  for (const [index, question] of [
+    "How much is a skin consultation po? If I change my mind can I cancel, and do you take HMO?",
+    "Could you please tell me the exact cost for a skin consultation? Do you accept HMO, and what are your cancellation fees?"
+  ].entries()) {
+    await messenger.processPayload(payload("mixed-facts-" + index, question, timestamp + index));
+    assert.match(f.sends.at(-1).message.text, /₱800.*24 hours.*no cancellation fee.*HMOs/i);
+    assert.equal(f.cases.size, 0);
+  }
+  await messenger.processPayload(payload("notice-not-price", "How much notice to cancel a skin consultation? Do you take HMO?", timestamp + 3));
+  assert.doesNotMatch(f.sends.at(-1).message.text, /₱800/);
+  assert.equal(f.modelInputs.length, 0);
+});
+
+test("Messenger retains an introduced name through policy questions and acknowledges a confirmed visit", async t => {
+  for (const introduction of ["Ana Cruz here.", "Name is Ana Cruz.", "Ana Cruz po."]) {
+    await t.test(introduction, async () => {
+      const f = fixture(null, null, () => ({ intent: "booking", service: "Skin consultation", reply: "I can help." }));
+      f.route.status = "connected";
+      f.route.location.timezone = "Asia/Manila";
+      f.route.location.messenger_facts = patientEvaluationFacts;
+      const writes = [];
+      f.ledger.messengerAutoBookingAvailable = async () => true;
+      f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+      f.ledger.reserveMessengerAutoBooking = async (_route, key, _turn, details, time) => {
+        const starts = "2026-12-19T06:30:00Z";
+        writes.push({ details, time });
+        f.cases.set(key, { event_key: key, account_id: accountId, location_id: locationId, kind: "booking.requested",
+          occurred_at: new Date(clock.now).toISOString(), details });
+        f.touch({ action: "booked", appointment_at: starts });
+        return { status: "booked", starts_at: starts, timezone: "Asia/Manila", reference: key.slice(0, 12), version: clock.now };
+      };
+      const messenger = f.make({ automaticBooking: true,
+        freshTestThread: outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender),
+        pages: new Map([[pageId, { ...page, selfService: true }]]) });
+      const realClock = clock.now;
+      clock.now = Date.parse("2026-12-17T08:00:00Z");
+      let index = 0;
+      async function say(text) {
+        await messenger.processPayload(payload("remember-name-" + index++, text, ++clock.now));
+        return f.sends.at(-1).message.text;
+      }
+      try {
+        const review = await say("I want to book a skin consultation on Saturday at 2:30 PM. " + introduction + " Do you charge cancellation fees?");
+        assert.match(review, /no cancellation fee.*2:30 PM.*Ana Cruz.*book that time/i);
+        assert.equal(writes.length, 0);
+        assert.match(await say("Yes, please book that slot. Thanks!"), /booked.*2:30 PM/i);
+        assert.equal(writes.length, 1);
+        assert.equal(writes[0].details.patientName, "Ana Cruz");
+        assert.equal(await say("Great, thanks! See you this Saturday at 2:30 PM."), "See you then! 🙂");
+        assert.match(await say("See you Saturday at 3:30 PM."), /I have your appointment.*2:30 PM/i);
+        assert.equal(writes.length, 1);
+        assert.equal(f.cases.size, 1);
       } finally {
         clock.now = realClock;
       }

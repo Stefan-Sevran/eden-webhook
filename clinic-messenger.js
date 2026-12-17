@@ -429,12 +429,21 @@ function firstPatientName({ patientName, bookingFor } = {}) {
 }
 
 function statedPatientName(text, bookingFor) {
-  const prefix = bookingFor
-    ? "(?:for (?:my|our) " + bookingFor + "(?:[’']s name is|,? named|,)?|(?:her|his|their) name is)"
-    : "my name is";
   const word = "[\\p{L}\\p{M}][\\p{L}\\p{M}’'-]*";
-  const name = text.match(new RegExp("\\b" + prefix + "\\s+(" + word + "(?: +" + word + "){1,5})(?=[,.!?]|$)", "iu"))?.[1];
-  if (!name || name.length > 80 || /\b(?:at|from|for|today|tomorrow|next|please|can|who|with|yes|no)\b/i.test(name)) return "";
+  const full = "(" + word + "(?: +" + word + "){1,5})";
+  const clause = "(?:^|[.!?,;]\\s*)";
+  const prefix = bookingFor
+    ? "\\b(?:for (?:my|our) " + bookingFor + "(?:[’']s name is|,? named|,)?|(?:her|his|their) name is)\\s+"
+    : "(?:\\bmy (?:full )?name is\\s+|\\bfor myself,\\s*|" + clause + "(?:full )?name(?:\\s+is|\\s*:)\\s*)";
+  const named = new RegExp(prefix + full + "(?=[,.!?;]|$)", "iu").exec(text)?.[1];
+  const introduction = !bookingFor && new RegExp(clause + full + "\\s+(?:here|po)(?=[,.!?;]|$)", "iu")
+    .exec(text)?.[1];
+  const casualName = introduction && /^\p{Lu}/u.test(introduction) &&
+    !/\b(?:how|what|which|when|where|clinic|doctor|consultation|appointment|service|treatment|cleaning|facial|laser|available)\b/i.test(introduction);
+  const name = (named || (casualName ? introduction : "")).replace(/\s+po$/i, "");
+  if (!fullPatientName(name) || /\b(?:at|from|for|today|tomorrow|next|please|can|who|with|yes|no|thanks|thank|book|am|pm|here|salamat)\b/i.test(name) ||
+      /^(?:hi|hello|hey|i|we|you|he|she|they|this|that|ok(?:ay)?|see)\b/i.test(name) ||
+      [...name.matchAll(dayMention)].length) return "";
   return name;
 }
 
@@ -704,7 +713,7 @@ function savedClinicPhone(facts) {
   return { number: matches[0][2], demo: matches.some(([, label]) => Boolean(label)) };
 }
 
-const asksCancellationPolicy = /\b(?:can|could|may|would)\s+(?:i|we)\s+(?:still\s+)?(?:cancel|reschedule)\b|\b(?:cancellation|rescheduling)\s+(?:policy|fee|notice)\b|\bwhat happens if (?:i|we) (?:cancel|reschedule|change my mind)\b/i;
+const asksCancellationPolicy = /\b(?:can|could|may|would)\s+(?:i|we)\s+(?:still\s+)?(?:cancel|reschedule)\b|\b(?:cancellation|rescheduling)\s+(?:policy|fees?|notice)\b|\bwhat happens if (?:i|we) (?:cancel|reschedule|change my mind)\b/i;
 const asksInsurancePolicy = /\b(?:insurance|hmos?)\b.{0,45}\b(?:accepted|accept|cover(?:ed|age)?|take|policy)\b|\b(?:accept|take|use|which|any|in-network)\b.{0,45}\b(?:insurance|hmos?)\b/i;
 
 function savedPolicy(facts, label) {
@@ -896,6 +905,24 @@ function savedPriceReply(message, facts) {
   const [{ label, details }] = matches;
   if (!/(?:[₱฿€£$]\s*|\b(?:PHP|THB|USD)\s*)\d|\b\d[\d,.]*\s+(?:pesos?|baht|dollars?)\b/i.test(details)) return "";
   return label + ": " + details.trim().replace(/[.!?]*$/, ".");
+}
+
+function pricesAskedWithPolicy(message, facts, currentService) {
+  const services = typeof facts?.services === "string"
+    ? facts.services.split(/\r?\n/).map(approvedServiceName).filter(Boolean) : [];
+  const prices = new Set();
+  for (const clause of message.split(/[?!]|\.(?=\s+[A-Z])|[,;]?\s+(?:and|also)\s+(?=(?:can|could|if|do|does|what|how)\b)/i)) {
+    if (!/\b(?:how much|(?:price|cost|fees?)\s+(?:for|of)|(?:consultation|treatment|session|visit) (?:price|cost|fee))\b/i.test(clause) ||
+        /\b(?:(?:cancellation|rescheduling|late|no-show|deposit) (?:fees?|cost)|to (?:cancel|reschedule)|notice)\b/i.test(clause)) continue;
+    const mentioned = services.filter(service => mentionsService(clause, service));
+    const selected = mentioned.length ? mentioned : currentService && /\b(?:it|that|the service|the consultation)\b/i.test(clause)
+      ? [currentService] : [];
+    for (const service of selected) {
+      const quote = savedPriceReply("How much for " + service + "?", facts);
+      if (quote) prices.add(quote);
+    }
+  }
+  return [...prices];
 }
 
 function requestedBookingService(message) {
@@ -1264,6 +1291,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           !previous.awaitingTimeChoice && fullPatientName(previous.patientName) &&
           staffSendQuestion.test(previous.reply || "")));
     const message = acceptsWithThanks ? "yes" : visitorMessage;
+    if (needsReview && !submitted && previous?.bookingActive && !previous.patientName && !familyBooking.test(message)) {
+      const patientName = statedPatientName(message, previous.bookingFor);
+      if (patientName) previous = { ...previous, patientName };
+    }
     const correctedTime = message.replace(/^(?:(?:oh|ah|no|sorry|actually)[,\s]+)?(?:i meant|i said|make it|change it to|move it to|it should be)[,\s]+/i, "");
     if (needsReview && (warmEmoji.test(message) || upsetEmoji.test(message))) {
       const booked = ["booked", "rescheduled", "restored"].includes(staffActionOf(submitted));
@@ -1271,6 +1302,19 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         ? "Sorry this has been frustrating. What can I help sort out?"
         : booked ? "See you then! 🙂" : "🙂";
       return { ...previous, intent: "answer", reply };
+    }
+    const visitClosing = /^(?:(?:great|awesome|perfect|ok(?:ay)?|thanks(?: so much)?|thank you|salamat)[,.!\s]+)*see you(?: (?:then|soon)| (?:this |on )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?: at [\d:. ]+(?:a\.?m\.?|p\.?m\.?))?)?[.!\s]*$/i;
+    if (needsReview && !previous?.bookingActive && visitClosing.test(message) && submitted?.kind === "booking.requested" &&
+        ["booked", "rescheduled", "restored"].includes(staffActionOf(submitted))) {
+      const day = [...message.matchAll(dayMention)][0]?.[1];
+      const clock = clockMention.exec(message)?.[0];
+      const savedDay = savedRequestDay(submitted, timeZone, received);
+      const savedClock = savedRequestClock(submitted, timeZone);
+      if (savedDay && savedClock && ((day && concreteChangeDay(day, timeZone, received) !== savedDay) ||
+          (clock && clockMinutes(clock) !== clockMinutes(savedClock)))) {
+        return { intent: "answer", reply: "I have your appointment for " + savedDay + " at " + savedClock + "." };
+      }
+      return { intent: "answer", reply: "See you then! 🙂" };
     }
     if (needsReview && thanksAcknowledgment.test(message)) {
       const replies = { en: "You’re welcome.", ceb: "Walay sapayan.", tl: "Walang anuman." };
@@ -1351,44 +1395,6 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
       return { intent: "answer", discussingUrgentCare: true, reply };
     }
-    if (needsReview && !requestsPerson.test(message)) {
-      const reviewingBooking = previous?.pendingAction === "review_booking_request" && !submitted;
-      const asksAboutCondition = reviewingBooking &&
-        /\b(?:if|whether)\s+(?:i|we)\s+(?:can|could|may|would be able to)\s+(?:still\s+)?(?:cancel|reschedule)\b/i.test(message);
-      const asksPolicy = /\b(?:policy|fee|notice|if (?:i|we))\b/i.test(message);
-      const mentionsCancellation = asksAboutCondition || (asksCancellationPolicy.test(message) &&
-        (asksPolicy || (message.includes("?") && !clockMention.test(message) && ![...message.matchAll(dayMention)].length)));
-      const mentionsInsurance = asksInsurancePolicy.test(message);
-      const insurancePolicy = mentionsInsurance && savedPolicy(facts, "insurance policy");
-      if (mentionsCancellation || insurancePolicy) {
-        const cancellation = mentionsCancellation && (savedPolicy(facts, "cancellation policy") ||
-          "You can message the clinic here to ask about changing or cancelling a visit. The team can confirm any notice period or fee.");
-        const insurance = mentionsInsurance && (insurancePolicy ||
-          "The clinic team can confirm whether your insurance or HMO applies.");
-        const draftNote = mentionsCancellation && previous?.bookingActive && !submitted
-          ? reviewingBooking && !previous.awaitingTimeChoice
-            ? previous.autoBookingOffered
-              ? " Reply Yes to book your " + (previous.backupRequestedTime ? "first available choice." : "chosen time if it’s available.")
-              : " Reply Yes to send your request to the clinic for confirmation."
-            : " I’ll keep your current details here if you decide to continue."
-          : "";
-        return { ...previous, intent: "answer", reply: [cancellation, insurance].filter(Boolean).join(" ") + draftNote };
-      }
-    }
-    if (needsReview && (asksClinicNumber.test(message) || (walkInMention.test(message) && asksForWalkInCall.test(message))) &&
-        !requestsPerson.test(message)) {
-      const phone = savedClinicPhone(facts);
-      const pending = submitted?.kind === "booking.requested" && !staffActionOf(submitted);
-      const update = "Your request is still pending, and the clinic team will confirm here in Messenger.";
-      const reply = phone?.demo
-        ? "The demo reception number is " + phone.number + ". It’s a non-working test number. " +
-          (pending ? update : "For booking updates, reply here in Messenger.")
-        : phone ? "You can call the clinic at " + phone.number + "." + (pending ? " " + update : "")
-          : pending ? update : "You can reach the clinic team here in Messenger.";
-      return { ...previous, intent: "answer", reply };
-    }
-    const walkIn = needsReview && walkInReply(message, previous, facts, timeZone, received);
-    if (walkIn) return { ...previous, intent: "answer", ...walkIn };
     const lastSentence = text.trim().split(/(?<=[.!?])\s+/).at(-1);
     const englishQuestion = /^(?:which|what|when|where|how|why|do|does|is|are|can|could|will|would|should|may)\b/i.test(lastSentence) &&
       /\b(?:you|we|i|the|your|my|is|are|does|can)\b/i.test(lastSentence) &&
@@ -1406,7 +1412,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const backup = request.backupRequestedTime;
       const automatic = request.autoBookingOffered === true;
       const displayService = request.service.replace(/^\p{L}/u, initial => initial.toUpperCase());
-      const summary = displayService + " · " + request.requestedTime + " · " + patientName + ".";
+      const summary = displayService + " · " + request.requestedTime + " · " + patientName.replace(/[.]$/, "") + ".";
       const next = automatic ? (backup ? "Would you like me to book your first available choice?" : "Would you like me to book that time if it’s available?") :
         "Would you like me to send it to the clinic for confirmation?";
       const english = backup
@@ -1510,6 +1516,59 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { ...draft, intent: "answer", pendingAction: "booking_patient_name", replyLanguage: language,
         reply: acknowledgment + question };
     };
+    if (needsReview && !requestsPerson.test(message)) {
+      const reviewingBooking = previous?.pendingAction === "review_booking_request" && !submitted;
+      const asksAboutCondition = reviewingBooking &&
+        /\b(?:if|whether)\s+(?:i|we)\s+(?:can|could|may|would be able to)\s+(?:still\s+)?(?:cancel|reschedule)\b/i.test(message);
+      const asksPolicy = /\b(?:policy|fees?|notice|if (?:i|we))\b/i.test(message);
+      const mentionsCancellation = asksAboutCondition || (asksCancellationPolicy.test(message) &&
+        (asksPolicy || (message.includes("?") && !clockMention.test(message) && ![...message.matchAll(dayMention)].length)));
+      const mentionsInsurance = asksInsurancePolicy.test(message);
+      const insurancePolicy = mentionsInsurance && savedPolicy(facts, "insurance policy");
+      if (mentionsCancellation || insurancePolicy) {
+        const cancellation = mentionsCancellation && (savedPolicy(facts, "cancellation policy") ||
+          "You can message the clinic here to ask about changing or cancelling a visit. The team can confirm any notice period or fee.");
+        const insurance = mentionsInsurance && (insurancePolicy ||
+          "The clinic team can confirm whether your insurance or HMO applies.");
+        const prices = pricesAskedWithPolicy(message, facts, previous?.service);
+        const answers = [...prices, cancellation, insurance].filter(Boolean).join(" ");
+        if (!submitted && directBookingRequest.test(message) && !onlyAsking && !familyBooking.test(message)) {
+          const service = approvedBookingService(message, facts) ||
+            (previous?.service && mentionsService(message, previous.service) ? previous.service : "");
+          const clocks = [...message.matchAll(new RegExp(clockMention.source, "ig"))];
+          const preference = bookingPreference({ intent: "booking" }, message, previous, timeZone, received, true,
+            clocks.length === 1 ? { requestedClock: clocks[0][0].replace(/[.]$/, "") } : {});
+          if (service && preference.requestedDay && preference.requestedClock) {
+            const patientName = statedPatientName(message) || previous?.patientName;
+            const next = await finalizeIntake({ ...preference, bookingActive: true, service, patientName },
+              previous?.replyLanguage || "en");
+            return { ...next, reply: answers + " " + next.reply };
+          }
+        }
+        const draftNote = mentionsCancellation && previous?.bookingActive && !submitted
+          ? reviewingBooking && !previous.awaitingTimeChoice
+            ? previous.autoBookingOffered
+              ? " Reply Yes to book your " + (previous.backupRequestedTime ? "first available choice." : "chosen time if it’s available.")
+              : " Reply Yes to send your request to the clinic for confirmation."
+            : " I’ll keep your current details here if you decide to continue."
+          : "";
+        return { ...previous, intent: "answer", reply: answers + draftNote };
+      }
+    }
+    if (needsReview && (asksClinicNumber.test(message) || (walkInMention.test(message) && asksForWalkInCall.test(message))) &&
+        !requestsPerson.test(message)) {
+      const phone = savedClinicPhone(facts);
+      const pending = submitted?.kind === "booking.requested" && !staffActionOf(submitted);
+      const update = "Your request is still pending, and the clinic team will confirm here in Messenger.";
+      const reply = phone?.demo
+        ? "The demo reception number is " + phone.number + ". It’s a non-working test number. " +
+          (pending ? update : "For booking updates, reply here in Messenger.")
+        : phone ? "You can call the clinic at " + phone.number + "." + (pending ? " " + update : "")
+          : pending ? update : "You can reach the clinic team here in Messenger.";
+      return { ...previous, intent: "answer", reply };
+    }
+    const walkIn = needsReview && walkInReply(message, previous, facts, timeZone, received);
+    if (walkIn) return { ...previous, intent: "answer", ...walkIn };
     if (needsReview && !serviceQuestion && !requestsPerson.test(message)) {
       if (!previous?.bookingActive && !submitted && /^(?:book|make an appointment)[.!\s]*$/i.test(message)) {
         return { intent: "answer", bookingActive: true, pendingAction: "choose_booking_service",
