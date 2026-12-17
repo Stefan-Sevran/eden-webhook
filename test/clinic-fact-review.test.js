@@ -88,7 +88,7 @@ test("uses only the exact Maps listing and limits it to address and hours", asyn
 
 test("returns a partial review when the website provider fails", async () => {
   const listing = "https://www.google.com/maps?cid=24680";
-  const runner = createClinicFactReview({ openaiKey: "testing", fetchImpl: async (_url, options) => {
+  const runner = createClinicFactReview({ openaiKey: "testing", log: () => {}, fetchImpl: async (_url, options) => {
     const body = JSON.parse(options.body);
     if (!body.tools) return output({ findings: [{ id: 1, status: "agrees", note: "Same address." }] });
     if (JSON.parse(body.input).sourceUrl === listing) {
@@ -102,6 +102,21 @@ test("returns a partial review when the website provider fails", async () => {
   });
   assert.deepEqual(result.sources, [{ kind: "website", status: "unavailable" }, { kind: "maps", status: "found" }]);
   assert.equal(result.findings[0].status, "agrees");
+});
+
+test("retries a search capability rejection with the alternative model", async () => {
+  const page = "https://clinic.example.com/";
+  const models = [];
+  const runner = createClinicFactReview({ openaiKey: "testing", fetchImpl: async (_url, options) => {
+    const body = JSON.parse(options.body);
+    if (!body.tools) return output({ findings: [] });
+    models.push(body.model);
+    if (models.length === 1) return Response.json({ error: { code: "model_not_found" } }, { status: 404 });
+    return output({ evidence: [{ field: "hours", value: "9 am to 5 pm", sourceUrl: page }] }, [page]);
+  } });
+  const result = await runner.run({ locationId: "clinic-5", sources: { websiteUrl: page } });
+  assert.deepEqual(models, ["gpt-4.1-mini", "gpt-6.3-astra"]);
+  assert.equal(result.findings[0].field, "hours");
 });
 
 test("reviews require a source and cannot follow an unrelated short-link redirect", async () => {
