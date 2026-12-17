@@ -3517,6 +3517,7 @@ app.get("/clinic/public-config", (_req, res) => {
     messengerConnect: messengerConnect.enabled && messengerConnectPilot.pageId !== META_PAGE_ID ? {
       accountId: messengerConnectPilot.accountId, locationId: messengerConnectPilot.locationId
     } : null,
+    staffMessengerConfirmationAvailable: stagingMessengerSelfService && outcomeLedger.enabled,
     staffEmailAvailable: Boolean(outcomeLedger.enabled &&
       process.env.RESEND_API_KEY && process.env.RESEND_FROM_EMAIL)
   });
@@ -3545,6 +3546,28 @@ app.post("/clinic/messenger/choose-page", requireClinicUser, clinicRoute(messeng
 app.post("/clinic/messenger/activate", requireClinicUser, clinicRoute(messengerConnect.activate, { showMessengerSetupError: true }));
 app.post("/clinic/messenger/facts", requireClinicUser, clinicRoute(messengerConnect.saveFacts));
 app.post("/clinic/messenger/test", requireClinicUser, clinicRoute(messengerConnect.startTest));
+async function staffRescheduleConfirmation(req) {
+  const edit = req.method === "POST";
+  const { accountId, locationId, eventKey, revision, text } = (edit ? req.body : req.query) || {};
+  if (!stagingMessengerSelfService || !outcomeLedger.enabled) {
+    throw Object.assign(new Error("Messenger confirmation unavailable"), { status: 404 });
+  }
+  const message = typeof text === "string" ? text.trim() : "";
+  if (!isUuid(accountId) || !isUuid(locationId) || typeof eventKey !== "string" || !/^[a-f0-9]{64}$/.test(eventKey) ||
+      typeof revision !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(revision) ||
+      !Number.isFinite(Date.parse(revision)) || (edit && (!message || message.length > 1000))) {
+    throw Object.assign(new Error("Invalid Messenger confirmation"), { status: 400 });
+  }
+  const filter = new URLSearchParams({
+    select: "account_id", account_id: `eq.${accountId}`, user_id: `eq.${req.clinicUserId}`, limit: "1"
+  });
+  const [membership] = await clinicTenantApi.request(req.clinicToken, `clinic_memberships?${filter}`);
+  if (!membership) throw Object.assign(new Error("Clinic location unavailable"), { status: 403 });
+  return clinicMessenger.staffRescheduleConfirmation({ accountId, locationId, eventKey, revision }, edit ? message : undefined);
+}
+app.get("/clinic/messenger/reschedule-confirmation", requireClinicUser, clinicRoute(staffRescheduleConfirmation));
+app.post("/clinic/messenger/reschedule-confirmation", requireClinicUser, clinicRoute(staffRescheduleConfirmation));
 app.get("/clinic/comment-replies", requireClinicUser, clinicRoute(commentPilot.review));
 app.post("/clinic/comment-replies", requireClinicUser, clinicRoute(commentPilot.publish));
 

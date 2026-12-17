@@ -2440,11 +2440,16 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
   }
 
   const rescheduleLocation = process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION;
+  const autoRescheduleLocation = process.env.CLINIC_MESSENGER_AUTO_RESCHEDULE_LOCATION;
   const patientRescheduleEnabled = locationId => process.env.RENDER_SERVICE_NAME === "eden-webhook-staging" &&
-    isUuid(rescheduleLocation) && rescheduleLocation === locationId && Boolean(appSecret);
+    isUuid(locationId) && [rescheduleLocation, autoRescheduleLocation].includes(locationId) && Boolean(appSecret);
 
   function attendanceButton(reference, version) {
     return { content_type: "text", title: "I plan to attend", payload: "ATTEND " + reference + "-" + version };
+  }
+
+  function rescheduleButton(reference, version) {
+    return { content_type: "text", title: "Change time", payload: "RESCHEDULE " + reference + "-" + version };
   }
 
   function ratingButtons(reference, version) {
@@ -2529,6 +2534,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const result = await ledger.messengerPatientReschedule(route, pageId, senderId, input);
     const format = (value, options) => new Intl.DateTimeFormat("en-US", { timeZone: result.timezone, ...options })
       .format(new Date(value));
+    if (result.status === "unavailable" && route.location_id === autoRescheduleLocation && !open && !pick) return null;
     if (result.status === "options") {
       const until = String(now() + 15 * 60_000);
       const quickReplies = result.slots.map(slot => {
@@ -2806,9 +2812,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
                 ceb: "Kumpirmado ang imong " + draft.service + " sa " + slot + " (oras sa clinic).",
                 tl: "Kumpirmado ang " + draft.service + " mo sa " + slot + " (oras ng clinic)."
               };
+              const quickReplies = [attendanceButton(reservation.reference, reservation.version)];
+              if (route.location_id === autoRescheduleLocation && patientRescheduleEnabled(route.location_id)) {
+                quickReplies.push(rescheduleButton(reservation.reference, reservation.version));
+              }
               draft = { ...draft, automaticBookingConfirmed: true, bookingActive: false, awaitingBackup: false,
-                reply: replies[draft.replyLanguage] || replies.en,
-                quickReplies: [attendanceButton(reservation.reference, reservation.version)] };
+                reply: replies[draft.replyLanguage] || replies.en, quickReplies };
             } else if (reservation.status === "unavailable") {
               draft.reply = "I couldn’t reserve a time from your choices. " + draft.reply;
             } else if (reservation.status === "changed") {
@@ -2995,6 +3004,43 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     if (results.some(result => result.status === "rejected")) throw Error("Clinic Messenger processing failed");
   }
 
+  async function staffRescheduleConfirmation(scope, messageText) {
+    const { status, job } = await ledger.staffMessengerConfirmation(scope);
+    if (status !== "ready" || messageText === undefined) return { status };
+
+    const page = await resolveSelfServicePage?.(job.page_id);
+    if (page?.accountId !== scope.accountId || page?.locationId !== scope.locationId) return { status: "unavailable" };
+    const route = await ledger.messengerLocation(job.page_id, page);
+    if (route?.status !== "connected" || route.account_id !== scope.accountId ||
+        route.location_id !== scope.locationId) return { status: "unavailable" };
+    const pageToken = await getStoredPageToken?.(job.page_id, { ...route, selfService: true });
+    if (!pageToken) return { status: "unavailable" };
+    const existing = await ledger.claimStaffMessengerConfirmation(job);
+    if (existing) return { status: existing };
+
+    let resultStatus = "needs_review";
+    try {
+      if (!await ledger.messengerDeliveryStillDue(job, job.revision)) {
+        resultStatus = "skipped";
+      } else {
+        const confirmation = await graph(job.page_id + "/messages", { pageToken }, {
+          recipient: { id: job.sender_id }, messaging_type: "UPDATE",
+          message: { text: messageText }
+        });
+        if (confirmation.message_id) resultStatus = "sent";
+      }
+    } catch {
+      logger.warn("Staff Messenger reschedule confirmation requires review");
+    } finally {
+      try {
+        await ledger.resolveMessengerDelivery(job, resultStatus);
+      } catch {
+        logger.warn("Could not record staff Messenger reschedule delivery");
+      }
+    }
+    return { status: resultStatus };
+  }
+
   async function deliverAppointment(locationId, enabledSince) {
     const job = reminderChannels.length ? await ledger.claimMessengerDelivery(locationId, enabledSince, reminderChannels) :
       await ledger.claimMessengerDelivery(locationId, enabledSince);
@@ -3057,10 +3103,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         const options = await ledger.messengerPatientReschedule(route, job.page_id, job.sender_id, {
           reference: job.event_key.slice(0, 12), version: job.version
         }).catch(() => null);
-        if (options?.status === "options") message.quick_replies.push({
-          content_type: "text", title: "Change time",
-          payload: "RESCHEDULE " + job.event_key.slice(0, 12) + "-" + job.version
-        });
+        if (options?.status === "options") message.quick_replies.push(rescheduleButton(job.event_key.slice(0, 12), job.version));
       }
       if (!await ledger.messengerDeliveryStillDue(job, enabledSince)) {
         state = "skipped";
@@ -3112,7 +3155,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     setImmediate(tick).unref();
   }
 
-  return { processPayload, deliverAppointment, dispatchScheduledDelivery, verifyPage, verifyPageIdentity, listManagedPages, getPageToken, registerPage, commentGraph };
+  return { processPayload, deliverAppointment, staffRescheduleConfirmation, dispatchScheduledDelivery, verifyPage, verifyPageIdentity, listManagedPages, getPageToken, registerPage, commentGraph };
 }
 
 module.exports = { createClinicMessenger, parseClinicPages, pageNumber };

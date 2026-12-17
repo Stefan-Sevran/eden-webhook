@@ -2763,3 +2763,53 @@ test("Isla combines walk-in FAQs and handles reactions and an informal request t
     clock.now = timestamp + 1000;
   }
 });
+
+test("staff reschedule sends the edited confirmation only once for the saved revision", async () => {
+  const revision = "2026-12-17T06:00:00.123456+00:00";
+  const scope = { accountId, locationId, eventKey: "a".repeat(64), revision };
+  const job = { account_id: accountId, location_id: locationId, event_key: scope.eventKey,
+    page_id: pageId, sender_id: sender, revision, kind: "confirmation" };
+  const messages = [];
+  let delivery, stillDue = true, accept = true;
+  const messenger = createClinicMessenger({
+    pages: new Map(), appSecret: "test-secret", resolveSelfServicePage: async () => page,
+    getStoredPageToken: async () => "page-key",
+    logger: { warn() {} },
+    ledger: {
+      async staffMessengerConfirmation(input) {
+        assert.deepEqual(input, scope);
+        return { status: delivery || "ready", job };
+      },
+      async messengerLocation() { return { status: "connected", account_id: accountId, location_id: locationId }; },
+      async claimStaffMessengerConfirmation() {
+        if (delivery) return delivery;
+        delivery = "claimed";
+        return null;
+      },
+      async messengerDeliveryStillDue() { return stillDue; },
+      async resolveMessengerDelivery(_job, state) { delivery = state; }
+    },
+    async fetchImpl(_url, options) {
+      messages.push(JSON.parse(options.body));
+      return Response.json(accept ? { message_id: "message-1" } : {}, { status: accept ? 200 : 503 });
+    }
+  });
+  assert.deepEqual(await messenger.staffRescheduleConfirmation(scope), { status: "ready" });
+  assert.equal(messages.length, 0);
+  await Promise.all([
+    messenger.staffRescheduleConfirmation(scope, "See you Saturday at 3 PM!"),
+    messenger.staffRescheduleConfirmation(scope, "See you Saturday at 3 PM!")
+  ]);
+  assert.deepEqual(messages, [{
+    recipient: { id: sender }, messaging_type: "UPDATE", message: { text: "See you Saturday at 3 PM!" }
+  }]);
+  assert.deepEqual(await messenger.staffRescheduleConfirmation(scope), { status: "sent" });
+  delivery = undefined;
+  stillDue = false;
+  assert.deepEqual(await messenger.staffRescheduleConfirmation(scope, "Stale message"), { status: "skipped" });
+  assert.equal(messages.length, 1);
+  delivery = undefined;
+  stillDue = true;
+  accept = false;
+  assert.deepEqual(await messenger.staffRescheduleConfirmation(scope, "Pending delivery"), { status: "needs_review" });
+});
