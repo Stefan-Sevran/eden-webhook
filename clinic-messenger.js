@@ -8,7 +8,7 @@ const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const recentConversationLimit = 500;
-const messengerRelease = "1.2.5-beta.7";
+const messengerRelease = "1.2.5-beta.8";
 const startFreshTest = "EDEN_START_FRESH_TEST";
 const pageNumber = /^\d{5,30}$/;
 const fallback = {
@@ -682,6 +682,20 @@ function savedClinicPhone(facts) {
   return { number: matches[0][2], demo: matches.some(([, label]) => Boolean(label)) };
 }
 
+function clinicCallOption(facts) {
+  const phone = savedClinicPhone(facts);
+  return phone && !phone.demo ? " You can also call the clinic at " + phone.number + "." : "";
+}
+
+function clinicTimeLabel(timeZone) {
+  if (timeZone === "Asia/Manila") return "Manila time";
+  if (timeZone === "Asia/Bangkok") return "Bangkok time";
+  return "clinic time";
+}
+
+const patchTestTopic = /\b(?:patch[- ]tests?|test spots?|spot tests?)\b/i;
+const asksStaffToConfirm = /\b(?:can|could|would) (?:you (?:please )?(?:ask|have) )?(?:someone|staff|(?:the )?clinic team|reception)\b.{0,55}\b(?:check|confirm|verify|clarify)\b|\b(?:please )?(?:ask|have) (?:someone|(?:the )?clinic(?: team)?|reception|staff)\b.{0,45}\b(?:check|confirm|verify|clarify)\b/i;
+
 const asksCancellationPolicy = /\b(?:can|could|may|would)\s+(?:i|we)\s+(?:still\s+)?(?:cancel|reschedule)\b|\b(?:cancellation|rescheduling)\s+(?:policy|fee|notice)\b|\bwhat happens if (?:i|we) (?:cancel|reschedule|change my mind)\b/i;
 const asksInsurancePolicy = /\b(?:insurance|hmos?)\b.{0,45}\b(?:accepted|accept|cover(?:ed|age)?|take|policy)\b|\b(?:accept|take|use|which|any|in-network)\b.{0,45}\b(?:insurance|hmos?)\b/i;
 
@@ -762,10 +776,12 @@ function walkInReply(message, previous, facts, timeZone, received) {
   return { discussingWalkIns: true, reply };
 }
 
-function parseSchedulingAnswer(text) {
+function parseSchedulingAnswer(text, timeZone) {
   const phrase = normalizeDotClock(text.trim())
     .replace(/^(?:sure|yes|yep|yeah|okay|ok)[,\s]+/i, "")
-    .replace(/[.!?\s]+$/, "").trim();
+    .replace(/[.!?\s]+$/, "")
+    .replace(timeZone === "Asia/Manila" ? /\s+(?:manila|cebu|philippine|ph) time$/i :
+      timeZone === "Asia/Bangkok" ? /\s+(?:bangkok|thai(?:land)?) time$/i : /$^/, "").trim();
   const dates = [...phrase.matchAll(dayMention)];
   if (dates.length > 1 || /\b(?:or|either|not|instead of)\b/i.test(phrase)) return null;
   const [date] = dates;
@@ -776,7 +792,7 @@ function parseSchedulingAnswer(text) {
   return date || time ? { day: date?.[1], ...time } : null;
 }
 
-function requestedMove(text) {
+function requestedMove(text, service, timeZone) {
   const afterThanks = text.trim().replace(/^(?:thanks|thank you)[,!…\s]+/i, "");
   const followup = afterThanks.replace(/^(?:(?:can|could|may) (?:i|we) (?:do|make|request|get) (?:one |a )?(?:(?:last|final|more|another) )?(?:re[- ]?booking|reschedule|time change)(?: please)?|one (?:last|final|more) (?:change|re[- ]?booking)(?: please)?)[?!.…,:\s]+/i, "");
   const reported = /\b(?:i|we) (?:just )?(?:called|phoned|rang|spoke (?:to|with) (?:the clinic|reception|them))\b[^?]*?\b(?:said|told me|confirmed|agreed)\b[^?]*?\b(?:reschedul(?:e|ed|ing)|mov(?:e|ed|ing)|chang(?:e|ed|ing)|rebook(?:ed|ing)?)\s+(?:(?:it|me|us|the appointment|my appointment)\s+)?(?:to|for)\s+(.+)$/i.exec(afterThanks);
@@ -784,14 +800,19 @@ function requestedMove(text) {
   const request = /^(?:(?:ah|oh|actually|okay|ok|hey)[,.!…\s]+)*(?:(?:can|could|would|may) (?:i|we|you) |(?:i|we) (?:want|need|would like) to |please )?(?:move|change|reschedule|switch|push)\b\s*(?:(?:it|that|this|(?:(?:my|our|the|this) )?(?:appointment|booking|time|visit))\s+)?(?:(?:from\s+([^?!]+?)\s+)?to\s+)?([^?!]+)[?!\s]*$/i.exec(followup);
   if ((!request && !reported) || /\b(?:backup|policy|fee)\b/i.test(afterThanks)) return null;
   const source = request?.[1];
-  const target = reported?.[1] || request[2];
+  let target = reported?.[1] || request[2];
+  // Remove a named appointment from an explicit move while keeping the proposed time intact.
+  if (!reported && service) {
+    const named = /^(?:my|our|the) (.+?)(?: appointment| booking| visit)? to (.+)$/i.exec(target);
+    if (named && serviceLabel(named[1]) === serviceLabel(service)) target = named[2];
+  }
   if (source && !parseSchedulingAnswer(source)) return null;
   // A verification question after a phone report belongs to the reported slot, not the slot text.
   const timeText = reported ? target.replace(
     /(?:[.!?,…]\s*|\s+[–—-]\s+|\s+)(?:is that (?:what you (?:see|have)(?: (?:now|on file))?|(?:right|correct|confirmed|on (?:your|the) calendar))|(?:can|could|would) you (?:please )?(?:check|confirm|verify)(?: (?:that|it|the time|the new time))?(?: (?:for me|on (?:your|the) calendar))?|(?:right|correct|confirmed))[?!.\s]*$/i, "") : target;
   const preference = timeText.replace(/\b(?:on the |the )?same day\b/i, "").trim();
   if (!preference || /^(?:(?:the|my|our|this|that)\s+)?(?:appointment|booking|time|visit)$/i.test(preference)) return null;
-  const slot = parseSchedulingAnswer(preference);
+  const slot = parseSchedulingAnswer(preference, timeZone);
   return slot || /\b(?:from|to|same day|instead|earlier|later)\b/i.test(afterThanks)
     ? { ...slot, reportedByPhone: Boolean(reported) } : null;
 }
@@ -1366,6 +1387,43 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           : pending ? update : "You can reach the clinic team here in Messenger.";
       return { ...previous, intent: "answer", reply };
     }
+    if (needsReview && !directBookingRequest.test(message) &&
+        (patchTestTopic.test(message) || previous?.patchTestFollowup)) {
+      const earlierQuestion = previous?.patchTestFollowup;
+      const patchQuestion = patchTestTopic.test(message);
+      const followsPatchQuestion = earlierQuestion && patchTestTopic.test(previous.reply || "");
+      const acceptsOffer = earlierQuestion === "offered" && followsPatchQuestion &&
+        /^(?:yes(?:[, ]+please)?|please do|please ask)[.!\s]*$/i.test(message);
+      const askingStaff = (patchQuestion || followsPatchQuestion) &&
+        (asksStaffToConfirm.test(message) || requestsPerson.test(message));
+      if (askingStaff || acceptsOffer) {
+        if (earlierQuestion === "sent") {
+          return { ...previous, intent: "answer",
+            reply: "Your patch-test question is with the clinic team. They can reply here." };
+        }
+        const service = submitted?.details?.service || previous?.service || "";
+        const handoff = { ...previous, intent: "handoff", bookingActive: false, pendingAction: null,
+          service, requestedTime: "", staffQuestion: "Is a patch test included in the price, and is a separate appointment required?",
+          patchTestFollowup: "sent",
+          reply: "I’ve sent your patch-test question to the clinic team. They can confirm the details here." };
+        return submitted?.event_key ? { ...handoff, requestAction: "follow_up", targetCaseKey: submitted.event_key } : handoff;
+      }
+      if (patchQuestion || (followsPatchQuestion && /\b(?:actual policy|are you sure|is that (?:confirmed|correct))\b/i.test(message))) {
+        const policy = savedPolicy(facts, "patch test policy");
+        if (policy) return { ...previous, intent: "answer", reply: policy };
+        const mentionedServices = typeof facts?.services === "string"
+          ? facts.services.split(/\r?\n/).map(approvedServiceName).filter(name => name && mentionsService(message, name)) : [];
+        const service = mentionedServices.length === 1 ? mentionedServices[0] :
+          submitted?.details?.service || previous?.service || "";
+        const approvedPrice = service ? savedPriceReply("How much is " + service + "?", facts) : "";
+        const reply = "I can’t confirm the clinic’s patch-test policy here.";
+        return { ...previous, intent: "answer",
+          patchTestFollowup: "offered",
+          reply: [approvedPrice, reply,
+            "The clinic team can confirm whether a patch test is included and whether it needs a separate visit. Would you like me to ask them here?"]
+            .filter(Boolean).join(" ") + clinicCallOption(facts) };
+      }
+    }
     const walkIn = needsReview && walkInReply(message, previous, facts, timeZone, received);
     if (walkIn) return { ...previous, intent: "answer", ...walkIn };
     const lastSentence = text.trim().split(/(?<=[.!?])\s+/).at(-1);
@@ -1746,7 +1804,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         }
       }
     }
-    const move = needsReview && !previous?.bookingActive && submitted?.kind === "booking.requested" && requestedMove(message);
+    const move = needsReview && !previous?.bookingActive && submitted?.kind === "booking.requested" && requestedMove(message, submitted.details.service, timeZone);
     if (move) {
       const currentDay = savedRequestDay(submitted, timeZone, received);
       const date = move.day ? concreteChangeDay(move.day, timeZone, received) : currentDay;
@@ -1841,6 +1899,11 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const [first, second] = updates[language] || updates.en;
       return previous?.reply === first ? second : first;
     };
+    if (needsReview && asksStaffToConfirm.test(message)) {
+      if (openStaffInquiry) return { ...previous, intent: "answer", reply: staffUpdate(previous?.replyLanguage) };
+      if (submitted) return appointmentFollowup({ requestAction: "follow_up" }, text, previous, submitted, timeZone, received);
+      return { ...fallback, reply: "I’ve sent your question to the clinic team. They can reply here." };
+    }
     const factsFallback = (uncertain = false) => {
       if (requestsPerson.test(text)) {
         if (openStaffInquiry) return { intent: "answer", reply: staffUpdate() };
@@ -1900,7 +1963,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         }
       }
       return answer(uncertain ? "I don’t have a reliable answer for that here. What part would you like me to help with?" :
-        "I’m having trouble checking that right now. Could you try again in a moment?");
+        "I’m having trouble checking that right now. Could you restate what you’d like me to check?" +
+          clinicCallOption(facts));
     };
     if (needsReview && shortAvailabilityQuestion.test(message)) {
       return { ...previous, intent: "answer", reply: "The clinic can check for you. Is there a time you’d like me to ask about?" };
@@ -2073,6 +2137,20 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           text, previous, submitted, timeZone, received, correction);
       }
     }
+    if (needsReview && availableRequest && directBookingRequest.test(text) &&
+        !familyBooking.test(text) && !serviceQuestion && !/\b(?:or|either|instead of|cannot|can['’]t)\b/i.test(text)) {
+      const selectedService = approvedBookingService(text, facts);
+      const slots = [...text.matchAll(completePreference)];
+      const dates = [...text.matchAll(dayMention)];
+      const currentService = submitted.details.service;
+      const isNewVisit = secondBooking.test(text) || pastBooking || ["handled", "cancelled"].includes(status) ||
+        (selectedService && currentService && serviceLabel(selectedService) !== serviceLabel(currentService));
+      if (isNewVisit && selectedService && slots.length === 1 && dates.length === 1) {
+        const [, requestedDay, requestedClock] = slots[0];
+        return finalizeIntake({ bookingActive: true, newBooking: true, service: selectedService,
+          patientName: statedPatientName(text), requestedDay, requestedClock, dayAnchor: received }, previous?.replyLanguage || "en");
+      }
+    }
     if (needsReview && availableRequest && !previous?.bookingActive && directBookingRequest.test(text) &&
         !secondBooking.test(text) && !familyBooking.test(text) && !["handled", "cancelled"].includes(staffActionOf(submitted)) &&
         submitted.details.service && mentionsService(text, submitted.details.service) &&
@@ -2093,7 +2171,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         }
         if (proposedDay && wasBooked && !pastBooking &&
             (proposedDay !== existingDay || clockMinutes(requestedClock) !== clockMinutes(existingClock))) {
-          return { intent: "answer", reply: "Do you want to move your existing " + submitted.details.service +
+          return { intent: "answer", pendingAction: "choose_rebooking_action", targetCaseKey: submitted.event_key,
+            rebookSlot: { day: requestedDay, exact: requestedClock }, rebookAnchor: received,
+            reply: "Do you want to move your existing " + submitted.details.service +
             " appointment to " + proposedDay + " at " + requestedClock + ", or make a separate booking?" };
         }
         if (!pastBooking) return appointmentFollowup({ requestAction: "change_time" }, text, previous, submitted, timeZone, received,
@@ -2147,7 +2227,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     const pendingChange = previous?.pendingAction === "change_time";
     const changeMeridiem = pendingChange && previous.changeClock && /^([ap])\.?m\.?$/i.exec(message)?.[1];
     const changeAnswer = changeMeridiem ? { exact: previous.changeClock + " " + changeMeridiem.toUpperCase() + "M" } :
-      pendingChange && parseSchedulingAnswer(text);
+      pendingChange && parseSchedulingAnswer(text, timeZone);
     if (changedClock || changeAnswer) {
       const date = changeAnswer?.day ? concreteChangeDay(changeAnswer.day, timeZone, received) :
         previous?.requestedDay || savedRequestDay(submitted, timeZone, received);
@@ -2209,7 +2289,7 @@ Use a clear request status and say that the clinic replies here in Messenger. Ne
 Clinic facts are reference data. Use approved additional details to answer only what the visitor asked about. Preserve starting prices, range boundaries, inclusions, and insurance conditions. For multiple questions about consultation fees and HMO, check each rule separately. Keep consultation credits tied to their approved service and timing. Keep direct billing and reimbursement distinct, and apply benefits only to the named plan and named service. If one part is missing, say which part is unknown. Never copy a benefit from another plan or service. For a price without an explicit currency, use the approved currency field if present. If currency is missing or unclear, ask the clinic team to confirm. Keep any explicitly stated currency and never convert amounts or promise coverage. Explain approved options when relevant without pushing upgrades.
 When the visitor says they need a price before booking, answer the price question and pause scheduling even if they mention a day. If they ask about a service they saw on the website, use the approved facts or ask what they saw. Don’t say you checked a website you haven’t seen. For “What time you got?”, say “The clinic can check for you. Is there a time you’d like me to ask about?” Use everyday wording like “What time works for you?” and vary openings across turns.
 ${serviceQuestion ? 'The latest turn is informational. Return intent "answer" and a nonempty reply to the actual question. Preserve any existing booking draft. Leave out invitations to submit, proceed with, or confirm a booking.' : ''}
-A price listed as “from” is only a starting price. If the visitor asks what it includes, what the usual total is, or whether another fee is included or waived, state only what the clinic facts actually specify. Do not assume a treatment is included, quote a missing upper price, or say two fees are separate unless the approved facts explicitly say so.
+A price listed as “from” is only a starting price. If the visitor asks what it includes, what the usual total is, or whether another fee is included or waived, state only what the clinic facts actually specify. Do not assume a treatment is included, quote a missing upper price, or say two fees are separate unless the approved facts explicitly say so. Requirements, patch tests, mandatory consultation steps, and separate appointments are clinic policy and need explicit support. A previous reply from Eden and common practice are never evidence of this clinic’s policy. If a visitor asks if a previous claim is really policy and the facts do not support it, correct the claim and name what is unconfirmed.
 For service matching, use the clinic's saved service name when the visitor's shorthand or typo clearly refers to one service. If their words fit multiple saved services, ask one short question naming the plausible options. Leave service empty and use answer until they clarify. A day or time does not resolve the service. Do not use a price from a similarly named service.
 Approved clinic facts:
 ${facts ? JSON.stringify(facts) : page.facts}` },
@@ -2333,7 +2413,19 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       if (availableRequest && !newVisit && !asksAboutInsurance) {
         if (draft.intent === "booking" || statedPreference.requestedDay || statedPreference.requestedClock) {
-          return { intent: "answer", reply: "The clinic team has your request and will follow up here.",
+          const label = submitted.details.service?.toLowerCase() || "appointment";
+          const suppliedDay = concreteChangeDay(statedPreference.requestedDay, timeZone, received);
+          const repeatsSavedPreference = !directBookingRequest.test(text) && !priorRequestResolved &&
+            (suppliedDay || statedPreference.requestedClock) && (!suppliedDay || suppliedDay === existingDay) &&
+            (!statedPreference.requestedClock || clockMinutes(statedPreference.requestedClock) === clockMinutes(existingClock));
+          const reply = wasBooked
+            ? "I can see your existing " + label + " appointment. Would you like to move it or book a separate visit?"
+            : repeatsSavedPreference
+              ? "The clinic team has your request for " + submitted.details.requestedTime + ". They’ll confirm here."
+              : !priorRequestResolved && submitted.details.requestedTime
+                ? "Your existing " + label + " request is awaiting confirmation. Are you asking to change it or book a separate visit?"
+                : "Is this a new booking or an update to an earlier request?";
+          return { intent: "answer", reply,
             ...(previousFollowup ? { lastFollowup: previousFollowup } : {}) };
         }
       }
@@ -2560,7 +2652,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         };
       });
       const slots = result.slots.map(slot => format(slot, { weekday: "short", month: "short", day: "numeric",
-        hour: "numeric", minute: "2-digit", timeZoneName: "short" }));
+        hour: "numeric", minute: "2-digit" }) + " " + clinicTimeLabel(result.timezone));
       if (result.more_days) {
         quickReplies.push({ content_type: "text", title: "More days",
           payload: "MORE_DAYS " + result.reference + "-" + result.version });
@@ -2571,7 +2663,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     if (result.status === "moved") {
       return { reply: "Your " + result.service + " appointment has moved to " +
         format(result.starts_at, { weekday: "long", month: "short", day: "numeric", hour: "numeric",
-          minute: "2-digit", timeZoneName: "short" }) + ".",
+          minute: "2-digit" }) + " " + clinicTimeLabel(result.timezone) + ".",
       quickReplies: [attendanceButton(result.reference, result.version)] };
     }
     if (result.status === "no_later_slots") {
@@ -2592,7 +2684,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       taken: "That time is no longer available. Your current appointment is still booked. Reply Reschedule to see other times.",
       changed: "That appointment has already changed. Reply Reschedule to see the current options."
     };
-    return { reply: replies[result.status] || "Contact the clinic in this chat to change this appointment." };
+    const phone = ["cutoff", "no_slots", "taken"].includes(result.status) ? clinicCallOption(route.location.messenger_facts) : "";
+    return { reply: (replies[result.status] || "Contact the clinic in this chat to change this appointment.") + phone };
   }
 
   async function handleText(page, { pageId, senderId, messageId, text, timestamp, hasAttachment, quickReply }) {
@@ -2856,7 +2949,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
               draft = { ...draft, automaticBookingConfirmed: true, bookingActive: false, awaitingBackup: false,
                 reply: replies[draft.replyLanguage] || replies.en, quickReplies };
             } else if (reservation.status === "unavailable") {
-              draft.reply = "I couldn’t reserve a time from your choices. " + draft.reply;
+              const availability = backup
+                ? "Neither of those times is available for online booking."
+                : draft.requestedTime + " isn’t available for online booking.";
+              draft.reply = availability + " " + draft.reply + (backup ? " What other time would work for you?" : "") +
+                clinicCallOption(route.location.messenger_facts);
             } else if (reservation.status === "changed") {
               draft = { intent: "answer", reply: "This appointment has already changed. Please check your latest confirmation here." };
             }
@@ -2906,11 +3003,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const related = requestAction && targetCaseKey;
       if (related && ["change_time", "change_service"].includes(requestAction) &&
           await ledger.amendMessengerRequest(route, pageId, senderId, targetCaseKey, key, turn.draft)) return;
-      return recordOutcome({
+      const result = await recordOutcome({
         event_key: key, clinic_id: route.location_id, account_id: route.account_id, location_id: route.location_id,
         channel: "facebook_messenger", kind: intent === "booking" ? "booking.requested" : "inquiry.followup_needed",
         status: intent === "booking" ? "AWAITING_CLINIC" : "NEEDS_STAFF",
-        summary: testId ? "Messenger setup test" : requestAction ? followupTitles[requestAction] :
+        summary: testId ? "Messenger setup test" : turn.draft.staffQuestion ? "Messenger patch-test question" :
+          requestAction ? followupTitles[requestAction] :
           intent === "booking" ? "Messenger booking request" : "Messenger conversation needs staff",
         details: {
           pageId, ...(testId ? { demo: true, messengerSetupTestId: testId } : { senderId }),
@@ -2923,6 +3021,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           ...(turn.draft.backupRequestedTime ? { backupRequestedTime: turn.draft.backupRequestedTime } : {}),
           ...(turn.draft.bookingFor ? { bookingFor: turn.draft.bookingFor } : {}),
           ...(requestAction ? { messengerRequestAction: requestAction } : {}),
+          ...(turn.draft.staffQuestion ? { staffQuestion: turn.draft.staffQuestion } : {}),
           ...(turn.draft.reportedByPhone && { rescheduleReportedByPhone: true }),
           ...(related ? { relatedRequestKey: targetCaseKey } : {}),
           ...(commentSource ? { commentPilotPostId: commentSource.postId, commentPilotCode: commentSource.code } : {}),
@@ -2930,6 +3029,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         },
         notify_to: testId || isCalendarPilot ? null : route.location.alert_email
       });
+      if (result?.reason === "ledger_not_configured") throw Error("Messenger staff request could not be saved");
     };
     const finishAutomaticConfirmation = async sent => {
       if (!turn.draft.automaticBookingConfirmed) return;

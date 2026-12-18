@@ -1367,7 +1367,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.7"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.8"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -1608,7 +1608,7 @@ test("patient rescheduling offers signed times and accepts a choice only from th
     await messenger.processPayload(tap("this-patient", sender));
     assert.equal(calls.length, 2);
     assert.equal(calls[1].slot, "2026-11-09T07:00:00.000Z");
-    assert.match(f.sends.at(-1).message.text, /has moved to Monday, Nov 9.*3:00 PM/);
+    assert.match(f.sends.at(-1).message.text, /has moved to Monday, Nov 9.*3:00 PM Manila time/);
     assert.equal(f.sends.at(-1).message.quick_replies[0].payload, "ATTEND abcdef123456-" + (timestamp + 500));
     const more = payload("more-days", moreDays.title, timestamp + 300);
     more.entry[0].messaging[0].message.quick_reply = {payload: moreDays.payload};
@@ -1896,6 +1896,10 @@ test("automatic Messenger booking tries approved choices only after consent", as
       } else {
         assert.equal(f.cases.size, 1);
         assert.match(f.sends.at(-1).message.text, /Request sent.*confirmation/);
+        if (reservationStatus === "unavailable") {
+          assert.match(f.sends.at(-1).message.text, /Neither of those times is available for online booking/);
+          assert.match(f.sends.at(-1).message.text, /What other time would work/);
+        }
         assert.equal([...f.cases.values()][0].status, "AWAITING_CLINIC");
       }
     } finally {
@@ -2822,6 +2826,94 @@ test("Isla combines walk-in FAQs and handles reactions and an informal request t
     assert.equal(f.modelInputs.length, 0);
   } finally {
     clock.now = timestamp + 1000;
+  }
+});
+
+test("Isla keeps a returning visitor’s new booking separate and records a named visit change", async () => {
+  const f = fixture(null, null, () => { throw Error("An exact preference can use the saved service"); });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {
+    services: "Skin consultation: ₱800.\nLaser hair removal: from ₱1,200 per session for small areas.",
+    bookingMode: "requests", hours: "Daily 10:00 AM to 6:00 PM."
+  };
+  const messenger = f.make({pages: new Map([[pageId, {...page, selfService: true}]])});
+  const thread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+  const start = Date.parse("2026-12-18T08:58:00Z");
+  const say = async (id, text) => {
+    await messenger.processPayload(payload(id, text, ++clock.now));
+    return f.sends.at(-1).message.text;
+  };
+  try {
+    clock.now = start;
+    const oldVisit = {event_key: "confirmed-skin-visit", account_id: accountId, location_id: locationId, kind: "booking.requested",
+      details: {pageId, senderId: sender, service: "Skin consultation", requestedTime: "Saturday, December 19, 2026 at 3:15 PM"}};
+    f.cases.set(oldVisit.event_key, oldVisit);
+    f.touch({action: "booked", recorded_action: "rescheduled", appointment_at: "2026-12-19T07:15:00Z"});
+    f.turns.set("old-visit", {state: "sent", conversation_key: thread, case_key: oldVisit.event_key,
+      received_at: new Date(start - 1000).toISOString(), draft: {intent: "answer", reply: "Your skin consultation is booked."}});
+    const review = await say("exact-isla-booking", "Hi, I’d like to book laser hair removal for Saturday, December 26 at 2 PM. My name is Avery Stagingtest.");
+    assert.match(review, /Laser hair removal.*December 26.*2 PM.*Avery Stagingtest/i);
+    assert.match(review, /Would you like me to send/i);
+    assert.equal(f.cases.size, 1);
+
+    await say("new-isla-consent", "Yes");
+    const newVisit = [...f.cases.values()].at(-1);
+    assert.equal(newVisit.kind, "booking.requested");
+    assert.equal(newVisit.details.service, "Laser hair removal");
+    assert.equal(newVisit.details.relatedRequestKey, undefined);
+    f.touch({action: "booked", appointment_at: "2026-12-26T06:00:00Z"});
+    assert.match(await say("named-isla-change", "Could you move my laser hair removal appointment to 12:45 PM on Saturday, December 26?"),
+      /sent your request.*12:45 PM.*current time stays booked/i);
+    const change = [...f.cases.values()].at(-1);
+    assert.equal(change.details.relatedRequestKey, newVisit.event_key);
+    assert.equal(change.details.messengerRequestAction, "change_time");
+    assert.match(change.details.requestedTime, /December 26.*12:45 PM/);
+    assert.equal(f.modelInputs.length, 0);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
+test("Isla verifies missing patch-test details, offers only approved phone numbers and saves one requested handoff", async () => {
+  for (const demo of [true, false]) {
+    const f = fixture(null, null, () => ({intent: "answer", reply: "Yes, the clinic requires a separate visit."}));
+    f.route.status = "connected";
+    f.route.location.timezone = "Asia/Manila";
+    f.route.location.messenger_facts = {services: "Laser hair removal: from ₱1,200 per session for small areas.",
+      bookingMode: "requests", bookingRules: (demo ? "Demo reception number: " : "Clinic phone: ") + "+1 202-555-0142."};
+    const messenger = f.make({pages: new Map([[pageId, {...page, selfService: true}]])});
+    const start = Date.parse("2026-12-18T09:03:00Z");
+    const say = async (id, text) => {
+      await messenger.processPayload(payload(id, text, ++clock.now));
+      return f.sends.at(-1).message.text;
+    };
+    try {
+      clock.now = start;
+      const booking = {event_key: "confirmed-laser-visit", account_id: accountId, location_id: locationId, kind: "booking.requested",
+        details: {pageId, senderId: sender, service: "Laser hair removal", requestedTime: "Saturday, December 26, 2026 at 2:30 PM"}};
+      f.cases.set(booking.event_key, booking);
+      f.touch({action: "booked", appointment_at: "2026-12-26T06:30:00Z"});
+      f.turns.set("laser-visit", {state: "sent", received_at: new Date(start - 1000).toISOString(), case_key: booking.event_key,
+        conversation_key: outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender),
+        draft: {intent: "answer", reply: "Your laser hair removal appointment is booked."}});
+      const fact = await say("ask-patch-policy", "Is a patch test included in the ₱1,200 starting price for laser hair removal, and would I need a separate appointment for it?");
+      assert.match(fact, /from ₱1,200.*can’t confirm.*whether a patch test is included.*separate visit/i);
+      if (demo) assert.doesNotMatch(fact, /555-0142/);
+      else assert.match(fact, /call the clinic at \+1 202-555-0142/);
+      assert.equal(f.cases.size, 1);
+      const confirmation = "Is that Isla’s actual policy? Could someone at the clinic confirm whether it’s included and whether I need a separate appointment?";
+      assert.match(await say("escalate-patch-question", confirmation), /sent your patch-test question/i);
+      const handoff = [...f.cases.values()].at(-1);
+      assert.equal(handoff.kind, "inquiry.followup_needed");
+      assert.equal(handoff.details.relatedRequestKey, booking.event_key);
+      assert.match(handoff.details.staffQuestion, /patch test.*separate appointment/i);
+      assert.match(await say("repeat-patch-question", confirmation), /with the clinic team/i);
+      assert.equal(f.cases.size, 2);
+      assert.equal(f.modelInputs.length, 0);
+    } finally {
+      clock.now = timestamp + 1000;
+    }
   }
 });
 
