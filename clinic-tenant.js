@@ -62,7 +62,7 @@ function createClinicTenantApi({ url, publishableKey, fetchImpl = fetch }) {
   }
 
   async function listAccounts(token) {
-    return request(token, "clinic_accounts?select=id,name,created_at&order=created_at.desc");
+    return request(token, "clinic_accounts?select=id,name,created_at,messenger_paused&order=created_at.desc");
   }
 
   async function onboard(token, accountName, locationName) {

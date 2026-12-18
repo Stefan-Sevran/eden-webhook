@@ -948,6 +948,7 @@ function metaErrorHint(message) {
 }
 
 function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome, openaiKey, getStoredPageToken, commentPilot, readSetupTest, resolveSelfServicePage, markSelfServiceTest, setupWorkspaceUrl = "https://clinicnet.live/clinic/",
+  messengerPaused = ledger?.messengerPaused || (() => false),
   calendarPilots = new Map(),
   fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false, appointmentReminders, freshTestThread,
   resetOnlyTestThreads = [], automaticBooking = false }) {
@@ -2576,7 +2577,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         typeof messageId !== "string" || messageId.length > 300 || !Number.isFinite(received) ||
         received <= now() - day || received > now() + 60000) return;
     const route = await ledger.messengerLocation(pageId, page);
-    if (!route) return;
+    if (!route || await messengerPaused(route.account_id)) return;
     const pageToken = (await getStoredPageToken?.(pageId, page.selfService ? { ...route, selfService: true } : route)) || page.pageToken;
     if (!pageToken) return;
 
@@ -2802,6 +2803,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
               ...(draft.bookingFor && { bookingFor: draft.bookingFor }),
               ...(draft.replyLanguage && { replyLanguage: draft.replyLanguage }),
               ...(draft.backupRequestedTime && { backupRequestedTime: draft.backupRequestedTime }) };
+            if (await messengerPaused(route.account_id)) return;
             const reservation = await ledger.reserveMessengerAutoBooking(route, caseKey, eventKey, details, primary, backup);
             if (reservation.status === "booked") {
               const slot = new Intl.DateTimeFormat("en-US", {
@@ -2908,6 +2910,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (canActivate) await ledger.activateMessengerConnection(route);
     };
     if (turn.state === "sent") return finishSent();
+
+    if (await messengerPaused(route.account_id)) {
+      await finishAutomaticConfirmation(false);
+      if (turn.state === "prepared") await ledger.updateMessengerTurn(eventKey, "prepared", "needs_review", turn.case_key);
+      return;
+    }
 
     if (turn.state === "sending" || turn.state === "needs_review") {
       if (turn.state === "sending" && now() - Date.parse(turn.updated_at) < 20000) {
@@ -3042,6 +3050,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
   }
 
   async function deliverAppointment(locationId, enabledSince) {
+    if (await messengerPaused(null, locationId)) return;
     const job = reminderChannels.length ? await ledger.claimMessengerDelivery(locationId, enabledSince, reminderChannels) :
       await ledger.claimMessengerDelivery(locationId, enabledSince);
     if (!job) return;
@@ -3053,7 +3062,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         return;
       }
       const route = await ledger.messengerLocation(job.page_id, page);
-      if (route?.status !== "connected") {
+      if (route?.status !== "connected" || await messengerPaused(route.account_id)) {
         state = "skipped";
         return;
       }
@@ -3065,7 +3074,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (channel === "email" || channel === "sms") {
         const booking = await ledger.messengerCase(route, job.event_key, job.page_id, job.sender_id);
         const consent = booking?.details.appointmentReminder;
-        if (consent?.channel !== channel || !consent.consentedAt || !await ledger.messengerDeliveryStillDue(job, enabledSince)) {
+        if (consent?.channel !== channel || !consent.consentedAt ||
+            !await ledger.messengerDeliveryStillDue(job, enabledSince) || await messengerPaused(job.account_id)) {
           state = "skipped";
           return;
         }
@@ -3105,7 +3115,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         }).catch(() => null);
         if (options?.status === "options") message.quick_replies.push(rescheduleButton(job.event_key.slice(0, 12), job.version));
       }
-      if (!await ledger.messengerDeliveryStillDue(job, enabledSince)) {
+      if (!await ledger.messengerDeliveryStillDue(job, enabledSince) || await messengerPaused(job.account_id)) {
         state = "skipped";
         return;
       }

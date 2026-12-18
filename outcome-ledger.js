@@ -339,6 +339,18 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     return rows[0] || await messengerLocation(pageId, { accountId, locationId });
   }
 
+  async function messengerPaused(accountId, locationId) {
+    if (!accountId) {
+      const location = new URLSearchParams({ select: "account_id", id: `eq.${locationId}`, limit: "1" });
+      const [row] = await database(`clinic_locations?${location}`);
+      if (!row) return true;
+      accountId = row.account_id;
+    }
+    const account = new URLSearchParams({ select: "messenger_paused", id: `eq.${accountId}`, limit: "1" });
+    const [row] = await database(`clinic_accounts?${account}`);
+    return row?.messenger_paused !== false;
+  }
+
   async function messengerLocation(pageId, { accountId, locationId }) {
     const params = new URLSearchParams({
       select: "id,account_id,location_id,status", external_id: `eq.${pageId}`,
@@ -766,7 +778,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     calendarBookingRules, saveCalendarBookingRules, calendarPilotReservedSlots, calendarPilotClaim,
     claimCalendarPilotSlot, renewCalendarPilotAttempt, releaseCalendarPilotAttempt,
     provisionVoiceConnection, voiceLocation, activateVoiceConnection, dispatch,
-    provisionMessengerConnection, messengerLocation, activateMessengerConnection: activateVoiceConnection, commentDraft,
+    provisionMessengerConnection, messengerLocation, messengerPaused, activateMessengerConnection: activateVoiceConnection, commentDraft,
     commentDraftForReview, transitionCommentDraft,
     saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,
     updateMessengerSetup, touchMessengerTestConnection, activateMessengerSelfService, saveMessengerPageChoice, messengerPageChoice,

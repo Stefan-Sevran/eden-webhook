@@ -120,6 +120,45 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
     failSend: (fail = true) => { sendFails = fail; } };
 }
 
+test("an account pause stops replies and reminder claims and can be resumed", async () => {
+  const f = fixture();
+  let paused = true;
+  let reminderClaims = 0;
+  f.ledger.claimMessengerDelivery = async () => { reminderClaims++; };
+  const messenger = f.make({ messengerPaused: async (account, location) => {
+    assert.ok(account === accountId || (account === null && location === locationId));
+    return paused;
+  } });
+  await messenger.processPayload(payload("paused-inbound", "What time do you open?"));
+  await messenger.deliverAppointment(locationId, new Date(timestamp).toISOString());
+  assert.equal(f.turns.size, 0);
+  assert.equal(f.cases.size, 0);
+  assert.equal(f.modelInputs.length, 0);
+  assert.equal(f.sends.length, 0);
+  assert.equal(reminderClaims, 0);
+
+  paused = false;
+  await messenger.processPayload(payload("resumed-inbound", "What time do you open?"));
+  await messenger.deliverAppointment(locationId, new Date(timestamp).toISOString());
+  assert.equal(f.sends.length, 1);
+  assert.equal(reminderClaims, 1);
+  assert.equal(f.cases.size, 0);
+});
+
+test("pausing during a generated reply prevents delivery", async () => {
+  let paused = false;
+  const f = fixture(null, null, () => {
+    paused = true;
+    return { intent: "answer", reply: "We open at 9." };
+  });
+  const messenger = f.make({ messengerPaused: () => paused });
+  await messenger.processPayload(payload("pause-during-draft", "What time do you open?"));
+  assert.equal(f.modelInputs.length, 1);
+  assert.equal(f.sends.length, 0);
+  assert.equal(f.cases.size, 0);
+  assert.equal([...f.turns.values()][0].state, "needs_review");
+});
+
 test("clinic Page config cannot replace Eden's Page or point to an invalid tenant", () => {
   assert.equal(parseClinicPages(undefined, pageId).size, 0);
   assert.throws(() => parseClinicPages(JSON.stringify({ [pageId]: page }), pageId));
