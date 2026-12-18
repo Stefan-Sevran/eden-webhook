@@ -2514,16 +2514,29 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     }
   }
 
+  const weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+  const weekdayPattern = weekdays.join("|");
+  const laterRescheduleRequest = new RegExp(
+    String.raw`^(?:(?:can|could|would) (?:i|we|you) |(?:i|we) (?:need|want|would like) to |please )?(?:move|shift|push(?: back)?|reschedule|change) (?:my |our |the )?(?<service>[\p{L}][\p{L} -]{0,59}?) (?:(?:a bit|a little|slightly) )?later(?: on (?<day>${weekdayPattern}))?[.!?]*(?:\s+(?<sameDay>${weekdayPattern}) still works(?: for (?:me|us))?[.!?]*)?$`,
+    "iu"
+  );
+
   async function patientReschedule(route, pageId, senderId, thread, eventKey, text, payload) {
     if (!patientRescheduleEnabled(route.location_id)) return null;
     const open = typeof payload === "string" && payload.match(/^(RESCHEDULE|MORE_DAYS) ([a-f0-9]{12})-(\d{13})$/);
     const pick = typeof payload === "string" &&
       payload.match(/^MOVE ([a-f0-9]{12})-(\d{13})-(\d{13})-(\d{13}) ([a-f0-9]{64})$/);
     const request = text.trim().match(/^(?:please )?(?:reschedule|change (?:the )?time)(?: (?:my )?([\p{L}][\p{L} -]{0,59}?)(?: appointment)?)?[.!?]*$/iu);
-    if (!open && !pick && !request && !wantsDifferentTime.test(text.trim())) return null;
+    const later = !open && !pick && laterRescheduleRequest.exec(text.trim())?.groups;
+    if (!open && !pick && !request && !later && !wantsDifferentTime.test(text.trim())) return null;
 
     const input = open ? { reference: open[2], version: Number(open[3]), otherDays: open[1] === "MORE_DAYS" } :
       request && !pick && request[1] && !/^(?:appointment|booking|visit)$/i.test(request[1]) ? { service: request[1] } : {};
+    if (later) {
+      const service = later.service.replace(/\s+(?:appointment|booking|visit)$/i, "");
+      if (!/^(?:it|this|time|appointment|booking|visit)$/i.test(service)) input.service = service;
+      input.laterOn = weekdays.indexOf((later.day || later.sameDay || "").toLowerCase());
+    }
     if (pick) {
       const [, reference, version, starts, expiry, signature] = pick;
       const expected = slotSignature(thread, [reference, version, starts, expiry].join("-"));
@@ -2561,7 +2574,18 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           minute: "2-digit", timeZoneName: "short" }) + ".",
       quickReplies: [attendanceButton(result.reference, result.version)] };
     }
+    if (result.status === "no_later_slots") {
+      const reference = result.reference + "-" + result.version;
+      return {
+        reply: "I don’t see a later time that day. Your current appointment is still booked. Would you like to see other available times or look at another day?",
+        quickReplies: [
+          { content_type: "text", title: "Other times", payload: "RESCHEDULE " + reference },
+          { content_type: "text", title: "Other days", payload: "MORE_DAYS " + reference }
+        ]
+      };
+    }
     const replies = {
+      different_day: "Your current appointment is on a different day. Would you like a later time on the same day or to move it to another day?",
       choose_appointment: "Which appointment would you like to move? Reply with the service, for example “Reschedule cleaning.” If you have two of the same service, use Change time in the confirmation.",
       cutoff: "Online changes close " + (result.cutoff_minutes / 60) + " hours before the visit. Contact the clinic here if you need help changing it.",
       no_slots: "There are no other times available online right now. Your current appointment is still booked. Contact the clinic here for help.",
@@ -2728,6 +2752,17 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const context = previous && Date.parse(previous.received_at) > received - day
         ? { ...(lastChange?.targetCaseKey === caseKey && { lastFollowup: lastChange }), ...previous.draft,
           ...(previous.case_key ? { bookingActive: false } : {}) } : null;
+      if (context?.lastFollowup?.action === "change_time") {
+        const followup = context.lastFollowup;
+        const relatedCaseKey = followup.caseKey ||
+          (priorCase?.draft?.requestAction === "change_time" &&
+            priorCase.draft.targetCaseKey === followup.targetCaseKey &&
+            priorCase.draft.requestedTime === followup.requestedTime ? priorCase.case_key : null);
+        if (relatedCaseKey && relatedCaseKey !== followup.targetCaseKey) {
+          const related = await ledger.messengerCase(route, relatedCaseKey, pageId, senderId);
+          if (staffActionOf(related) === "handled") delete context.lastFollowup;
+        }
+      }
       if (priorCase && submitted?.kind === "inquiry.followup_needed" && !submitted.details.requestedTime &&
           (requestedMove(text) || explicitChangedClock(text, route.location.timezone) || dateCorrection(text)?.explicit ||
             context?.pendingAction === "change_time")) {
@@ -2841,7 +2876,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       if (draft.requestAction && draft.intent === "handoff") {
         draft = { ...draft, lastFollowup: { action: draft.requestAction,
-          targetCaseKey: draft.targetCaseKey, requestedTime: draft.requestedTime } };
+          targetCaseKey: draft.targetCaseKey, requestedTime: draft.requestedTime,
+          ...(draft.requestAction === "change_time" && { caseKey: outcomeKey("clinic_messenger_case", eventKey) }) } };
       }
       // Reservation permission belongs to the current consent turn only.
       if (Object.hasOwn(draft, "tryAutoBooking")) {

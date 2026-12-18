@@ -1582,7 +1582,18 @@ test("patient rescheduling offers signed times and accepts a choice only from th
     await messenger.processPayload(payload("patient-options", "Reschedule cleaning"));
     assert.deepEqual(calls, [{service:"cleaning"}]);
     assert.match(f.sends.at(-1).message.text, /current time stays booked/);
+    const originalLookup = f.ledger.messengerPatientReschedule;
+    f.ledger.messengerPatientReschedule = async (route, page, sender, input) => {
+      if (input.laterOn !== undefined) {
+        assert.deepEqual(input, {service: "skin consultation", laterOn: 6});
+        return {status: "no_later_slots", reference: "abcdef123456", version: timestamp};
+      }
+      return originalLookup(route, page, sender, input);
+    };
     const [option, moreDays] = f.sends.at(-1).message.quick_replies;
+    await messenger.processPayload(payload("later-saturday", "Could we shift my skin consultation a bit later? Saturday still works for me."));
+    assert.match(f.sends.at(-1).message.text, /don’t see a later time.*still booked/i);
+    assert.deepEqual(f.sends.at(-1).message.quick_replies.map(choice => choice.title), ["Other times", "Other days"]);
     assert.ok(option.title.length <= 20);
     const tap = (mid, senderId) => {
       const message = payload(mid, option.title, timestamp + 200);
@@ -2739,6 +2750,17 @@ test("Messenger can reschedule a rescheduled visit and verifies a reported phone
     ]) {
       assert.match(await say(report), /Eden Calendar shows.*1:00 PM/i);
     }
+    at("2026-12-18T05:15:00Z");
+    const readCase = f.ledger.messengerCase;
+    f.ledger.messengerCase = async (...args) => {
+      const found = await readCase(...args);
+      if (found?.event_key === request.event_key) return {...found, staffAction:{action:"handled"}};
+      return found;
+    };
+    const closed = await say("When am I booked?");
+    assert.match(closed, /confirmed.*1:15 PM/i);
+    assert.doesNotMatch(closed, /pending|still needs/i);
+    at("2026-12-18T05:00:00Z");
     const confirmed = await say("When am I booked?");
     assert.match(confirmed, /confirmed.*1:00 PM/i);
     assert.doesNotMatch(confirmed, /pending|still needs/i);

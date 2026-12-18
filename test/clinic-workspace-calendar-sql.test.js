@@ -24,7 +24,8 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       create table public.clinic_memberships (account_id uuid not null, user_id uuid not null, role text);
       create table public.clinic_outcomes (
         event_key text primary key, account_id uuid, location_id uuid, clinic_id text,
-        kind text, channel text, status text, summary text, details jsonb, notification_state text
+        kind text, channel text, status text, summary text, details jsonb, notification_state text,
+        occurred_at timestamptz default clock_timestamp()
       );
       create table public.clinic_followup_actions (
         id uuid default gen_random_uuid() primary key,
@@ -63,6 +64,11 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       "supabase/migrations/20261209130000_messenger_reminders_after_booking.sql"]) {
       await db.exec(readFileSync(resolve(__dirname, "..", path), "utf8"));
     }
+    await db.exec(`
+      alter table public.clinic_messenger_auto_booking_pilots add column if not exists self_reschedule boolean default false;
+      alter table public.clinic_messenger_auto_booking_rules add column if not exists booking_windows jsonb;
+    `);
+    await db.exec(readFileSync(resolve(__dirname, "../supabase/migrations/20261218083000_messenger_conversational_reschedule.sql"), "utf8"));
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
       for each row execute function public.guard_clinic_followup_transition();`);
     await db.query("insert into public.clinic_locations values ($1,$2,'Asia/Manila')", [location, account]);
@@ -230,6 +236,28 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     assert.equal(moreDays.status, "options");
     assert.ok(moreDays.slots.every(slot => new Date(slot).toISOString().slice(0, 10) !== localSlot.slice(0, 10)));
     assert.deepEqual(await appointmentRow(), original);
+    const laterTimes = (await db.query(`select public.messenger_patient_reschedule(
+      $1,$2,'123456','654322',null,null,'Cleaning',null,null,false,$3) as result`,
+      [account, location, -1])).rows[0].result;
+    assert.equal(laterTimes.status, "options");
+    assert.ok(laterTimes.slots.every(slot => Date.parse(slot) > original.starts_at.getTime() &&
+      slot.slice(0, 10) === localSlot.slice(0, 10)));
+    await db.query(`update public.clinic_patient_reschedule_rules set closes_at='15:30' where location_id=$1`, [location]);
+    const noLater = (await db.query(`select public.messenger_patient_reschedule(
+      $1,$2,'123456','654322',null,null,'Cleaning',null,null,false,-1) as result`, [account, location])).rows[0].result;
+    assert.equal(noLater.status, "no_later_slots");
+    await db.query(`update public.clinic_patient_reschedule_rules set closes_at='19:00' where location_id=$1`, [location]);
+
+    for (const [eventKey, relatedRequestKey, requestAction] of [
+      ["old-time-change", moveKey, "change_time"], ["unrelated-time-change", "another-booking", "change_time"],
+      ["cancel-request", moveKey, "cancel"]
+    ]) {
+      await db.query(`insert into public.clinic_outcomes (event_key, account_id, location_id, channel, kind, details)
+        values ($3,$1,$2,'facebook_messenger','inquiry.followup_needed',$4)`,
+        [account, location, eventKey, JSON.stringify({relatedRequestKey, messengerRequestAction: requestAction})]);
+    }
+    const requestState = async eventKey => (await db.query(
+      "select action from public.clinic_followup_states where event_key=$1", [eventKey])).rows[0]?.action;
     const [contested] = offers.slots;
     const [next] = moreDays.slots;
     await db.query(`insert into public.clinic_native_calendar_entries (location_id,id,kind,title,starts_at,ends_at)
@@ -237,7 +265,15 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     const attest = "c".repeat(64);
     assert.equal((await call("654322", offers.reference, offers.version, attest, contested)).status, "taken");
     assert.deepEqual(await appointmentRow(), original);
+    assert.equal(await requestState("old-time-change"), undefined);
     const moved = await call("654322", offers.reference, offers.version, attest, next);
+    assert.equal(await requestState("old-time-change"), "handled");
+    assert.equal(await requestState("unrelated-time-change"), undefined);
+    assert.equal(await requestState("cancel-request"), undefined);
+    await db.query(`insert into public.clinic_outcomes (event_key, account_id, location_id, channel, kind, details)
+      values ('new-time-change',$1,$2,'facebook_messenger','inquiry.followup_needed',$3)`,
+      [account, location, JSON.stringify({relatedRequestKey: moveKey, messengerRequestAction:"change_time"})]);
+    assert.equal(await requestState("new-time-change"), undefined);
     assert.equal(moved.status, "moved");
     assert.notEqual(moved.version, offers.version);
     assert.equal((await db.query("select previous_appointment_at from public.clinic_followup_states where event_key=$1",

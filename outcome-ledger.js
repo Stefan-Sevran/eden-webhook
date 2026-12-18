@@ -530,7 +530,8 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
         p_account: route.account_id, p_location: route.location_id, p_page: pageId, p_sender: senderId,
         p_reference: input.reference ?? null, p_version: input.version ?? null, p_service: input.service ?? null,
         p_event: input.eventKey ?? null, p_slot: input.slot ?? null,
-        p_other_days: Boolean(input.otherDays)
+        p_other_days: Boolean(input.otherDays),
+        ...(Number.isInteger(input.laterOn) && { p_later_on: input.laterOn })
       })
     });
   }
