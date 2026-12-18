@@ -8,7 +8,7 @@ const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const recentConversationLimit = 500;
-const messengerRelease = "1.2.5-beta.9";
+const messengerRelease = "1.2.5-beta.10";
 const startFreshTest = "EDEN_START_FRESH_TEST";
 const pageNumber = /^\d{5,30}$/;
 const fallback = {
@@ -130,6 +130,17 @@ const correctionPrefix = /^(?:(?:no|sorry|actually)[,.! ]+)?(?:(?:i meant|i said
 const correctedDate = new RegExp("^(" + dayPattern + ")(?:\\s+at\\s+(" + clockPattern +
   "))?(?:,?\\s+(?:instead|not\\s+(?:" + dayPattern + ")))?[.!?\\s]*$", "i");
 const requestsPerson = /\b(?:speak|talk|chat) (?:to|with) (?:a |the )?(?:human|person|someone|staff|team|dentist|doctor)\b|\b(?:someone|staff|team) (?:please )?(?:check|confirm|call|help)\b|\b(?:call me|contact me|human please|staff please)\b/i;
+const contactReception = {
+  tl: /\b(?:makipag[- ]?usap|makakausap|makausap)\s+(?:po\s+)?(?:(?:ako|ko|kami|namin)\s+)?(?:(?:sa|ang|ng|na|yung|‘yung|'yung)\s+)?(?:reception(?:ist)?|clinic staff|staff(?: ng clinic)?|taga[- ]?clinic|tao (?:sa|ng) clinic)\b/i,
+  ceb: /\b(?:makig[- ]?(?:istorya|estorya|storya|sulti)|maka[- ]?(?:istorya|estorya|storya|sulti)|maistorya)\s+(?:(?:ko|mi|ta|ba)\s+)*(?:sa|ang|ug|og|nga)\s+(?:reception(?:ist)?|clinic staff|staff(?: sa clinic)?|taga[- ]?clinic|tawo sa clinic)\b/i,
+  en: /^(?:(?:hi|hello|hey|thanks)[,!.\s]+)*(?:(?:(?:can|could|may|would) (?:i|we)|i(?:['’]d like| want| need) to|please) +(?:speak|talk|chat) (?:directly )?(?:to|with)|(?:can|could|would) you (?:please )?(?:put me through to|connect me (?:to|with)|transfer me to))\s+(?:(?:a|the|your) )?(?:human|person|someone|reception(?:ist)?|clinic (?:team|staff|reception(?:ist)?)|staff(?: member)?|dentist|doctor)\b|^(?:i (?:need|want) (?:a |the )?(?:human|receptionist|staff member)|(?:human|reception|receptionist|staff) please)[.!\s]*$/i
+};
+
+function receptionRequestLanguage(message) {
+  if (/\b(?:instead of|don['’]t|do not|huwag|ayaw)\b/i.test(message)) return "";
+  return Object.entries(contactReception).find(([, pattern]) => pattern.test(message.trim()))?.[0] || "";
+}
+
 const insuranceTopic = /\b(?:insurance|hmo|coverage|covered)\b/i;
 const familyBooking = /\b(?:for (?:my|our) (daughter|son|child|mother|father|mom|dad|wife|husband|partner|sister|brother)|para sa (?:akong|among|aking|aming) (asawa|anak))\b/i;
 const secondBooking = /\b(?:another|a second|an additional|a separate)\s+(?:appointment|booking|visit)\b/i;
@@ -690,9 +701,15 @@ function savedClinicPhone(facts) {
   return { number: matches[0][2], demo: matches.some(([, label]) => Boolean(label)) };
 }
 
-function clinicCallOption(facts) {
+function clinicCallOption(facts, language = "en") {
   const phone = savedClinicPhone(facts);
-  return phone && !phone.demo ? " You can also call the clinic at " + phone.number + "." : "";
+  if (!phone || phone.demo) return "";
+  const wording = {
+    en: " If you’d rather call, you can reach the clinic at ",
+    tl: " Kung mas gusto ninyong tumawag, puwede sa ",
+    ceb: " Kung mas gusto kang motawag, mao ni ang numero sa clinic: "
+  };
+  return wording[language] + phone.number + ".";
 }
 
 function clinicTimeLabel(timeZone) {
@@ -1259,6 +1276,30 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     const localized = ["tl", "ceb"].includes(replyLanguage)
       ? "Sige. " + reply.replace(/^Thanks, I’ve/, "I’ve") : reply;
     return { intent: "booking", reply: localized, ...request };
+  }
+
+  async function receptionReply(language, route, pageId, senderId, priorCase, submitted) {
+    const priorDraft = priorCase?.draft;
+    const priorKey = priorCase?.case_key;
+    const priorReceptionCase = priorKey && (priorDraft?.receptionHandoff ||
+      (priorDraft?.requestAction === "follow_up" && !priorDraft.staffQuestion));
+    const existing = priorReceptionCase && (submitted?.event_key === priorKey ? submitted :
+      await ledger.messengerCase(route, priorKey, pageId, senderId));
+    const open = existing?.kind === "inquiry.followup_needed" &&
+      !["handled", "cancelled", "booked"].includes(staffActionOf(existing));
+    const replies = {
+      en: ["I’ve sent your message to reception. They can reply here.",
+        "Reception already has your message. They can reply here."],
+      tl: ["Naipasa ko na ang mensahe ninyo sa reception. Makakasagot sila rito.",
+        "Nasa reception na ang mensahe ninyo. Makakasagot sila rito."],
+      ceb: ["Gipasa na nako ang imong mensahe sa reception. Makatubag sila dinhi.",
+        "Naa na sa reception ang imong mensahe. Makatubag sila dinhi."]
+    };
+    const reply = replies[language][open ? 1 : 0] + clinicCallOption(route.location.messenger_facts, language);
+    if (open) return { intent: "answer", reply, replyLanguage: language };
+    return { intent: "handoff", reply, replyLanguage: language, receptionHandoff: true,
+      requestAction: "follow_up", targetCaseKey: submitted?.kind === "booking.requested" ? submitted.event_key : undefined,
+      service: submitted?.details.service || "", requestedTime: "", patientName: submitted?.details.patientName };
   }
 
   async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false, locationId) {
@@ -2918,8 +2959,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         draft = { intent: "answer", reply };
       } else if (!hasAttachment && message.text) {
         customerMessage = message.text;
-        draft = await draftReply(page, context, history, message.text, route.location.messenger_facts,
-          route.location.timezone, received, submitted, false, canAutoBook ? route.location_id : undefined);
+        const receptionLanguage = page.selfService && !emergencyDescription.test(message.text) &&
+          receptionRequestLanguage(message.text);
+        draft = receptionLanguage
+          ? await receptionReply(receptionLanguage, route, pageId, senderId, priorCase, submitted)
+          : await draftReply(page, context, history, message.text, route.location.messenger_facts,
+            route.location.timezone, received, submitted, false, canAutoBook ? route.location_id : undefined);
         const greeting = !context && page.selfService && /^\s*(hey|hi(?: there)?|hello)\b/i.exec(message.text)?.[1]?.toLowerCase();
         if (greeting && draft.intent === "answer" && !draft.discussingUrgentCare &&
             !/^(?:hi|hello|hey|good (?:morning|afternoon|evening)|kumusta|maayong|magandang)\b/i.test(draft.reply)) {
@@ -3018,7 +3063,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         channel: "facebook_messenger", kind: intent === "booking" ? "booking.requested" : "inquiry.followup_needed",
         status: intent === "booking" ? "AWAITING_CLINIC" : "NEEDS_STAFF",
         summary: testId ? "Messenger setup test" : turn.draft.staffQuestion ? "Messenger patch-test question" :
-          requestAction ? followupTitles[requestAction] :
+          turn.draft.receptionHandoff ? "Messenger request to speak to reception" : requestAction ? followupTitles[requestAction] :
           intent === "booking" ? "Messenger booking request" : "Messenger conversation needs staff",
         details: {
           pageId, ...(testId ? { demo: true, messengerSetupTestId: testId } : { senderId }),

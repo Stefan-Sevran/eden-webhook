@@ -1367,7 +1367,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.9"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.10"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -2901,7 +2901,7 @@ test("Isla verifies missing patch-test details, offers only approved phone numbe
       assert.match(fact, /from ₱1,200.*clinic can confirm whether a patch test is included.*separate visit/i);
       assert.doesNotMatch(fact, /can’t confirm|would you like me to ask/i);
       if (demo) assert.doesNotMatch(fact, /555-0142/);
-      else assert.match(fact, /call the clinic at \+1 202-555-0142/);
+      else assert.match(fact, /reach the clinic at \+1 202-555-0142/);
       assert.equal(f.cases.size, 1);
       const confirmation = "Is that Isla’s actual policy? Could someone at the clinic confirm whether it’s included and whether I need a separate appointment?";
       assert.match(await say("escalate-patch-question", confirmation), /sent your patch-test question/i);
@@ -2968,6 +2968,59 @@ test("Isla uses Tagalog consent only after a direct booking prompt", async () =>
     assert.equal(f.cases.size, 0, "The calendar reservation owns the booking record");
   } finally {
     clock.now = timestamp + 1000;
+  }
+});
+
+test("requests to speak to reception create one linked handoff across three languages", async () => {
+  const examples = [
+    ["Can I speak to a person about my appointment?", "en", /sent your message to reception/i],
+    ["Pwede po ba akong makipag-usap sa receptionist tungkol sa appointment ko?", "tl", /naipasa.*sa reception/i],
+    ["Pwede ko makig-istorya sa receptionist bahin sa akong appointment?", "ceb", /gipasa.*sa reception/i]
+  ];
+  for (const [index, [text, language, sent]] of examples.entries()) {
+    const f = fixture(null, null, () => assert.fail("A direct request for reception should not require a model response"));
+    f.route.status = "connected";
+    f.route.location.timezone = "Asia/Manila";
+    f.route.location.messenger_facts = {hours: "Monday to Saturday, 10 AM to 6 PM.", bookingMode: "requests",
+      bookingRules: (index === 2 ? "Demo reception number: " : "Clinic phone: ") + "+1 202-555-0142."};
+    const thread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+    const messenger = f.make({pages: new Map([[pageId, {...page, selfService: true}]])});
+    const say = async (id, message) => {
+      await messenger.processPayload(payload(id, message, ++clock.now));
+      return f.sends.at(-1).message.text;
+    };
+    try {
+      clock.now = Date.parse("2026-12-18T09:46:00Z");
+      const booking = {event_key: "isla-reception-visit", account_id: accountId, location_id: locationId, kind: "booking.requested",
+        details: {pageId, senderId: sender, service: "Laser hair removal", requestedTime: "Wednesday, December 30, 2026 at 2:00 PM"}};
+      f.cases.set(booking.event_key, booking);
+      f.turns.set("isla-reception-visit", {state: "sent", conversation_key: thread, case_key: booking.event_key,
+        received_at: new Date(clock.now - 100).toISOString(), draft: {intent: "answer", reply: "Your visit is booked."}});
+      f.touch({action: "booked", appointment_at: "2026-12-30T06:00:00Z"});
+      assert.match(await say("routine-hours", "What are your opening hours?"), /10 AM to 6 PM/i);
+      assert.equal(f.cases.size, 1);
+      const originalCase = f.ledger.messengerCase;
+      f.ledger.messengerCase = async (...args) => {
+        const found = await originalCase(...args);
+        return found?.event_key === booking.event_key ? found : found ? {...found, staffAction: null} : null;
+      };
+      const reply = await say("initial-reception-request", text);
+      assert.match(reply, sent);
+      if (index === 2) assert.doesNotMatch(reply, /555-0142/);
+      else assert.match(reply, /555-0142/);
+      const handoff = [...f.cases.values()].at(-1);
+      assert.equal(handoff.details.replyLanguage, language);
+      assert.equal(handoff.details.relatedRequestKey, booking.event_key);
+      assert.equal(handoff.kind, "inquiry.followup_needed");
+      assert.equal(handoff.details.messengerRequestAction, "follow_up");
+
+      const [otherText] = examples[(index + 1) % examples.length];
+      const repeat = await say("repeat-in-another-language", otherText);
+      assert.match(repeat, /already has your message|naa na sa reception|nasa reception na/i);
+      assert.equal(f.cases.size, 2);
+    } finally {
+      clock.now = timestamp + 1000;
+    }
   }
 });
 
