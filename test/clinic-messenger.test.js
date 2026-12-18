@@ -1367,7 +1367,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.8"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.9"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -2355,7 +2355,7 @@ test("Harborlight replay separates walk-ins, checks the revised Monday, and acce
       assert.match(await say("Yessir!"), /full name/);
       assert.match(await say("Doris Decker"), /^Cleaning · Monday, December 14, 2026 at 4 pm · Doris Decker\. Would you like/i);
       assert.match(await say("Okay"), /Just checking, should I book/);
-      assert.match(await say("Heck yeah?"), /Want me to go ahead and check/);
+      assert.match(await say("Heck yeah?"), /Should I go ahead and book that time/);
       assert.deepEqual(attempts, []);
       assert.equal(f.cases.size, 0);
       assert.match(await say(consent), /You’re booked.*4:00 PM.*See you then! 🙂/);
@@ -2898,7 +2898,8 @@ test("Isla verifies missing patch-test details, offers only approved phone numbe
         conversation_key: outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender),
         draft: {intent: "answer", reply: "Your laser hair removal appointment is booked."}});
       const fact = await say("ask-patch-policy", "Is a patch test included in the ₱1,200 starting price for laser hair removal, and would I need a separate appointment for it?");
-      assert.match(fact, /from ₱1,200.*can’t confirm.*whether a patch test is included.*separate visit/i);
+      assert.match(fact, /from ₱1,200.*clinic can confirm whether a patch test is included.*separate visit/i);
+      assert.doesNotMatch(fact, /can’t confirm|would you like me to ask/i);
       if (demo) assert.doesNotMatch(fact, /555-0142/);
       else assert.match(fact, /call the clinic at \+1 202-555-0142/);
       assert.equal(f.cases.size, 1);
@@ -2914,6 +2915,59 @@ test("Isla verifies missing patch-test details, offers only approved phone numbe
     } finally {
       clock.now = timestamp + 1000;
     }
+  }
+});
+
+test("Isla uses Tagalog consent only after a direct booking prompt", async () => {
+  const f = fixture(null, null, ({message}) => {
+    assert.match(message, /^Can I book laser hair removal/);
+    return {intent: "booking", service: "Laser hair removal", replyLanguage: "en",
+      requestedDay: "Tuesday, December 29", requestedClock: "2 PM", reply: "Would you like to book that time?"};
+  });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {services: "Laser hair removal: from ₱1,200 per session for small areas.",
+    bookingMode: "requests", hours: "Daily 10:00 AM to 6:00 PM."};
+  const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+  f.ledger.messengerAutoBookingAvailable = async () => true;
+  const reservations = [];
+  f.ledger.reserveMessengerAutoBooking = async (_route, key, _turn, details, primary) => {
+    reservations.push({details, primary});
+    return {status: "booked", starts_at: "2026-12-29T06:00:00Z", timezone: "Asia/Manila",
+      reference: key.slice(0, 12), version: clock.now};
+  };
+  f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+  const messenger = f.make({automaticBooking: true, freshTestThread,
+    pages: new Map([[pageId, {...page, selfService: true}]])});
+  const say = async (id, text) => {
+    const message = payload(id, text, ++clock.now);
+    await messenger.processPayload(message);
+    return message;
+  };
+  try {
+    clock.now = Date.parse("2026-12-18T09:31:00Z");
+    await say("nova-review", "Can I book laser hair removal on Tuesday, December 29 at 2 PM Manila time? My name is Nova Stagingtest.");
+    assert.match(f.sends.at(-1).message.text, /would you like me to book/i);
+    await say("nova-patch", "Before I confirm, is a patch test included in the price, and would it need a separate visit?");
+    assert.match(f.sends.at(-1).message.text, /clinic can confirm whether a patch test is included/i);
+    await say("nova-ambiguous-tagalog", "sige po");
+    assert.match(f.sends.at(-1).message.text, /should I book that time/i);
+    assert.equal(reservations.length, 0);
+    await say("nova-acknowledge", "k");
+    assert.match(f.sends.at(-1).message.text, /should I go ahead and book that time/i);
+    assert.equal(reservations.length, 0);
+    assert.equal(f.cases.size, 0);
+
+    const consent = await say("nova-tagalog-consent", "sige po");
+    await messenger.processPayload(consent);
+    assert.equal(reservations.length, 1);
+    assert.equal(reservations[0].primary, "2026-12-29T14:00:00");
+    assert.equal(reservations[0].details.patientName, "Nova Stagingtest");
+    assert.equal(reservations[0].details.service, "Laser hair removal");
+    assert.match(f.sends.at(-1).message.text, /you’re booked.*December 29.*2:00 PM/i);
+    assert.equal(f.cases.size, 0, "The calendar reservation owns the booking record");
+  } finally {
+    clock.now = timestamp + 1000;
   }
 });
 

@@ -8,7 +8,7 @@ const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const recentConversationLimit = 500;
-const messengerRelease = "1.2.5-beta.8";
+const messengerRelease = "1.2.5-beta.9";
 const startFreshTest = "EDEN_START_FRESH_TEST";
 const pageNumber = /^\d{5,30}$/;
 const fallback = {
@@ -72,6 +72,9 @@ const explicitTimeChange = new RegExp("^(?:(?:can|could|may|would) (?:i|we|you) 
   "(" + clockPattern + ")(?:\\s+((?:cebu|manila|philippine|ph) time))?[.!?\\s]*$", "i");
 const plainOkay = /^ok(?:ay)?[.!\s]*$/i;
 const staffSendQuestion = /\b(?:would you like me to send (?:it|(?:this|the|that) request)(?: to the clinic(?: team)?(?: for confirmation)?)?|should I send (?:it|(?:this|the|that) request) to the clinic)\?/i;
+const directBookingApprovalPrompt = /(?:would you like me to book (?:that time if it[’']s available|your first available choice)|should i (?:go ahead and )?book that time(?: if it[’']s available)?|should i send that request to the clinic|want me to ask the clinic to confirm that time|ipadala nako sa clinic para ma-confirm|ipapasa ko ba sa clinic para makumpirma)\?\s*$|(?:tubag og oo aron ma-book ang unang bakanteng oras sa imong mga pili|mag-reply ng oo para ma-book ang unang bakanteng oras sa mga pinili mo)\.\s*$/i;
+const politeTagalogApproval = /^sige[ ,]+po[.!\s]*$/i;
+const briefAcknowledgement = /^k[.!\s]*$/i;
 const approveNewRequest = /^(?:yes(?:,? please)?|please do|go ahead|send it)[.!\s]*$/i;
 const agreesToSuggestedTime = /^(?:(?:oh|ah)[,\s]+)?(?:y|yes+(?:\s*(?:sir|ma['’]?am))?|yeps*|yup+|yeah+|yeh|correct|okay|ok|sure(?:[,\s]+(?:ok(?:ay)?|thing))?|exactly|absolutely|definitely|perfect|sounds good|that(?:['’]s| is) (?:right|correct|perfect)|that works(?: for me)?|oo(?: po)?|opo|sakto|ใช่(?:ครับ|ค่ะ)?)(?:[,\s]+(?:please|exactly|correct|that(?:['’]s| is) (?:right|correct)|that works(?: for me)?|sounds good|perfect))?[.!\s]*$/i;
 const clearBookingConsent = /^(?:(?:oh|ah)[,\s]+)?(?:(?:yeps*|yeah+|yeh|yup+|yes)[,\s]+)?(?:(?:i (?:want to|wanna|would like to)|i['’]d like to|let(?:['’]s| us)|please|go ahead and) (?:book|confirm|send)(?: (?:it|that date|that time|that slot|the appointment|the request|the booking))?|yeps*|yeah+|yeh|yup+|sure[,\s]+(?:thing|ok(?:ay)?)|oo(?: po)?|opo)(?:,? please)?[.!\s]*$/i;
@@ -82,9 +85,14 @@ const confirmsConsultationOnly = /^(?:(?:yes|yeah|yeh|yeps*|yup)(?:[,\s]+ok(?:ay
 const consultationLabel = /^(?:dental )?consult(?:ation|ing)$/i;
 const directBookingQuestion = /\b(?:can|could|may) (?:i|we) (?:book|confirm)\b[^.!?]*\b(?:directly|with you|here (?:on|in) messenger)\b[^.!?]*\?/i;
 
-function reviewConsent(text, primaryClock, proposedBackup = false, service = "") {
+function reviewConsent(text, primaryClock, proposedBackup = false, service = "", previousReply = "") {
   const message = text.trim().replace(/^[?\s]+/, "").replace(/[\s😉🙂😊👍👌\uFE0F]+$/u, "");
   if (/^(?:ye+s+|(?:yes|ye+s+) (?:please|go ahead|book it)|of course(?:,? please)?|i (?:already )?said ye+s+(?: already)?)[.!\s]*$/i.test(message)) return true;
+  if (politeTagalogApproval.test(message)) {
+    const staffPrompt = previousReply.match(staffSendQuestion)?.[0];
+    return directBookingApprovalPrompt.test(previousReply) ||
+      Boolean(staffPrompt && previousReply.trimEnd().endsWith(staffPrompt));
+  }
   if (approveNewRequest.test(message) || clearBookingConsent.test(message)) return true;
   if (/^(?:(?:heck|hell)[,\s]+(?:yes|yea+h+|yeps*)|yes\s*(?:sir|ma['’]?am)|absolutely|definitely|for sure)(?:,? please)?[.!\s]*$/i.test(message)) return true;
   if (/^(?:(?:yes|yeah|yeh|yeps*|yup)[,\s]+(?:ok(?:ay)?|go ahead|that works(?: for me)?|sounds good)|sure|go for it|sounds good)(?:,? please)?[.!\s]*$/i.test(message)) return true;
@@ -1392,11 +1400,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const earlierQuestion = previous?.patchTestFollowup;
       const patchQuestion = patchTestTopic.test(message);
       const followsPatchQuestion = earlierQuestion && patchTestTopic.test(previous.reply || "");
-      const acceptsOffer = earlierQuestion === "offered" && followsPatchQuestion &&
+      const acceptsLegacyOffer = earlierQuestion === "offered" && followsPatchQuestion &&
+        /Would you like me to ask them here\?/i.test(previous.reply) &&
         /^(?:yes(?:[, ]+please)?|please do|please ask)[.!\s]*$/i.test(message);
       const askingStaff = (patchQuestion || followsPatchQuestion) &&
         (asksStaffToConfirm.test(message) || requestsPerson.test(message));
-      if (askingStaff || acceptsOffer) {
+      if (askingStaff || acceptsLegacyOffer) {
         if (earlierQuestion === "sent") {
           return { ...previous, intent: "answer",
             reply: "Your patch-test question is with the clinic team. They can reply here." };
@@ -1416,11 +1425,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         const service = mentionedServices.length === 1 ? mentionedServices[0] :
           submitted?.details?.service || previous?.service || "";
         const approvedPrice = service ? savedPriceReply("How much is " + service + "?", facts) : "";
-        const reply = "I can’t confirm the clinic’s patch-test policy here.";
         return { ...previous, intent: "answer",
-          patchTestFollowup: "offered",
-          reply: [approvedPrice, reply,
-            "The clinic team can confirm whether a patch test is included and whether it needs a separate visit. Would you like me to ask them here?"]
+          patchTestFollowup: earlierQuestion === "sent" ? "sent" : "discussed",
+          reply: [approvedPrice, "The clinic can confirm whether a patch test is included and whether it needs a separate visit."]
             .filter(Boolean).join(" ") + clinicCallOption(facts) };
       }
     }
@@ -1467,7 +1474,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     };
     const clarifyReview = () => {
       const questions = previous.autoBookingOffered
-        ? ["Just checking, should I book that time if it’s available?", "Want me to go ahead and check that slot?"]
+        ? ["Just checking, should I book that time if it’s available?", "Should I go ahead and book that time?"]
         : ["Just checking, should I send that request to the clinic?", "Want me to ask the clinic to confirm that time?"];
       return { ...previous, reply: questions[previous.reply === questions[0] ? 1 : 0] };
     };
@@ -1776,9 +1783,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const acknowledgesStaffRequest = sendPrompt && !previous.autoBookingOffered &&
         fullPatientName(previous.patientName) && previous.reply.trimEnd().endsWith(sendPrompt);
       confirmedReview = !changesDay && (acknowledgesStaffRequest ||
-        reviewConsent(message, previous.requestedClock, Boolean(reviewBackup?.time), previous.service));
+        reviewConsent(message, previous.requestedClock, Boolean(reviewBackup?.time), previous.service, previous.reply));
       if (previous.awaitingTimeChoice && (confirmedReview || /^ok(?:ay)?[.!\s]*$/i.test(message))) {
         return { ...previous, reply: "Should I keep " + previous.requestedClock + " on your request, or would you prefer a different time?" };
+      }
+      if (briefAcknowledgement.test(message) || (politeTagalogApproval.test(message) && !confirmedReview)) {
+        return clarifyReview();
       }
       if (reviewBackup?.closed) return { ...previous, awaitingReviewBackup: true, backupDay: reviewBackup.day,
         reply: closedTimeReply(reviewBackup.clock, reviewBackup.closed, previous.replyLanguage, previous.requestedClock) };
@@ -2918,7 +2928,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         }
         const shouldReserve = canAutoBook && draft.intent === "booking" && draft.tryAutoBooking === true &&
           context?.pendingAction === "review_booking_request" &&
-          reviewConsent(message.text, context.requestedClock, Boolean(draft.backupRequestedTime), context.service);
+          reviewConsent(message.text, context.requestedClock, Boolean(draft.backupRequestedTime), context.service, context.reply);
         if (shouldReserve) {
           const primary = localAppointmentTime(draft.requestedTime);
           const backup = localAppointmentTime(draft.backupRequestedTime);
