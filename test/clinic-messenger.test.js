@@ -2704,6 +2704,13 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       assert.match((await say("Actually, keep it.")).text, /leave your appointment as it is/i);
       await say("3 PM");
       assert.equal(requests().length, 0, "The time must not revive the withdrawn cancellation");
+      assert.match((await say("Please cancel my appointment.")).text, /which appointment/i);
+      await say("Wait, could we move it to 3 PM instead?");
+      assert.equal(requests().length, 0, "Switching to a time change must not submit a cancellation");
+      assert.match((await say("Please cancel my appointment.")).text, /which appointment/i);
+      await say("I was only asking about the fee. Please keep my appointment.");
+      await say("3 PM");
+      assert.equal(requests().length, 0, "Keeping the appointment must clear the pending cancellation choice");
       assert.match((await say("Please cancel my skin consultation on Wednesday, December 23 at 3 PM.")).text,
         /sent your cancellation request.*3:00 PM.*confirm/i);
       await say("Please cancel my skin consultation on Wednesday, December 23 at 3 PM.");
