@@ -1502,6 +1502,55 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       service: submitted?.details.service || "", requestedTime: "", patientName: submitted?.details.patientName };
   }
 
+  function reviewRequest(request, patientName, language, timeZone) {
+    const backup = request.backupRequestedTime;
+    const automatic = request.autoBookingOffered === true;
+    const displayService = request.service.replace(/^\p{L}/u, initial => initial.toUpperCase());
+    const date = Date.parse(request.dayLabel + " UTC");
+    const displayTime = replyLocales[language] && language !== "en" && Number.isFinite(date) && request.requestedClock
+      ? new Intl.DateTimeFormat(replyLocales[language], { dateStyle: "full", timeZone: "UTC" }).format(date) +
+        " · " + request.requestedClock + (timeZone === "Asia/Manila" ? " oras sa Manila" : "")
+      : request.requestedTime;
+    const summary = displayService + " · " + displayTime + " · " + patientName + ".";
+    const next = automatic ? (backup ? "Would you like me to book your first available choice?" : "Would you like me to book that time if it’s available?") :
+      "Would you like me to send it to the clinic for confirmation?";
+    const english = backup
+      ? "I’ve added " + backup + " as your backup. " + next
+      : (request.checkAvailability && !automatic
+        ? "I can ask the clinic to check " + request.requestedTime + " for " +
+          (request.bookingFor ? patientName + "’s" : "your") + " " + request.service.toLowerCase() +
+          ". Would you like me to send the request?"
+        : summary + " " + next);
+    const replies = {
+      en: english,
+      ceb: (backup ? "Nadugang na ang backup nimo: " + backup + "." : summary) +
+        (automatic ? " Tubag og Oo aron ma-book ang unang bakanteng oras sa imong mga pili."
+          : " Ipadala nako sa clinic para ma-confirm?"),
+      tl: (backup ? "Nadagdag na ang backup mo: " + backup + "." : summary) +
+        (automatic ? " Mag-reply ng Oo para ma-book ang unang bakanteng oras sa mga pinili mo."
+          : " Ipapasa ko ba sa clinic para makumpirma?")
+    };
+    return { ...request, intent: "answer", pendingAction: "review_booking_request", patientName,
+      replyLanguage: language, reply: replies[language] || replies.en };
+  }
+
+  function reviewChangedBookingMode(request, automatic, language, timeZone) {
+    const review = reviewRequest({ ...request, autoBookingOffered: automatic }, request.patientName, language, timeZone);
+    const intro = automatic
+      ? localizedChoice(language, "Online booking is now available for this service.",
+        "Puwede nang mag-book online para sa serbisyong ito.", "Pwede na mag-book online para ani nga serbisyo.")
+      : localizedChoice(language, "This appointment now needs confirmation from the clinic.",
+        "Kailangan na ng kumpirmasyon mula sa clinic para sa appointment na ito.", "Kinahanglan na og kumpirmasyon sa clinic para ani nga appointment.");
+    return { ...review, reply: intro + " " + review.reply };
+  }
+
+  async function automaticBookingAvailable(locationId, service) {
+    return Boolean(locationId && await ledger.messengerAutoBookingAvailable(locationId, service).catch(() => {
+      logger.warn("Messenger automatic booking settings unavailable");
+      return false;
+    }));
+  }
+
   async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false, locationId) {
     const needsReview = page.selfService && !calendarGuidance;
     if (needsReview) text = text.replace(/\btomiorrow\b/gi, "tomorrow");
@@ -1667,7 +1716,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         /\b(?:if|whether)\s+(?:i|we)\s+(?:can|could|may|would be able to)\s+(?:still\s+)?(?:cancel|reschedule)\b/i.test(message);
       const asksPolicy = /\b(?:policy|fee|notice|if (?:i|we))\b/i.test(message);
       const localCancellationFee = asksLocalCancellationFee.test(message);
-      const mentionsCancellation = localCancellationFee || asksAboutCondition || (asksCancellationPolicy.test(message) &&
+      const priorPolicy = previous?.cancellationPolicySnapshot;
+      const rechecksCancellation = priorPolicy && /^(?:is that still (?:right|correct|current|the policy)|does that still apply)[?.!\s]*$/i.test(message) &&
+        ["en", "tl", "ceb"].some(priorLanguage => previous.reply?.includes(localizedCancellationPolicy(priorPolicy, priorLanguage)));
+      const mentionsCancellation = rechecksCancellation || localCancellationFee || asksAboutCondition || (asksCancellationPolicy.test(message) &&
         (asksPolicy || (message.includes("?") && !clockMention.test(message) && ![...message.matchAll(dayMention)].length)));
       const mentionsInsurance = asksInsurancePolicy.test(message);
       const insurancePolicy = mentionsInsurance && savedPolicy(facts, "insurance policy");
@@ -1688,7 +1740,11 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
               : " Reply Yes to send your request to the clinic for confirmation."
             : " I’ll keep your current details here if you decide to continue."
           : "";
-        return { ...previous, intent: "answer", reply: [cancellation, insurance].filter(Boolean).join(" ") + draftNote };
+        const update = rechecksCancellation && savedCancellation && savedCancellation !== priorPolicy ? localizedChoice(language,
+          "The clinic’s cancellation policy has changed. ", "Nagbago na ang cancellation policy ng clinic. ",
+          "Nausab na ang cancellation policy sa clinic. ") : "";
+        return { ...previous, intent: "answer", ...(mentionsCancellation && { cancellationPolicySnapshot: savedCancellation }),
+          reply: update + [cancellation, insurance].filter(Boolean).join(" ") + draftNote };
       }
     }
     const lastSentence = message.split(/(?<=[.!?])\s+/).at(-1);
@@ -1796,37 +1852,6 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     if (needsReview && /^(?:(?:a )?(?:new|another|separate) (?:booking|appointment)|(?:hi|hello|hey),? again[,.!\s]+(?:can|could|may) (?:i|we) (?:make (?:a booking|an appointment)|book)(?: (?:soon|please))?)[.!?\s]*$/i.test(text.trim())) {
       return { intent: "answer", bookingActive: true, newBooking: true, reply: "Of course. What would you like to come in for?" };
     }
-    const reviewRequest = (request, patientName, language) => {
-      const backup = request.backupRequestedTime;
-      const automatic = request.autoBookingOffered === true;
-      const displayService = request.service.replace(/^\p{L}/u, initial => initial.toUpperCase());
-      const date = Date.parse(request.dayLabel + " UTC");
-      const displayTime = replyLocales[language] && language !== "en" && Number.isFinite(date) && request.requestedClock
-        ? new Intl.DateTimeFormat(replyLocales[language], { dateStyle: "full", timeZone: "UTC" }).format(date) +
-          " · " + request.requestedClock + (timeZone === "Asia/Manila" ? " oras sa Manila" : "")
-        : request.requestedTime;
-      const summary = displayService + " · " + displayTime + " · " + patientName + ".";
-      const next = automatic ? (backup ? "Would you like me to book your first available choice?" : "Would you like me to book that time if it’s available?") :
-        "Would you like me to send it to the clinic for confirmation?";
-      const english = backup
-        ? "I’ve added " + backup + " as your backup. " + next
-        : (request.checkAvailability && !automatic
-          ? "I can ask the clinic to check " + request.requestedTime + " for " +
-            (request.bookingFor ? patientName + "’s" : "your") + " " + request.service.toLowerCase() +
-            ". Would you like me to send the request?"
-          : summary + " " + next);
-      const replies = {
-        en: english,
-        ceb: (backup ? "Nadugang na ang backup nimo: " + backup + "." : summary) +
-          (automatic ? " Tubag og Oo aron ma-book ang unang bakanteng oras sa imong mga pili."
-            : " Ipadala nako sa clinic para ma-confirm?"),
-        tl: (backup ? "Nadagdag na ang backup mo: " + backup + "." : summary) +
-          (automatic ? " Mag-reply ng Oo para ma-book ang unang bakanteng oras sa mga pinili mo."
-            : " Ipapasa ko ba sa clinic para makumpirma?")
-      };
-      return { ...request, intent: "answer", pendingAction: "review_booking_request", patientName,
-        replyLanguage: language, reply: replies[language] || replies.en };
-    };
     const clarifyReview = () => {
       const questions = previous.autoBookingOffered
         ? localizedChoice(language,
@@ -1887,14 +1912,11 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         tl: ["Ano ang buong pangalan ng pasyente para sa appointment?", "Sino ang pupunta? Pakibigay ang buong pangalan niya."]
       };
       if (fullPatientName(draft.patientName)) {
-        const autoBookingOffered = automaticBooking && locationId && (draft.intent === "booking" || draft.serviceNeedsCheck) &&
-          await ledger.messengerAutoBookingAvailable(locationId, draft.service).catch(() => {
-            logger.warn("Messenger automatic booking settings unavailable");
-            return false;
-          });
+        const autoBookingOffered = (draft.intent === "booking" || draft.serviceNeedsCheck) &&
+          await automaticBookingAvailable(locationId, draft.service);
         // A saved rule for this exact location and service resolves a model-only service verification flag.
         const review = reviewRequest({ ...draft, ...(autoBookingOffered && { serviceNeedsCheck: false }),
-          autoBookingOffered: Boolean(autoBookingOffered) }, draft.patientName, language);
+          autoBookingOffered: Boolean(autoBookingOffered) }, draft.patientName, language, timeZone);
         if (previous?.pendingAction === "review_booking_request" && previous.service === review.service &&
             previous.requestedTime === review.requestedTime && previous.patientName === review.patientName &&
             previous.backupRequestedTime === review.backupRequestedTime && previous.autoBookingOffered === review.autoBookingOffered) {
@@ -2215,6 +2237,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       delete request.intent;
       delete request.reply;
       if (!fullPatientName(request.patientName)) return finalizeIntake(request, request.replyLanguage);
+      const automatic = await automaticBookingAvailable(locationId, request.service);
+      if (automatic !== Boolean(request.autoBookingOffered)) {
+        return reviewChangedBookingMode(request, automatic, request.replyLanguage, timeZone);
+      }
       const saved = finalizeBooking(request, previous, facts, timeZone, received, previous.replyLanguage, history);
       if (saved.intent === "answer") return saved;
       const reply = {
@@ -3478,9 +3504,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
                 : localizedChoice(language, draft.requestedTime + " isn’t available for online booking.",
                   "Walang bakante sa napili mong oras para sa online booking.",
                   "Walay bakante sa imong gipiling oras para sa online booking.");
-              draft.reply = availability + " " + draft.reply + (backup ? localizedChoice(language,
-                " What other time would work for you?", " Anong ibang oras ang puwede sa iyo?", "Unsang laing oras ang angay nimo?") : "") +
+              draft.reply = availability + " " + draft.reply + localizedChoice(language,
+                " What other time would work for you?", " Anong ibang oras ang puwede sa iyo?", " Unsang laing oras ang angay nimo?") +
                 clinicCallOption(route.location.messenger_facts, language);
+            } else if (reservation.status === "disabled") {
+              draft = reviewChangedBookingMode(context, false, draft.replyLanguage, route.location.timezone);
             } else if (reservation.status === "changed") {
               draft = { intent: "answer", reply: "This appointment has already changed. Please check your latest confirmation here." };
             }
