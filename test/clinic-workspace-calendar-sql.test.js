@@ -387,10 +387,10 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     assert.deepEqual((await settings("Consultation", true)).rules.map(rule=>rule.service), ["cleaning","consultation"]);
     assert.deepEqual((await settings("Consultation", false)).rules.map(rule=>rule.service), ["cleaning"]);
 
-    const reserve = async (label, service, primary, backup = null, betaAccount = account) => (await db.query(
+    const reserve = async (label, service, primary, backup = null, betaAccount = account, senderId = "654322") => (await db.query(
       "select public.reserve_messenger_auto_booking($1,$2,$3,$4,$5,$6,$7) as value",
       [betaAccount,location,outcomeKey("beta-case",label),outcomeKey("beta-turn",label),
-        { service, patientName:"Test Patient", pageId:"123456", senderId:"654322" },
+        { service, patientName:"Test Patient", pageId:"123456", senderId },
         primary,backup])).rows[0].value;
     await assert.rejects(reserve("forbidden","Cleaning","2099-12-28 11:00"), { code:"42501" });
     await db.exec("reset role");
@@ -428,6 +428,20 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       ["facebook_messenger","booked","2099-12-28T05:00:00.000Z",outcomeKey("beta-case","first choice")],
       ["facebook_messenger","booked","2099-12-28T07:00:00.000Z",outcomeKey("beta-case","backup choice")]
     ]);
+    const sharedTime = "2099-12-28 16:00";
+    const contenders = [["first contender", "654322"], ["second contender", "654323"]];
+    const results = await Promise.all(contenders.map(([label, senderId]) =>
+      reserve(label, "Cleaning", sharedTime, null, account, senderId)));
+    assert.deepEqual(results.map(({ status }) => status).sort(), ["booked", "unavailable"]);
+    const winner = results.findIndex(({ status }) => status === "booked");
+    const [label, senderId] = contenders[winner];
+    assert.deepEqual(await reserve(label, "Cleaning", sharedTime, null, account, senderId), results[winner]);
+    const winnerKey = outcomeKey("beta-case", label);
+    const collisionKeys = contenders.map(([candidate]) => outcomeKey("beta-case", candidate));
+    const { rows: collisionOutcomes } = await db.query("select event_key from public.clinic_outcomes where event_key = any($1)", [collisionKeys]);
+    const { rows: collisionCalendar } = await db.query("select source_event_key from public.clinic_native_calendar_entries where source_event_key = any($1)", [collisionKeys]);
+    assert.deepEqual(collisionOutcomes, [{ event_key: winnerKey }]);
+    assert.deepEqual(collisionCalendar, [{ source_event_key: winnerKey }]);
   } finally {
     await db.close();
   }
