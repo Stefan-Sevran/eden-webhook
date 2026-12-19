@@ -72,6 +72,7 @@ const explicitTimeChange = new RegExp("^(?:(?:can|could|may|would) (?:i|we|you) 
   "(" + clockPattern + ")(?:\\s+((?:cebu|manila|philippine|ph) time))?[.!?\\s]*$", "i");
 const plainOkay = /^ok(?:ay)?[.!\s]*$/i;
 const staffSendQuestion = /\b(?:would you like me to send (?:it|(?:this|the|that) request)(?: to the clinic(?: team)?(?: for confirmation)?)?|should I send (?:it|(?:this|the|that) request) to the clinic)\?/i;
+const explicitStaffSendConsent = /^(?:(?:ye+s+|yeah|sure)[,\s]+)?(?:please[,\s]+)?send (?:it|(?:this|the|that|my) (?:booking )?request) to (?:the clinic(?: team)?|reception)(?: for confirmation)?(?:,? please)?[.!\s]*$/i;
 const localizedStaffSendQuestion = /(?:Ipapasa ko ba sa clinic (?:ang request mo|para makumpirma)|Ipadala nako sa clinic (?:ang imong hangyo|para ma-confirm))\?$/i;
 const directBookingApprovalPrompt = /(?:would you like me to book (?:that time if it[’']s available|your first available choice)|should i (?:go ahead and )?book that time(?: if it[’']s available)?|should i send that request to the clinic|want me to ask the clinic to confirm that time|ipadala nako sa clinic para ma-confirm|ipapasa ko ba sa clinic para makumpirma|i-book ko ba ang oras na iyon kung bakante pa|itutuloy ko na ba ang pag-book sa oras na iyon|i-book nako ang oras kung bakante pa|ipadayon nako ang pag-book sa maong oras|ipapasa ko ba sa clinic ang request mo|ipa-check ko ba sa clinic ang oras na iyon|ipadala nako sa clinic ang imong hangyo|ipa-check nako sa clinic ang maong oras)\?\s*$|(?:tubag og oo aron ma-book ang unang bakanteng oras sa imong mga pili|mag-reply ng oo para ma-book ang unang bakanteng oras sa mga pinili mo)\.\s*$/i;
 const politeTagalogApproval = /^sige[ ,]+po[.!\s]*$/i;
@@ -88,12 +89,17 @@ const directBookingQuestion = /\b(?:can|could|may) (?:i|we) (?:book|confirm)\b[^
 
 function reviewConsent(text, primaryClock, proposedBackup = false, service = "", previousReply = "") {
   const message = text.trim().replace(/^[?\s]+/, "").replace(/[\s😉🙂😊👍👌\uFE0F]+$/u, "");
+  const staffPrompt = previousReply.match(staffSendQuestion)?.[0];
+  const asksToSend = Boolean(staffPrompt && previousReply.trimEnd().endsWith(staffPrompt));
+  if (explicitStaffSendConsent.test(message)) {
+    return asksToSend || localizedStaffSendQuestion.test(previousReply.trimEnd()) ||
+      /(?:want me to ask the clinic to confirm that time|ipa-check ko ba sa clinic ang oras na iyon|ipa-check nako sa clinic ang maong oras)\?\s*$/i.test(previousReply);
+  }
   if (/^(?:ye+s+|(?:yes|ye+s+) (?:please|go ahead|book it)|of course(?:,? please)?|i (?:already )?said ye+s+(?: already)?)[.!\s]*$/i.test(message)) return true;
   if (politeTagalogApproval.test(message)) {
-    const staffPrompt = previousReply.match(staffSendQuestion)?.[0];
     return directBookingApprovalPrompt.test(previousReply) ||
       localizedStaffSendQuestion.test(previousReply.trimEnd()) ||
-      Boolean(staffPrompt && previousReply.trimEnd().endsWith(staffPrompt));
+      asksToSend;
   }
   if (/^(?:oo[,\s]+)?ipadala(?:\s+palihog)?[.!\s]*$/i.test(message)) {
     return localizedStaffSendQuestion.test(previousReply.trimEnd());
@@ -2094,7 +2100,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const messages = bookingMessages[previous.replyLanguage];
       if (previous.awaitingTimeChoice && /^(?:keep (?:it|that time|the original time)|(?:the )?original time (?:works|is fine))(?:,? please)?[.!\s]*$/i.test(message)) {
         const { awaitingTimeChoice, ...retained } = previous;
-        return reviewRequest(retained, retained.patientName, retained.replyLanguage);
+        return reviewRequest(retained, retained.patientName, retained.replyLanguage, timeZone);
       }
       const patientName = correctedPatientName(message);
       if (patientName && patientName !== previous.patientName) {
