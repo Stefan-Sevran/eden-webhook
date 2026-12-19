@@ -2607,6 +2607,36 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       assert.equal(f.cases.size, 1);
     });
 
+    for (const [language, correction, approval, approvalPrompt] of [
+      ["English", "Actually, could we do 4:30 PM that same day instead?", "Yes, please send it.", /would you like me to send/i],
+      ["Tagalog", "Sa araw ding iyon po, alas kuwatro y medya ng hapon na lang.", "Sige po.", /ipapasa|ipasa|i-send/i],
+      ["Cebuano", "Sa mao gihapong adlaw, alas kuwatro y medya sa hapon lang, palihog.", "Oo, ipadala palihog.", /ipadala|i-send/i]
+    ]) {
+      await t.test(`${language} same-day correction and consent save only the revised request`, async () => {
+        const { f, say } = makeScenario(() => ({
+          intent: "booking", service: "Skin consultation",
+          requestedDay: "Tuesday, December 22", requestedClock: "2 PM", replyLanguage: "en",
+          reply: "Would you like me to send the request?"
+        }));
+        assert.match((await say("Can I book a skin consultation Tuesday, December 22 at 2 PM? My name is Robin Evalpatient.")).text,
+          /2(?::00)? PM.*Robin Evalpatient/is);
+        assert.equal(f.cases.size, 0);
+        const revised = await say(correction);
+        assert.equal(f.cases.size, 0, "Changing a preference does not give consent");
+        assert.match(revised.text, /(?:December|Disyembre) 22.*4:30 PM.*Robin Evalpatient/is);
+        assert.match(revised.text, approvalPrompt);
+        await say(approval);
+        assert.equal(f.cases.size, 1);
+        const request = [...f.cases.values()][0];
+        assert.equal(request.kind, "booking.requested");
+        assert.equal(request.details.patientName, "Robin Evalpatient");
+        assert.equal(request.details.service.toLowerCase(), "skin consultation");
+        assert.match(request.details.requestedTime, /December 22, 2026 at 4:30 PM/i);
+        await say(approval);
+        assert.equal(f.cases.size, 1, "Repeating consent does not duplicate the request");
+      });
+    }
+
     await t.test("an inferred slot, a taken slot, and a retry preserve the existing booking", async () => {
       const service = process.env.RENDER_SERVICE_NAME;
       const location = process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION;
