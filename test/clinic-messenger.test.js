@@ -2555,7 +2555,7 @@ test("Messenger service regressions with scripted model drafts", t => exerciseSe
 
 async function exerciseIslaScheduling(t, liveKey = "") {
   const originalTime = clock.now;
-  const makeScenario = fallback => {
+  const makeScenario = (fallback, options = {}) => {
     const f = fixture(null, null, async (input, body) => {
       if (!liveKey) return fallback(input);
       const response = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -2574,7 +2574,7 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       hours: "Monday to Saturday, 10 AM to 6 PM Manila time. Closed Sunday.",
       bookingMode: "requests", currency: "PHP"
     };
-    const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+    const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]), ...options });
     let sequence = 0;
     const say = async (text, reply) => {
       const event = payload("isla-scheduling-" + sequence++, text, ++clock.now);
@@ -2636,6 +2636,64 @@ async function exerciseIslaScheduling(t, liveKey = "") {
         assert.equal(f.cases.size, 1, "Repeating consent does not duplicate the request");
       });
     }
+
+    for (const modeChange of ["automatic to staff", "staff to automatic", "automatic disabled during reservation"]) {
+      await t.test(`${modeChange} requires fresh consent`, async () => {
+        const initialAutomatic = modeChange !== "staff to automatic";
+        const changesDuringReservation = modeChange === "automatic disabled during reservation";
+        const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+        const { f, say } = makeScenario(() => ({ intent: "booking", replyLanguage: "en", service: "Skin consultation",
+          requestedDay: "Tuesday, December 22", requestedClock: "2 PM", reply: "Would you like me to send it?" }),
+        { automaticBooking: true, freshTestThread });
+        let automatic = initialAutomatic;
+        const reservations = [];
+        f.ledger.messengerAutoBookingAvailable = async () => automatic;
+        f.ledger.reserveMessengerAutoBooking = async (_route, key, _turn, details, primary) => {
+          if (changesDuringReservation) {
+            automatic = false;
+            return { status: "disabled" };
+          }
+          reservations.push({ details, primary });
+          return { status: automatic ? "booked" : "disabled", starts_at: "2026-12-22T06:00:00Z", timezone: "Asia/Manila",
+            reference: key.slice(0, 12), version: clock.now };
+        };
+        f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+        const review = await say("Can I book a skin consultation Tuesday, December 22 at 2 PM? My name is Morgan Evalpatient.");
+        assert.match(review.text, initialAutomatic ? /like me to book/ : /send it to the clinic/);
+        if (!changesDuringReservation) automatic = !initialAutomatic;
+        const refreshed = await say("Yes.");
+        assert.equal(f.cases.size, 0);
+        assert.equal(reservations.length, 0);
+        assert.match(refreshed.text, automatic ? /like me to book/ : /send it to the clinic/);
+        const approved = await say("Yes.");
+        if (automatic) {
+          assert.match(approved.text, /you’re booked/i);
+          assert.equal(reservations.length, 1);
+          assert.equal(reservations[0].primary, "2026-12-22T14:00:00");
+          assert.equal(f.cases.size, 0);
+        } else {
+          assert.match(approved.text, /request sent.*confirmation/i);
+          assert.equal(reservations.length, 0);
+          assert.equal(f.cases.size, 1);
+        }
+      });
+    }
+
+    await t.test("a changed Clinic Facts policy is rechecked on a short follow-up", async () => {
+      const { f, say } = makeScenario(() => assert.fail("Rechecking the saved policy should not require the model"));
+      const booking = { event_key: "isla-policy-existing-visit", kind: "booking.requested", account_id: accountId,
+        location_id: locationId, details: { pageId, senderId: sender, service: "Skin consultation" },
+        staffAction: { action: "booked", appointment_at: "2026-12-22T06:00:00Z" } };
+      f.cases.set(booking.event_key, structuredClone(booking));
+      f.route.location.messenger_facts.bookingRules = "Cancellation policy: Please give at least 24 hours’ notice to cancel. No cancellation fee.";
+      assert.match((await say("What is your cancellation policy?")).text, /24 hours.*no cancellation fee/i);
+      f.route.location.messenger_facts.bookingRules = "Cancellation policy: A ₱500 cancellation fee applies if you cancel less than 48 hours before your visit.";
+      const updated = await say("Is that still right?");
+      assert.match(updated.text, /policy has changed.*₱500.*less than 48 hours/is);
+      assert.doesNotMatch(updated.text, /24 hours|no cancellation fee/i);
+      assert.equal(f.modelInputs.length, 0);
+      assert.deepEqual([...f.cases.values()], [booking]);
+    });
 
     await t.test("an inferred slot, a taken slot, and a retry preserve the existing booking", async () => {
       const service = process.env.RENDER_SERVICE_NAME;
