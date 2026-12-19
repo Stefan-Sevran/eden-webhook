@@ -2646,13 +2646,15 @@ async function exerciseIslaScheduling(t, liveKey = "") {
         const { f, say } = makeScenario(() => ({ schedulingReply: { kind: "select", option: 0 } }));
         const requested = [];
         const slots = ["2026-12-22T02:00:00Z", "2026-12-22T07:00:00Z"];
+        const originalStart = "2026-12-22T05:00:00Z";
         const booking = { service: "Skin consultation", timezone: "Asia/Manila",
-          reference: "abcdef123456", version: clock.now, slots };
+          reference: "abcdef123456", version: clock.now, slots, starts_at: originalStart };
         f.ledger.messengerPatientReschedule = async (_route, _page, _sender, input) => {
           if (!input.slot) return { ...booking, status: "options" };
           requested.push(input.slot);
           if (requested.length === 1) return { status: "taken" };
-          return { ...booking, status: "moved", starts_at: input.slot, version: booking.version + 1 };
+          booking.starts_at = input.slot;
+          return { ...booking, status: "moved", version: booking.version + 1 };
         };
         await say("Reschedule skin consultation");
         const clarification = await say("I’d rather take the afternoon one you just showed me.");
@@ -2664,6 +2666,10 @@ async function exerciseIslaScheduling(t, liveKey = "") {
         const taken = await say("Confirm the morning time", byOrder.quick_replies[0].payload);
         assert.match(taken.text, /no longer available.*still booked/i);
         assert.deepEqual(requested, ["2026-12-22T02:00:00.000Z"]);
+        assert.match((await say("Actually, keep my original time.")).text, /(?:still booked|stays as it is|leave.*as it is)/i);
+        assert.deepEqual(requested, ["2026-12-22T02:00:00.000Z"]);
+        assert.equal(booking.starts_at, originalStart);
+        assert.equal(f.cases.size, 0, "Keeping the original slot creates no staff request");
         const refreshed = await say("Reschedule skin consultation");
         const moved = await say("Confirm the afternoon time", refreshed.quick_replies[1].payload);
         assert.match(moved.text, /moved.*3:00 PM Manila time/i);
@@ -2687,6 +2693,25 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       assert.match(price.text, /skin consultation.*(?:₱\s*800|PHP\s*800|800 pesos)/is);
       assert.doesNotMatch(price.text, /(?:free consultation|₱1,200)/i);
       assert.equal(f.cases.size, 0);
+    });
+
+    await t.test("a Cebuano patch-test question keeps a booking draft and offers the clinic number", async () => {
+      const { f, say } = makeScenario(() => ({ intent: "booking", replyLanguage: "en", service: "Laser hair removal",
+        requestedDay: "Wednesday, December 23", requestedClock: "3 PM", reply: "Would you like me to send the request?" }));
+      f.route.location.messenger_facts.bookingRules = "Clinic phone: +1 202-555-0142.";
+      assert.match((await say("Can I book laser hair removal Wednesday, December 23 at 3 PM? My name is Emery Evalpatient.")).text,
+        /3(?::00)? PM.*Emery Evalpatient/is);
+      const answer = await say("Apil ba ang patch test sa presyo, o kinahanglan ug laing appointment?");
+      assert.match(answer.text, /clinic.*(?:kumpirma|confirm).*patch test/is);
+      assert.match(answer.text, /555-0142/);
+      assert.equal(f.cases.size, 0, "A routine policy question creates no staff item or booking");
+      await say("Yes, please send it.");
+      assert.equal(f.cases.size, 1);
+      const request = [...f.cases.values()][0];
+      assert.equal(request.kind, "booking.requested");
+      assert.equal(request.details.patientName, "Emery Evalpatient");
+      assert.equal(request.details.service.toLowerCase(), "laser hair removal");
+      assert.match(request.details.requestedTime, /December 23, 2026 at 3(?::00)? PM/i);
     });
 
     await t.test("a policy question and conditional approval do not submit a booking", async () => {
@@ -2725,13 +2750,15 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       book("isla-morning-visit", "10:00 AM", "2026-12-23T02:00:00Z");
       book("isla-afternoon-visit", "3:00 PM", "2026-12-23T07:00:00Z");
       const requests = () => [...f.cases.values()].filter(row => row.details.messengerRequestAction === "cancel");
+      assert.match((await say("May fee po ba kung mag-cancel ako?")).text, /24 hours.*fee/is);
+      assert.equal(requests().length, 0);
       assert.match((await say("Can I cancel if I change my mind?")).text, /24 hours/i);
       assert.equal(requests().length, 0);
       assert.match((await say("Please cancel my appointment.")).text, /which appointment/i);
       assert.equal(requests().length, 0);
       assert.match((await say("Is there a cancellation fee for the 3 PM appointment?")).text, /24 hours.*fee/is);
       assert.equal(requests().length, 0);
-      assert.match((await say("Actually, keep it.")).text, /leave your appointment as it is/i);
+      assert.match((await say("Sige po, keep it na lang.")).text, /hindi ko babaguhin ang appointment/i);
       await say("3 PM");
       assert.equal(requests().length, 0, "The time must not revive the withdrawn cancellation");
       assert.match((await say("Please cancel my appointment.")).text, /which appointment/i);
