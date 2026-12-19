@@ -2665,7 +2665,19 @@ async function exerciseIslaScheduling(t, liveKey = "") {
         assert.equal(f.cases.size, 0);
         assert.equal(reservations.length, 0);
         assert.match(refreshed.text, automatic ? /like me to book/ : /send it to the clinic/);
-        const approved = await say("Yes.");
+        if (automatic) {
+          await say("Yes, please send it to the clinic.");
+          assert.equal(reservations.length, 0, "Consent to send a staff request cannot reserve a slot");
+          assert.equal(f.cases.size, 0);
+        } else {
+          await say("Yes, please send it to the clinic if there’s no fee.");
+          assert.equal(reservations.length, 0);
+          assert.equal(f.cases.size, 0, "A conditional reply does not authorize sending");
+          await say("k");
+          assert.equal(f.cases.size, 0);
+        }
+        const approved = await say(automatic ? "Yes." : changesDuringReservation
+          ? "Please send my booking request to reception for confirmation." : "Yes, please send it to the clinic.");
         if (automatic) {
           assert.match(approved.text, /you’re booked/i);
           assert.equal(reservations.length, 1);
@@ -2674,6 +2686,8 @@ async function exerciseIslaScheduling(t, liveKey = "") {
         } else {
           assert.match(approved.text, /request sent.*confirmation/i);
           assert.equal(reservations.length, 0);
+          assert.equal(f.cases.size, 1);
+          await say("Yes, please send it to the clinic.");
           assert.equal(f.cases.size, 1);
         }
       });
