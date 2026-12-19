@@ -2613,7 +2613,7 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       process.env.RENDER_SERVICE_NAME = "eden-webhook-staging";
       process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION = locationId;
       try {
-        const { f, say } = makeScenario(() => ({ schedulingReply: { kind: "select", option: 1 } }));
+        const { f, say } = makeScenario(() => ({ schedulingReply: { kind: "select", option: 0 } }));
         const requested = [];
         const slots = ["2026-12-22T02:00:00Z", "2026-12-22T07:00:00Z"];
         const booking = { service: "Skin consultation", timezone: "Asia/Manila",
@@ -2628,13 +2628,16 @@ async function exerciseIslaScheduling(t, liveKey = "") {
         const clarification = await say("I’d rather take the afternoon one you just showed me.");
         assert.match(clarification.text, /did you mean.*3:00 PM.*confirm/is);
         assert.deepEqual(requested, []);
-        const taken = await say("Confirm the afternoon time", clarification.quick_replies[1].payload);
+        const byOrder = await say("On second thought, the first one on your list would be my pick.");
+        assert.match(byOrder.text, /did you mean.*10:00 AM.*confirm/is);
+        assert.deepEqual(requested, []);
+        const taken = await say("Confirm the morning time", byOrder.quick_replies[0].payload);
         assert.match(taken.text, /no longer available.*still booked/i);
-        assert.deepEqual(requested, ["2026-12-22T07:00:00.000Z"]);
+        assert.deepEqual(requested, ["2026-12-22T02:00:00.000Z"]);
         const refreshed = await say("Reschedule skin consultation");
-        const moved = await say("Confirm the morning time", refreshed.quick_replies[0].payload);
-        assert.match(moved.text, /moved.*10:00 AM Manila time/i);
-        assert.deepEqual(requested, ["2026-12-22T07:00:00.000Z", "2026-12-22T02:00:00.000Z"]);
+        const moved = await say("Confirm the afternoon time", refreshed.quick_replies[1].payload);
+        assert.match(moved.text, /moved.*3:00 PM Manila time/i);
+        assert.deepEqual(requested, ["2026-12-22T02:00:00.000Z", "2026-12-22T07:00:00.000Z"]);
         assert.equal(f.cases.size, 0);
       } finally {
         for (const [key, value] of [["RENDER_SERVICE_NAME", service], ["CLINIC_MESSENGER_RESCHEDULE_LOCATION", location]]) {

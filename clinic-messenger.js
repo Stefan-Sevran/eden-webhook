@@ -113,6 +113,8 @@ const schedulingReplyGuide = "Classify the latest message against the current sc
   "Set schedulingReply to an object with kind accept, decline, acknowledge, question, change, select, more_options, or unclear. " +
   "Use accept only when the visitor agrees to what was asked, not when they request different details. " +
   "For select, return option as a zero-based index into the displayed options only if exactly one matches. " +
+  "During choose_reschedule_option, a preference that uniquely identifies an offered time is select, even if expressed as a daypart or relative order. " +
+  'For example, the second displayed option is {"schedulingReply":{"kind":"select","option":1}}. ' +
   "A question about a slot is question. A one-word acknowledgment like k is acknowledge. " +
   "Use question or unclear for conditional, conflicting or ambiguous replies. Never claim a calendar change has happened.";
 
@@ -142,6 +144,16 @@ function interpretSchedulingReply(text, context, proposed, review) {
     if (Number.isInteger(option) && option >= 0 && !message.includes("?")) return { kind: "select", option, exact: true };
     if (/^(?:(?:do )?you (?:have|got)|(?:any|is there))\s+(?:any\s+)?(?:another|other|different|later|earlier)\s+(?:times?|slots?|days?)[.!?\s]*$/i.test(message)) {
       return { kind: "more_options", exact: true };
+    }
+    const dayparts = [...message.matchAll(/\b(morning|afternoon|evening)\b/gi)].map(([part]) => part.toLowerCase());
+    if (dayparts.length === 1 && !bookingObjection.test(message) && !message.includes("?") &&
+        !/\b(?:but|or|except|any|what|which)\b/i.test(message) && !clockMention.test(message) &&
+        ![...message.matchAll(dayMention)].length) {
+      const available = context.options.map((label, index) => ({
+        index, minutes: clockMinutes(label.match(clockMention)?.[0])
+      })).filter(({ minutes }) => Number.isFinite(minutes) &&
+        (minutes < 12 * 60 ? "morning" : minutes < 18 * 60 ? "afternoon" : "evening") === dayparts[0]);
+      if (available.length === 1) return { kind: "select", option: available[0].index };
     }
   }
   const kind = proposed?.kind;
@@ -2979,7 +2991,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     try {
       const response = await fetchImpl("https://api.openai.com/v1/chat/completions", {
         method: "POST", headers: { Authorization: "Bearer " + openaiKey, "Content-Type": "application/json" },
-        signal: AbortSignal.timeout(3500),
+        signal: AbortSignal.timeout(5500),
         body: JSON.stringify({
           model: "gpt-4o-mini", store: false, response_format: { type: "json_object" }, max_tokens: 100,
           messages: [{ role: "system", content: schedulingReplyGuide },
