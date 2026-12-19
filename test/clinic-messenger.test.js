@@ -2552,11 +2552,121 @@ async function exerciseServiceRegressions(t, liveKey = "") {
 }
 
 test("Messenger service regressions with scripted model drafts", t => exerciseServiceRegressions(t));
+
+async function exerciseIslaScheduling(t, liveKey = "") {
+  const originalTime = clock.now;
+  const makeScenario = fallback => {
+    const f = fixture(null, null, async (input, body) => {
+      if (!liveKey) return fallback(input);
+      const response = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + liveKey, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(8000)
+      });
+      assert.ok(response.ok, "Model API returned HTTP " + response.status);
+      return response;
+    });
+    f.route.status = "connected";
+    f.route.location.timezone = "Asia/Manila";
+    f.route.location.messenger_facts = {
+      services: "Skin consultation: ₱800.\nLaser hair removal: from ₱1,200 per session for small areas.",
+      hours: "Monday to Saturday, 10 AM to 6 PM Manila time. Closed Sunday.",
+      bookingMode: "requests", currency: "PHP"
+    };
+    const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+    let sequence = 0;
+    const say = async (text, reply) => {
+      const event = payload("isla-scheduling-" + sequence++, text, ++clock.now);
+      if (reply) event.entry[0].messaging[0].message.quick_reply = { payload: reply };
+      await messenger.processPayload(event);
+      return f.sends.at(-1).message;
+    };
+    return { f, say };
+  };
+  try {
+    clock.now = Date.parse("2026-12-19T03:30:00Z");
+    await t.test("a change of mind replaces the offered time before consent", async () => {
+      const { f, say } = makeScenario(() => ({
+        intent: "booking", service: "Skin consultation", requestedDay: "Tuesday, December 22",
+        requestedClock: "2 PM", replyLanguage: "en", reply: "What time works?"
+      }));
+      const review = await say("I’d like to book a skin consultation Tuesday, December 22 at 2 PM. My name is Casey Testperson.");
+      assert.match(review.text, /2(?::00)? PM.*Casey Testperson/is);
+      assert.equal(f.cases.size, 0);
+      assert.match((await say("Actually, can we do 3 PM instead?")).text, /3(?::00)? PM/i);
+      assert.equal(f.cases.size, 0);
+      await say("k");
+      assert.equal(f.cases.size, 0);
+      await say("Yes, please send it.");
+      assert.equal(f.cases.size, 1);
+      const booking = [...f.cases.values()][0];
+      assert.equal(booking.kind, "booking.requested");
+      assert.match(booking.details.requestedTime, /December 22, 2026 at 3(?::00)? PM/i);
+      await say("Yes, please send it.");
+      assert.equal(f.cases.size, 1);
+    });
+
+    await t.test("an inferred slot, a taken slot, and a retry preserve the existing booking", async () => {
+      const service = process.env.RENDER_SERVICE_NAME;
+      const location = process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION;
+      process.env.RENDER_SERVICE_NAME = "eden-webhook-staging";
+      process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION = locationId;
+      try {
+        const { f, say } = makeScenario(() => ({ schedulingReply: { kind: "select", option: 1 } }));
+        const requested = [];
+        const slots = ["2026-12-22T02:00:00Z", "2026-12-22T07:00:00Z"];
+        const booking = { service: "Skin consultation", timezone: "Asia/Manila",
+          reference: "abcdef123456", version: clock.now, slots };
+        f.ledger.messengerPatientReschedule = async (_route, _page, _sender, input) => {
+          if (!input.slot) return { ...booking, status: "options" };
+          requested.push(input.slot);
+          if (requested.length === 1) return { status: "taken" };
+          return { ...booking, status: "moved", starts_at: input.slot, version: booking.version + 1 };
+        };
+        await say("Reschedule skin consultation");
+        const clarification = await say("I’d rather take the afternoon one you just showed me.");
+        assert.match(clarification.text, /did you mean.*3:00 PM.*confirm/is);
+        assert.deepEqual(requested, []);
+        const taken = await say("Confirm the afternoon time", clarification.quick_replies[1].payload);
+        assert.match(taken.text, /no longer available.*still booked/i);
+        assert.deepEqual(requested, ["2026-12-22T07:00:00.000Z"]);
+        const refreshed = await say("Reschedule skin consultation");
+        const moved = await say("Confirm the morning time", refreshed.quick_replies[0].payload);
+        assert.match(moved.text, /moved.*10:00 AM Manila time/i);
+        assert.deepEqual(requested, ["2026-12-22T07:00:00.000Z", "2026-12-22T02:00:00.000Z"]);
+        assert.equal(f.cases.size, 0);
+      } finally {
+        for (const [key, value] of [["RENDER_SERVICE_NAME", service], ["CLINIC_MESSENGER_RESCHEDULE_LOCATION", location]]) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
+    await t.test("clinic facts survive Tagalog, Cebuano, and an English follow-up", async () => {
+      const { f, say } = makeScenario(() => ({
+        intent: "answer", replyLanguage: "en", reply: "The skin consultation fee is ₱800."
+      }));
+      assert.match((await say("Anong oras po kayo bukas?")).text, /sarado kami bukas/i);
+      assert.match((await say("Unsang orasa mo abli?")).text, /Lunes hangtod Sabado.*Sirado kada Domingo/is);
+      const price = await say("Salamat! Could you tell me the fee for a skin consultation?");
+      assert.match(price.text, /skin consultation.*(?:₱\s*800|PHP\s*800|800 pesos)/is);
+      assert.doesNotMatch(price.text, /(?:free consultation|₱1,200)/i);
+      assert.equal(f.cases.size, 0);
+    });
+  } finally {
+    clock.now = originalTime;
+  }
+}
+
+test("Isla scheduling and clinic facts with scripted model drafts", t => exerciseIslaScheduling(t));
 test("Messenger service regressions with the live model", {
   skip: process.env.EDEN_LIVE_MESSENGER_EVAL !== "1"
-}, t => {
+}, async t => {
   assert.ok(process.env.OPENAI_API_KEY, "Set OPENAI_API_KEY to run the synthetic live-model evaluation");
-  return exerciseServiceRegressions(t, process.env.OPENAI_API_KEY);
+  await exerciseServiceRegressions(t, process.env.OPENAI_API_KEY);
+  await exerciseIslaScheduling(t, process.env.OPENAI_API_KEY);
 });
 
 test("Messenger links a cancellation after attendance and carries it across a return visit", async () => {
