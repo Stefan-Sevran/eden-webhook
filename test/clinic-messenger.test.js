@@ -94,9 +94,11 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
       if (url.includes("api.openai.com")) {
         const body = JSON.parse(options.body);
         modelInputs.push(body);
-        assert.ok(body.messages[0].content.includes(route.location.messenger_facts ?
-          JSON.stringify(route.location.messenger_facts) : "Open 9–5"));
         const input = JSON.parse(body.messages.at(-1).content);
+        if (body.max_tokens !== 100) {
+          assert.ok(body.messages[0].content.includes(route.location.messenger_facts ?
+            JSON.stringify(route.location.messenger_facts) : "Open 9–5"));
+        }
         const draft = modelDraft ? await modelDraft(input, body) : input.message === "Please book Saturday at 2 PM" ?
           { intent: "booking", reply: "Untrusted wording", service: input.priorService, requestedDay: "Saturday", requestedClock: "2 PM" } :
           { intent: "answer", reply: "We open at 9. What day works for you?", service: "Braces", requestedTime: "" };
@@ -1568,7 +1570,11 @@ test("patient rescheduling offers signed times and accepts a choice only from th
   process.env.RENDER_SERVICE_NAME = "eden-webhook-staging";
   process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION = locationId;
   try {
-    const f = fixture();
+    const f = fixture(null, null, input => {
+      assert.equal(input.schedulingContext?.stage, "choose_reschedule_option");
+      assert.match(input.message, /the one before dinner works for me/i);
+      return { schedulingReply: { kind: "select", option: 0 } };
+    });
     f.route.status = "connected";
     const calls = [];
     const slot = "2026-11-09T07:00:00Z";
@@ -1634,6 +1640,21 @@ test("patient rescheduling offers signed times and accepts a choice only from th
     await messenger.processPayload(payload("patient-typed-choice", "Let's go for " + label, timestamp + 900));
     assert.equal(calls.at(-1).slot, "2026-11-09T07:00:00.000Z");
     assert.match(f.sends.at(-1).message.text, /has moved/i);
+    await messenger.processPayload(payload("patient-inferred-options", "Reschedule cleaning", timestamp + 1000));
+    const before = calls.length;
+    await messenger.processPayload(payload("patient-acknowledges-options", "k", timestamp + 1050));
+    assert.equal(calls.length, before);
+    assert.match(f.sends.at(-1).message.text, /stays as it is/i);
+    await messenger.processPayload(payload("patient-inferred-choice", "The one before dinner works for me", timestamp + 1100));
+    assert.equal(calls.length, before, "A model-inferred choice must not move the booking");
+    assert.match(f.sends.at(-1).message.text, /Did you mean.*tap that time to confirm/i);
+    const accepted = payload("patient-inferred-confirmation", "Confirm that time", timestamp + 1200);
+    accepted.entry[0].messaging[0].message.quick_reply = {
+      payload: f.sends.at(-1).message.quick_replies[0].payload
+    };
+    await messenger.processPayload(accepted);
+    assert.equal(calls.at(-1).slot, "2026-11-09T07:00:00.000Z");
+    assert.equal(calls.length, before + 1);
     assert.equal(f.cases.size, 0);
   } finally {
     for (const [key, value] of [["RENDER_SERVICE_NAME", previousService], ["CLINIC_MESSENGER_RESCHEDULE_LOCATION", previousLocation]]) {
@@ -2939,6 +2960,9 @@ test("Isla verifies missing patch-test details, offers only approved phone numbe
 
 test("Isla uses Tagalog consent only after a direct booking prompt", async () => {
   const f = fixture(null, null, ({message}) => {
+    if (message === "That would suit me nicely") {
+      return { schedulingReply: { kind: "accept" }, intent: "booking", reply: "It’s booked." };
+    }
     assert.match(message, /^Can I book laser hair removal/);
     return {intent: "booking", service: "Laser hair removal", replyLanguage: "en",
       requestedDay: "Tuesday, December 29", requestedClock: "2 PM", reply: "Would you like to book that time?"};
@@ -2976,6 +3000,9 @@ test("Isla uses Tagalog consent only after a direct booking prompt", async () =>
     assert.match(f.sends.at(-1).message.text, /Itutuloy ko na ba ang pag-book/i);
     assert.equal(reservations.length, 0);
     assert.equal(f.cases.size, 0);
+    await say("nova-model-paraphrase", "That would suit me nicely");
+    assert.match(f.sends.at(-1).message.text, /go ahead and book|book that time|I-book/i);
+    assert.equal(reservations.length, 0, "A model-only interpretation cannot authorize a booking");
 
     const consent = await say("nova-tagalog-consent", "sige po");
     await messenger.processPayload(consent);

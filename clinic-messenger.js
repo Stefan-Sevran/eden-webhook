@@ -109,6 +109,49 @@ function reviewConsent(text, primaryClock, proposedBackup = false, service = "",
     : !message.includes("?");
 }
 
+const schedulingReplyGuide = "Classify the latest message against the current scheduling step and the last question. " +
+  "Set schedulingReply to an object with kind accept, decline, acknowledge, question, change, select, more_options, or unclear. " +
+  "Use accept only when the visitor agrees to what was asked, not when they request different details. " +
+  "For select, return option as a zero-based index into the displayed options only if exactly one matches. " +
+  "A question about a slot is question. A one-word acknowledgment like k is acknowledge. " +
+  "Use question or unclear for conditional, conflicting or ambiguous replies. Never claim a calendar change has happened.";
+
+function schedulingContext(previous) {
+  if (!previous) return null;
+  const options = previous.rescheduleOptions;
+  const stage = options?.length ? "choose_reschedule_option" :
+    previous.pendingAction === "review_booking_request" ? "approve_booking" :
+    previous.pendingAction === "clarify_booking_clock" ? "clarify_time" : "";
+  return stage ? { stage, prompt: previous.reply, preference: previous.requestedTime,
+    service: previous.service, options: options?.map(option => option.label) || [] } : null;
+}
+
+function interpretSchedulingReply(text, context, proposed, review) {
+  if (!context) return null;
+  const message = text.trim();
+  if (briefAcknowledgement.test(message) || thanksAcknowledgment.test(message)) return { kind: "acknowledge" };
+  if (deferring.test(message) || declinesSuggestion.test(message)) return { kind: "decline" };
+  if (context.stage === "approve_booking" && review &&
+      reviewConsent(text, review.clock, review.hasBackup, context.service, context.prompt)) {
+    return { kind: "accept", exact: true };
+  }
+  if (context.stage === "clarify_time" && agreesToSuggestedTime.test(message)) return { kind: "accept" };
+  if (context.stage === "choose_reschedule_option") {
+    const command = /^(?:let['’]s go (?:for|with)|i(?:['’]ll| will) take|i choose|please book)\s+(.+?)[.!?\s]*$/i.exec(message);
+    const option = command && context.options.findIndex(label => label === command[1]);
+    if (Number.isInteger(option) && option >= 0 && !message.includes("?")) return { kind: "select", option, exact: true };
+    if (/^(?:(?:do )?you (?:have|got)|(?:any|is there))\s+(?:any\s+)?(?:another|other|different|later|earlier)\s+(?:times?|slots?|days?)[.!?\s]*$/i.test(message)) {
+      return { kind: "more_options", exact: true };
+    }
+  }
+  const kind = proposed?.kind;
+  if (kind === "select" && Number.isInteger(proposed.option) && context.options[proposed.option]) {
+    return { kind, option: proposed.option };
+  }
+  if (["accept", "decline", "acknowledge", "question", "change", "more_options", "unclear"].includes(kind)) return { kind };
+  return null;
+}
+
 const declinesSuggestion = /^(?:no+|nope+|nah+|no[ ,]*no+h*|not now|not that time|don['’]t send(?: it)?|hindi(?: po)?|['’]?di(?: po)?|dili|dli|ayaw|ไม่(?:ใช่|เอา)?(?:ครับ|ค่ะ)?)[.!…\s]*$/i;
 const ambiguousAgreement = /^(?:noh+|me\s+(?:2|too))[.!?\s]*$/i;
 const thanksAcknowledgment = /^(?:(?:ok(?:ay)?|alright|got it|sige|epic|great|awesome|perfect|amazing)[,!.\s]+)?(?:thanks(?: so much)?|thank you(?: very much)?|salamat)(?: po)?[.!…\s]*$/i;
@@ -1410,6 +1453,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     const detectedLanguage = needsReview ? visitorLanguage(visitorMessage) : "";
     if (previous && detectedLanguage) previous = { ...previous, replyLanguage: detectedLanguage };
     const language = previous?.replyLanguage || detectedLanguage || "en";
+    const activeScheduling = needsReview && schedulingContext(previous);
     const acceptsWithThanks = needsReview && /^ok(?:ay)?[,!.\s]+/i.test(visitorMessage) &&
       thanksAcknowledgment.test(visitorMessage) &&
       ((previous?.pendingAction === "clarify_booking_clock" && !previous.clockNeedsMeridiem &&
@@ -2042,8 +2086,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const sendPrompt = /^(?:y|ok(?:ay)?)[.!\s]*$/i.test(message) && previous.reply?.match(staffSendQuestion)?.[0];
       const acknowledgesStaffRequest = sendPrompt && !previous.autoBookingOffered &&
         fullPatientName(previous.patientName) && previous.reply.trimEnd().endsWith(sendPrompt);
-      confirmedReview = !changesDay && (acknowledgesStaffRequest ||
-        reviewConsent(message, previous.requestedClock, Boolean(reviewBackup?.time), previous.service, previous.reply));
+      const interpreted = interpretSchedulingReply(message, activeScheduling, null,
+        { clock: previous.requestedClock, hasBackup: Boolean(reviewBackup?.time) });
+      confirmedReview = !changesDay && (acknowledgesStaffRequest || interpreted?.exact === true);
       if (previous.awaitingTimeChoice && (confirmedReview || /^ok(?:ay)?[.!\s]*$/i.test(message))) {
         return { ...previous, reply: "Should I keep " + previous.requestedClock + " on your request, or would you prefer a different time?" };
       }
@@ -2307,12 +2352,13 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const date = concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
       const answer = bookingReply(correctedTime, timeZone);
       const meridiem = text.trim().match(/^([ap])\.?m\.?[.!]?$/i)?.[1]?.toUpperCase();
+      const interpreted = interpretSchedulingReply(message, activeScheduling);
       const restated = pendingClock === time?.clock && /^i (?:already )?(?:said|mentioned|meant)\b/i.test(message);
       if (date && time?.clock && !restated) return proposeClock(previous, time.clock, date, pendingClock === time.clock);
       const confirmedClock = ((pendingClock || time?.military || (time?.exact && !answer.requestedClock)) &&
         (answer.requestedClock || time?.exact)) || (pendingClock &&
         (meridiem ? pendingClock + " " + meridiem + "M" :
-          !previous.clockNeedsMeridiem && (restated || agreesToSuggestedTime.test(message))
+            !previous.clockNeedsMeridiem && (restated || interpreted?.kind === "accept" || agreesToSuggestedTime.test(message))
             ? pendingClock + " " + (previous.clockSuggestedPeriod || "PM") : ""));
       if (date && confirmedClock) {
         const request = { ...previous, bookingActive: true,
@@ -2548,6 +2594,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           messages: [
             { role: "system", content: `You are the AI receptionist for ${page.clinicName}. ${explainProcedures ? 'Use approved facts for all claims about this clinic.' : 'Use only the approved facts below.'} Never diagnose, prescribe, promise a slot, or say an appointment is confirmed. For urgent dental availability, acknowledge the urgency and explain what the visitor can do now. If there is no verified slot or urgent clinic contact, suggest calling a nearby dental clinic for urgent care. Reserve emergency services guidance for serious warning signs, such as difficulty breathing or swallowing, or a serious injury. On a follow-up like “Who do I contact?” or “You mean a hospital?”, stay with the urgent-care question and answer it directly. Never invent a local provider, phone number or availability. Hand off questions asking for a person’s clinical assessment, product safety for that person, or a change to an existing appointment, and explicit requests for a staff member. General questions about what a procedure involves or the usual types of ingredients can get brief, neutral educational context. Avoid recommending a method, implying one works better, or guaranteeing safety. Direct personal questions about exposure or risks to a dentist. When the visitor sounds worried, lead with a short acknowledgment specific to that concern. For an ordinary general question about X-rays, “Good question. It’s understandable to wonder about the radiation.” sounds more natural than a generic greeting or a clinical lecture. Then answer plainly in a sentence or two. Do not gather or repeat medical history.
 ${conversationalStyle}
+${activeScheduling ? schedulingReplyGuide : ""}
 Describe a visit or contact detail as a demo or test only when the approved clinic facts explicitly label it that way.
 For a named clinic treatment, give outcomes, product ingredients and certifications only when explicitly documented in the approved facts. Do not extrapolate from other products or provide a series of sessions for an individual. If details are missing, tell the visitor what the clinic needs to verify.
 When the visitor switches languages within one message, answer in the language of their last substantive question. English service or insurance terms alone do not make a Cebuano or Tagalog question English.
@@ -2581,6 +2628,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
               priorService: previous?.service || "",
               priorBookingIntent: previous?.bookingActive === true,
               pendingAction: previous?.pendingAction || "",
+              ...(activeScheduling && { schedulingContext: activeScheduling }),
               submittedRequest: submitted ? {
                 service: submitted.details.service || "",
                 requestedTime: submitted.details.requestedTime || "",
@@ -2606,6 +2654,17 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       const data = await result.json();
       const draft = JSON.parse(data.choices?.[0]?.message?.content || "");
+      const interpretation = interpretSchedulingReply(message, activeScheduling, draft.schedulingReply);
+      if (!serviceQuestion && !asksAboutInsurance && !requestsPerson.test(text) && !message.includes("?") &&
+          interpretation?.kind === "accept" && !bookingObjection.test(message) && !/\b(?:but|except)\b/i.test(message) &&
+          !clockMention.test(message) && ![...message.matchAll(dayMention)].length) {
+        if (activeScheduling?.stage === "approve_booking") return clarifyReview();
+        if (activeScheduling?.stage === "clarify_time" && pendingClock && !previous.clockNeedsMeridiem) {
+          const date = concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
+          if (date) return finalizeIntake({ ...previous, requestedDay: date,
+            requestedClock: pendingClock + " " + (previous.clockSuggestedPeriod || "PM") }, language);
+        }
+      }
       const modelService = typeof draft.service === "string" ? draft.service.trim().slice(0, 100) : "";
       const approvedSelection = needsReview && !submitted && !serviceQuestion ? approvedBookingService(text, facts) : "";
       const selectedService = serviceLabel(approvedSelection) !== serviceLabel(modelService) ? approvedSelection : "";
@@ -2913,19 +2972,56 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     "iu"
   );
 
+  async function interpretOfferedTimes(text, context) {
+    const known = interpretSchedulingReply(text, context);
+    if (known || !openaiKey || !context || text.length > 300 ||
+        requestsPerson.test(text) || emergencyDescription.test(text) || /\b(?:cancel|refund)\b/i.test(text)) return known;
+    try {
+      const response = await fetchImpl("https://api.openai.com/v1/chat/completions", {
+        method: "POST", headers: { Authorization: "Bearer " + openaiKey, "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(3500),
+        body: JSON.stringify({
+          model: "gpt-4o-mini", store: false, response_format: { type: "json_object" }, max_tokens: 100,
+          messages: [{ role: "system", content: schedulingReplyGuide },
+            { role: "user", content: JSON.stringify({ message: text, schedulingContext: context }) }]
+        })
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      const result = JSON.parse(data.choices?.[0]?.message?.content || "");
+      return interpretSchedulingReply(text, context, result.schedulingReply);
+    } catch {
+      return null;
+    }
+  }
+
   async function patientReschedule(route, pageId, senderId, thread, eventKey, text, payload, previous) {
     if (!patientRescheduleEnabled(route.location_id)) return null;
-    const otherTime = !payload && previous?.rescheduleOptions &&
-      /^(?:(?:do )?you (?:have|got)|(?:any|is there))\s+(?:any\s+)?(?:another|other|different|later|earlier)\s+(?:times?|slots?|days?)[.!?\s]*$/i.test(text.trim());
-    const typedChoice = !payload && previous?.rescheduleOptions &&
-      /^(?:let['’]s go (?:for|with)|i(?:['’]ll| will) take|i choose|please book)\s+(.+?)[.!?\s]*$/i.exec(text.trim())?.[1];
     const options = previous?.rescheduleOptions;
-    const selection = typedChoice && options.find(option => [option.label, option.title].includes(typedChoice));
+    const interpreted = !payload && options?.length && await interpretOfferedTimes(text, schedulingContext(previous));
+    const otherTime = interpreted?.kind === "more_options";
+    const selection = interpreted?.kind === "select" && options[interpreted.option];
     const more = otherTime && previous.quickReplies?.find(option => option.payload.startsWith("MORE_DAYS "));
-    const language = (!payload && (visitorLanguage(text) || (otherTime || typedChoice ? "en" : ""))) ||
+    const language = (!payload && (visitorLanguage(text) || (interpreted?.exact ? "en" : ""))) ||
       previous?.replyLanguage || "en";
     const which = (en, tl, ceb) => localizedChoice(language, en, tl, ceb);
-    if ((otherTime && !more) || (typedChoice && !selection)) {
+    if (interpreted?.kind === "decline") {
+      return { replyLanguage: language, reply: which("Your current appointment is still booked.",
+        "Naka-book pa rin ang kasalukuyan mong appointment.", "Naka-book gihapon ang imong kasamtangang appointment.") };
+    }
+    if (interpreted?.kind === "acknowledge" || interpreted?.kind === "accept") {
+      return { replyLanguage: language, rescheduleOptions: options, quickReplies: previous.quickReplies,
+        reply: which("Your appointment stays as it is. Tap a specific time if you’d like to move it.",
+          "Naka-book pa rin ang appointment mo. Pumili ng oras kung gusto mong ilipat ito.",
+          "Naka-book gihapon ang imong appointment. Pili og oras kung gusto nimo kining ibalhin.") };
+    }
+    if (selection && !interpreted.exact) {
+      return { replyLanguage: language, rescheduleOptions: options, quickReplies: previous.quickReplies,
+        reply: which("Did you mean ", "Ang ibig mo bang sabihin ay ", "Pasabot nimo ") + selection.label + "? " +
+          which("Tap that time to confirm the change.", "Pindutin ang oras para kumpirmahin ang pagbabago.",
+            "I-tap ang oras aron kumpirmahon ang pagbalhin.") };
+    }
+    if (otherTime && !more) {
       return { replyLanguage: language, rescheduleOptions: options, quickReplies: previous.quickReplies,
         reply: which(
           "Your current appointment is still booked. Those are the times I can offer online right now. Reception can help you check for another time.",
@@ -3274,7 +3370,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         }
         const shouldReserve = canAutoBook && draft.intent === "booking" && draft.tryAutoBooking === true &&
           context?.pendingAction === "review_booking_request" &&
-          reviewConsent(message.text, context.requestedClock, Boolean(draft.backupRequestedTime), context.service, context.reply);
+          interpretSchedulingReply(message.text, schedulingContext(context), null,
+            { clock: context.requestedClock, hasBackup: Boolean(draft.backupRequestedTime) })?.exact === true;
         if (shouldReserve) {
           const primary = localAppointmentTime(draft.requestedTime);
           const backup = localAppointmentTime(draft.backupRequestedTime);
