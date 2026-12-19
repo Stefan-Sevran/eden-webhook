@@ -1,0 +1,71 @@
+name: Isla Messenger tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Full Isla staging commit SHA (blank uses the latest staging commit)
+        type: string
+      live_model:
+        description: Include the synthetic OpenAI API check (uses API credits)
+        type: boolean
+        default: false
+  push:
+    branches: [codex/isla-messenger-tests]
+    paths: ['.github/workflows/isla-messenger-tests.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: codex/isla-messenger-staging
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select and record the Isla candidate
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          if [[ -n "$CANDIDATE_SHA" ]]; then
+            if [[ ! "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]] ||
+               ! git merge-base --is-ancestor "$CANDIDATE_SHA" HEAD; then
+              echo "::error::Enter a full commit SHA from the Isla staging branch."
+              exit 1
+            fi
+            git switch --detach "$CANDIDATE_SHA"
+          fi
+          printf '## Isla Messenger tests\n\nCandidate: `%s`\n\n' "$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - name: Check Messenger behavior and calendar records
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/isla-regressions.tap"
+          result=0
+          node --test --test-reporter=tap test/clinic-messenger.test.js test/clinic-workspace-calendar-sql.test.js |
+            tee "$report" || result=$?
+          {
+            printf '### Messenger and calendar\n\n```text\n'
+            awk '/^not ok / || /^# (tests|pass|fail|skipped) /' "$report"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$result"
+      - name: Check service conversations with the live model
+        if: inputs.live_model
+        env:
+          EDEN_LIVE_MESSENGER_EVAL: '1'
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [[ -z "$OPENAI_API_KEY" ]]; then
+            echo "::error::The live-model check requires the OPENAI_API_KEY Actions secret."
+            exit 1
+          fi
+          node --test --test-name-pattern='Messenger service regressions with the live model' test/clinic-messenger.test.js
+          printf '\nThe optional synthetic live-model check passed.\n' >> "$GITHUB_STEP_SUMMARY"
