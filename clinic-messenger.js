@@ -890,6 +890,8 @@ const patchTestTopic = /\b(?:patch[- ]tests?|test spots?|spot tests?)\b/i;
 const asksStaffToConfirm = /\b(?:can|could|would) (?:you (?:please )?(?:ask|have) )?(?:someone|staff|(?:the )?clinic team|reception)\b.{0,55}\b(?:check|confirm|verify|clarify)\b|\b(?:please )?(?:ask|have) (?:someone|(?:the )?clinic(?: team)?|reception|staff)\b.{0,45}\b(?:check|confirm|verify|clarify)\b/i;
 
 const asksCancellationPolicy = /\b(?:can|could|may|would)\s+(?:i|we)\s+(?:still\s+)?(?:cancel|reschedule)\b|\b(?:cancellation|rescheduling)\s+(?:policy|fee|notice)\b|\bwhat happens if (?:i|we) (?:cancel|reschedule|change my mind)\b/i;
+const asksLocalCancellationFee = /^(?:may (?:fee|bayad) (?:po )?ba kung|naa ba[yi]? (?:fee|bayad) kung) (?:mag[- ]?cancel|kanselahin)\b/i;
+const keepCurrentAppointment = /^(?:(?:actually|wait|no|on second thought|sige(?: po)?)[,.!\s]+)*(?:keep (?:it|(?:my |the )?(?:appointment|booking|visit|original(?: time)?)|the current time)(?: na lang)?|don[’']t cancel(?: (?:it|my (?:appointment|booking)))?|never mind)[.!,\s]*$/i;
 const asksInsurancePolicy = /\b(?:insurance|hmos?)\b.{0,45}\b(?:accepted|accept|cover(?:ed|age)?|take|policy)\b|\b(?:accept|take|use|which|any|in-network)\b.{0,45}\b(?:insurance|hmos?)\b/i;
 
 function savedPolicy(facts, label) {
@@ -1639,13 +1641,19 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const asksAboutCondition = reviewingBooking &&
         /\b(?:if|whether)\s+(?:i|we)\s+(?:can|could|may|would be able to)\s+(?:still\s+)?(?:cancel|reschedule)\b/i.test(message);
       const asksPolicy = /\b(?:policy|fee|notice|if (?:i|we))\b/i.test(message);
-      const mentionsCancellation = asksAboutCondition || (asksCancellationPolicy.test(message) &&
+      const localCancellationFee = asksLocalCancellationFee.test(message);
+      const mentionsCancellation = localCancellationFee || asksAboutCondition || (asksCancellationPolicy.test(message) &&
         (asksPolicy || (message.includes("?") && !clockMention.test(message) && ![...message.matchAll(dayMention)].length)));
       const mentionsInsurance = asksInsurancePolicy.test(message);
       const insurancePolicy = mentionsInsurance && savedPolicy(facts, "insurance policy");
       if (mentionsCancellation || insurancePolicy) {
-        const cancellation = mentionsCancellation && (savedPolicy(facts, "cancellation policy") ||
-          "You can message the clinic here to ask about changing or cancelling a visit. The team can confirm any notice period or fee.");
+        const savedCancellation = mentionsCancellation && savedPolicy(facts, "cancellation policy");
+        const cancellation = mentionsCancellation && (savedCancellation
+          ? (localCancellationFee ? localizedChoice(language, "", "Ito ang policy ng clinic: ", "Mao ni ang policy sa clinic: ") : "") + savedCancellation
+          : localizedChoice(language,
+            "You can message the clinic here to ask about changing or cancelling a visit. The team can confirm any notice period or fee.",
+            "Makukumpirma ng clinic dito kung gaano kaaga kailangang magpaalam at kung may bayad.",
+            "Makakumpirma ang clinic dinhi kung kanus-a kinahanglang magpahibalo ug kung naay bayad."));
         const insurance = mentionsInsurance && (insurancePolicy ||
           "The clinic team can confirm whether your insurance or HMO applies.");
         const draftNote = mentionsCancellation && previous?.bookingActive && !submitted
@@ -2936,12 +2944,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const command = localizedCancel || /^(?:(?:oh|ah|hi|hey|sorry|actually)[!,.…\s]+)*(?:(?:please|kindly)\s+|(?:i|we)\s+(?:(?:really\s+)?(?:need|want|have|would like) to|must|gotta)\s+|(?:can|could|would) you\s+(?:please\s+)?)?cancel(?:l?ing)?\b[\s,:-]*/i.exec(text);
     const conditional = /\b(?:if|unless|instead of|not sure|might|or reschedule|don[’']t cancel|do not cancel)\b/i.test(text);
     const pending = previous?.pendingAction === "identify_cancellation" && !deferring.test(text);
-    if (pending && /^(?:(?:actually|wait|no|on second thought)[,.!\s]+)*(?:keep (?:it|(?:my |the )?(?:appointment|booking|visit))|don[’']t cancel(?: (?:it|my (?:appointment|booking)))?|never mind)[.!,\s]*$/i.test(text)) {
+    if (pending && keepCurrentAppointment.test(text)) {
       return { intent: "answer", replyLanguage: language, reply: which("Okay, I’ll leave your appointment as it is.",
         "Sige, hindi ko babaguhin ang appointment mo.", "Sige, dili nako usbon ang imong appointment.") };
     }
     if ((!command && !pending) || conditional || requestsPerson.test(text)) return null;
-    if (!command && (text.includes("?") || asksCancellationPolicy.test(text))) return null;
+    if (!command && (text.includes("?") || asksCancellationPolicy.test(text) || asksLocalCancellationFee.test(text))) return null;
     const details = text.slice(command?.[0].length || 0).trim();
     const dateParts = [...details.matchAll(dayMention)];
     const dateLabel = dateParts.length === 1 && dateParts[0][1];
@@ -3032,14 +3040,15 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
   async function patientReschedule(route, pageId, senderId, thread, eventKey, text, payload, previous) {
     if (!patientRescheduleEnabled(route.location_id)) return null;
     const options = previous?.rescheduleOptions;
-    const interpreted = !payload && options?.length && await interpretOfferedTimes(text, schedulingContext(previous));
+    const keepingCurrent = !payload && (options?.length || previous?.rescheduleSlotTaken) && keepCurrentAppointment.test(text.trim());
+    const interpreted = !keepingCurrent && !payload && options?.length && await interpretOfferedTimes(text, schedulingContext(previous));
     const otherTime = interpreted?.kind === "more_options";
     const selection = interpreted?.kind === "select" && options[interpreted.option];
     const more = otherTime && previous.quickReplies?.find(option => option.payload.startsWith("MORE_DAYS "));
     const language = (!payload && (visitorLanguage(text) || (interpreted?.exact ? "en" : ""))) ||
       previous?.replyLanguage || "en";
     const which = (en, tl, ceb) => localizedChoice(language, en, tl, ceb);
-    if (interpreted?.kind === "decline") {
+    if (keepingCurrent || interpreted?.kind === "decline") {
       return { replyLanguage: language, reply: which("Your current appointment is still booked.",
         "Naka-book pa rin ang kasalukuyan mong appointment.", "Naka-book gihapon ang imong kasamtangang appointment.") };
     }
@@ -3159,7 +3168,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         "Nausab na ang maong appointment. Tubag og Reschedule para makita ang mga kapilian.")
     };
     const phone = ["cutoff", "no_slots", "taken"].includes(result.status) ? clinicCallOption(route.location.messenger_facts, language) : "";
-    return { replyLanguage: language, reply: (replies[result.status] || which(
+    return { replyLanguage: language, rescheduleSlotTaken: result.status === "taken", reply: (replies[result.status] || which(
       "Contact the clinic in this chat to change this appointment.",
       "Mag-message sa clinic dito para mailipat ang appointment.",
       "I-message ang clinic dinhi para mabalhin ang appointment.")) + phone };
