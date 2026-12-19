@@ -1367,7 +1367,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.11"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.12"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -3058,7 +3058,7 @@ test("Isla follows a language switch and carries each language across brief repl
     assert.match(await say("language-tl-neutral", "Thank you"), /Walang anuman/i);
     assert.match(await say("language-ceb", "Unsang orasa mo abli?"), /Lunes hangtod Sabado.*Sirado kada Domingo/i);
     assert.match(await say("language-ceb-neutral", "Salamat"), /Walay sapayan/i);
-    assert.match(await say("language-mixed", "Salamat po! What are your opening hours?"), /Monday to Saturday/);
+    assert.match(await say("language-mixed", "Salamat po! What are your opening hours on Sundays?"), /closed on Sundays/i);
     assert.match(await say("language-en-neutral", "Thank you"), /You’re welcome/i);
     assert.equal(f.cases.size, 0);
   } finally {

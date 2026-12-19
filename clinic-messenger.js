@@ -8,7 +8,7 @@ const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const recentConversationLimit = 500;
-const messengerRelease = "1.2.5-beta.11";
+const messengerRelease = "1.2.5-beta.12";
 const startFreshTest = "EDEN_START_FRESH_TEST";
 const pageNumber = /^\d{5,30}$/;
 const fallback = {
@@ -1475,13 +1475,20 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         return { ...previous, intent: "answer", reply: [cancellation, insurance].filter(Boolean).join(" ") + draftNote };
       }
     }
+    const lastSentence = message.split(/(?<=[.!?])\s+/).at(-1);
     const asksLocalHours = language !== "en" &&
-      /\b(?:anong oras (?:po )?(?:kayo|ang clinic)|bukas (?:po )?ba kayo|unsa(?:ng|y)? orasa? (?:mo|kamo|ang clinic)|kanus[- ]?a (?:kamo|mo) (?:abli|mag-abli))\b/i.test(message);
-    if (needsReview && asksLocalHours && facts?.hours && !directBookingRequest.test(message) &&
+      /\b(?:anong oras (?:po )?(?:kayo|ang clinic)|bukas (?:po )?ba kayo|unsa(?:ng|y)? orasa? (?:mo|kamo|ang clinic)|kanus[- ]?a (?:kamo|mo) (?:abli|mag-abli))\b/i.test(lastSentence);
+    const asksEnglishHours = language === "en" &&
+      /^(?:what are your (?:opening|clinic) hours|what time (?:do you|are you) (?:open|close)|when (?:do you|are you) open)(?: (?:on )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?)?[?.!]*$/i.test(lastSentence);
+    if (needsReview && (asksLocalHours || asksEnglishHours) && facts?.hours &&
+        !directBookingRequest.test(message) && !requestsPerson.test(message) &&
         !/\b(?:walk[- ]?in|appointment|slot|urgent|emergency)\b/i.test(message)) {
       const hours = localHoursText(facts.hours.trim(), language);
-      return { ...previous, intent: "answer", replyLanguage: language,
-        reply: localizedChoice(language, "", "Oras ng clinic: ", "Oras sa clinic: ") + hours };
+      const requestedDay = asksEnglishHours && lastSentence.match(/\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?[?.!]*$/i)?.[1];
+      const closed = requestedDay && new RegExp("\\bclosed (?:on |every )?" + requestedDay + "s?\\b", "i").test(hours);
+      const reply = closed ? "We’re closed on " + requestedDay[0].toUpperCase() + requestedDay.slice(1).toLowerCase() + "s."
+        : localizedChoice(language, "Clinic hours: ", "Oras ng clinic: ", "Oras sa clinic: ") + hours;
+      return { ...previous, intent: "answer", replyLanguage: language, reply };
     }
     const asksLocalNumber = /\b(?:ano(?:ng| po ang)? (?:ang )?(?:phone number|numero) (?:ninyo|ng clinic)|unsa(?:y|ng)? (?:ang )?(?:phone number|numero) (?:ninyo|sa clinic))\b/i.test(message);
     if (needsReview && (asksClinicNumber.test(message) || asksLocalNumber || (walkInMention.test(message) && asksForWalkInCall.test(message))) &&
@@ -1555,7 +1562,6 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     }
     const walkIn = needsReview && walkInReply(message, previous, facts, timeZone, received);
     if (walkIn) return { ...previous, intent: "answer", ...walkIn };
-    const lastSentence = text.trim().split(/(?<=[.!?])\s+/).at(-1);
     const englishQuestion = /^(?:which|what|when|where|how|why|do|does|is|are|can|could|will|would|should|may)\b/i.test(lastSentence) &&
       /\b(?:you|we|i|the|your|my|is|are|does|can)\b/i.test(lastSentence) &&
       !/\b(?:ba|mo|nimo|ninyo|ang|nga|moy|po|unsa|pangalan)\b/i.test(lastSentence) && lastSentence.endsWith("?");
@@ -2447,6 +2453,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
               { role: "user", content: message }, { role: "assistant", content: reply }
             ]) : previous ? [{ role: "assistant", content: previous.reply }] : []),
             { role: "user", content: JSON.stringify({
+              ...(englishQuestion || detectedLanguage ? { replyIn: languageNames[englishQuestion ? "en" : detectedLanguage] } : {}),
               priorService: previous?.service || "",
               priorBookingIntent: previous?.bookingActive === true,
               pendingAction: previous?.pendingAction || "",
