@@ -2594,7 +2594,7 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       const review = await say("I’d like to book a skin consultation Tuesday, December 22 at 2 PM. My name is Casey Testperson.");
       assert.match(review.text, /2(?::00)? PM.*Casey Testperson/is);
       assert.equal(f.cases.size, 0);
-      assert.match((await say("Actually, can we do 3 PM instead?")).text, /3(?::00)? PM/i);
+      assert.match((await say("Actually, could we do 3 PM instead, on the same day?")).text, /3(?::00)? PM.*Casey Testperson/is);
       assert.equal(f.cases.size, 0);
       await say("k");
       assert.equal(f.cases.size, 0);
@@ -2678,6 +2678,39 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       await say("Not now.");
       await say("Yes.");
       assert.equal(f.cases.size, 0, "A yes after pausing does not approve the old draft");
+    });
+
+    await t.test("asking about cancellation, keeping the visit, and cancelling are distinct", async () => {
+      const { f, say } = makeScenario(() => ({
+        intent: "answer", replyLanguage: "en", reply: "Your appointment is still booked."
+      }));
+      f.route.location.messenger_facts.bookingRules =
+        "Cancellation policy: Please give at least 24 hours’ notice to cancel. The clinic confirms any fee.";
+      const book = (key, clockLabel, starts) => f.cases.set(key, {
+        event_key: key, account_id: accountId, location_id: locationId, kind: "booking.requested",
+        details: { pageId, senderId: sender, service: "Skin consultation", patientName: "Jamie Testperson",
+          requestedTime: "Wednesday, December 23, 2026 at " + clockLabel },
+        staffAction: { action: "booked", appointment_at: starts }
+      });
+      book("isla-morning-visit", "10:00 AM", "2026-12-23T02:00:00Z");
+      book("isla-afternoon-visit", "3:00 PM", "2026-12-23T07:00:00Z");
+      const requests = () => [...f.cases.values()].filter(row => row.details.messengerRequestAction === "cancel");
+      assert.match((await say("Can I cancel if I change my mind?")).text, /24 hours/i);
+      assert.equal(requests().length, 0);
+      assert.match((await say("Please cancel my appointment.")).text, /which appointment/i);
+      assert.equal(requests().length, 0);
+      assert.match((await say("Is there a cancellation fee for the 3 PM appointment?")).text, /24 hours.*fee/is);
+      assert.equal(requests().length, 0);
+      assert.match((await say("Actually, keep it.")).text, /leave your appointment as it is/i);
+      await say("3 PM");
+      assert.equal(requests().length, 0, "The time must not revive the withdrawn cancellation");
+      assert.match((await say("Please cancel my skin consultation on Wednesday, December 23 at 3 PM.")).text,
+        /sent your cancellation request.*3:00 PM.*confirm/i);
+      await say("Please cancel my skin consultation on Wednesday, December 23 at 3 PM.");
+      assert.equal(requests().length, 1);
+      assert.equal(requests()[0].details.relatedRequestKey, "isla-afternoon-visit");
+      assert.equal(f.cases.get("isla-morning-visit").staffAction.action, "booked");
+      assert.equal(f.cases.get("isla-afternoon-visit").staffAction.action, "booked");
     });
   } finally {
     clock.now = originalTime;

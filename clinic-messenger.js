@@ -452,7 +452,8 @@ function reviewedClockChange(text) {
       [...text.matchAll(dayMention)].length) return null;
   const change = /\b(?:(?:change|move|switch|reschedule)(?:\s+(it|that|(?:the |my )?(?:booking )?time))?\s+to|make\s+(it|that)|(?:can|could|may|would)\s+(?:i|we|you)\s+(?:do|try))\s+(.+)$/i.exec(text);
   const alternative = !change && /(?:^|[,.!…;]\s*)(?:at\s+)?(.+?)\s+(?:instead|would work better|works better)[.!?\s]*$/i.exec(text);
-  const preference = change?.[3] || alternative?.[1];
+  const preference = (change?.[3] || alternative?.[1])?.replace(
+    /(?:[,\s]+)(?:on )?(?:the )?same (?:day|date)[.?!\s]*$/i, "");
   if (!preference) return null;
   const time = readChatClock(preference);
   return time || (/\btime\b/i.test(change?.[1] || "") || /^(?:at\s+)?(?:\d|earlier\b|later\b|an? (?:earlier|later)\b)/i.test(preference)
@@ -2929,7 +2930,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const command = localizedCancel || /^(?:(?:oh|ah|hi|hey|sorry|actually)[!,.…\s]+)*(?:(?:please|kindly)\s+|(?:i|we)\s+(?:(?:really\s+)?(?:need|want|have|would like) to|must|gotta)\s+|(?:can|could|would) you\s+(?:please\s+)?)?cancel(?:l?ing)?\b[\s,:-]*/i.exec(text);
     const conditional = /\b(?:if|unless|instead of|not sure|might|or reschedule|don[’']t cancel|do not cancel)\b/i.test(text);
     const pending = previous?.pendingAction === "identify_cancellation" && !deferring.test(text);
+    if (pending && /^(?:(?:actually|wait|no|on second thought)[,.!\s]+)*(?:keep (?:it|(?:my |the )?(?:appointment|booking|visit))|don[’']t cancel(?: (?:it|my (?:appointment|booking)))?|never mind)[.!,\s]*$/i.test(text)) {
+      return { intent: "answer", replyLanguage: language, reply: which("Okay, I’ll leave your appointment as it is.",
+        "Sige, hindi ko babaguhin ang appointment mo.", "Sige, dili nako usbon ang imong appointment.") };
+    }
     if ((!command && !pending) || conditional || requestsPerson.test(text)) return null;
+    if (!command && (text.includes("?") || asksCancellationPolicy.test(text))) return null;
     const details = text.slice(command?.[0].length || 0).trim();
     const dateParts = [...details.matchAll(dayMention)];
     const dateLabel = dateParts.length === 1 && dateParts[0][1];
