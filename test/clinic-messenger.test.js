@@ -1623,6 +1623,17 @@ test("patient rescheduling offers signed times and accepts a choice only from th
     tagalogTap.entry[0].messaging[0].message.quick_reply = {payload:tagalogOptions[0].payload};
     await messenger.processPayload(tagalogTap);
     assert.match(f.sends.at(-1).message.text, /Inilipat na.*oras sa Manila/i);
+    await messenger.processPayload(payload("patient-options-again", "Reschedule cleaning", timestamp + 600));
+    await messenger.processPayload(payload("patient-more-in-english", "You got another time ?", timestamp + 700));
+    assert.equal(calls.at(-1).otherDays, true);
+    assert.match(f.sends.at(-1).message.text, /choose a new time/i);
+    await messenger.processPayload(payload("patient-no-more", "You got another time ?", timestamp + 800));
+    const choices = f.sends.at(-1).message;
+    assert.match(choices.text, /current appointment is still booked/i);
+    const label = [...f.turns.values()].at(-1).draft.rescheduleOptions[0].label;
+    await messenger.processPayload(payload("patient-typed-choice", "Let's go for " + label, timestamp + 900));
+    assert.equal(calls.at(-1).slot, "2026-11-09T07:00:00.000Z");
+    assert.match(f.sends.at(-1).message.text, /has moved/i);
     assert.equal(f.cases.size, 0);
   } finally {
     for (const [key, value] of [["RENDER_SERVICE_NAME", previousService], ["CLINIC_MESSENGER_RESCHEDULE_LOCATION", previousLocation]]) {
@@ -3021,13 +3032,13 @@ test("Isla understands spoken Tagalog and Cebuano appointment times before askin
   }
 });
 
-test("requests to speak to reception create one linked handoff across three languages", async () => {
+test("requests to speak to reception offer a call, and explicit chat handoffs link once", async () => {
   const examples = [
-    ["Can I speak to a person about my appointment?", "en", /sent your message to reception/i],
-    ["Pwede po ba akong makipag-usap sa receptionist tungkol sa appointment ko?", "tl", /naipasa.*sa reception/i],
-    ["Pwede ko makig-istorya sa receptionist bahin sa akong appointment?", "ceb", /gipasa.*sa reception/i]
+    ["Can I talk directly to someone in the clinic?", "Can I speak to reception and have them reply here?", "en", /sent your message to reception/i],
+    ["Pwede po ba akong makipag-usap sa receptionist?", "Pwede po ba akong makipag-usap sa receptionist at sumagot po dito?", "tl", /naipasa.*sa reception/i],
+    ["Pwede ko makig-istorya sa receptionist bahin sa akong appointment?", "Pwede ko makig-istorya sa receptionist ug motubag dinhi?", "ceb", /gipasa.*sa reception/i]
   ];
-  for (const [index, [text, language, sent]] of examples.entries()) {
+  for (const [index, [text, handoffText, language, sent]] of examples.entries()) {
     const f = fixture(null, null, () => assert.fail("A direct request for reception should not require a model response"));
     f.route.status = "connected";
     f.route.location.timezone = "Asia/Manila";
@@ -3054,7 +3065,11 @@ test("requests to speak to reception create one linked handoff across three lang
         const found = await originalCase(...args);
         return found?.event_key === booking.event_key ? found : found ? {...found, staffAction: null} : null;
       };
-      const reply = await say("initial-reception-request", text);
+      const phoneReply = await say("initial-reception-request", text);
+      assert.equal(f.cases.size, 1);
+      if (index === 2) assert.doesNotMatch(phoneReply, /555-0142/);
+      else assert.match(phoneReply, /555-0142/);
+      const reply = await say("handoff-request", handoffText);
       assert.match(reply, sent);
       if (index === 2) assert.doesNotMatch(reply, /555-0142/);
       else assert.match(reply, /555-0142/);
@@ -3064,13 +3079,49 @@ test("requests to speak to reception create one linked handoff across three lang
       assert.equal(handoff.kind, "inquiry.followup_needed");
       assert.equal(handoff.details.messengerRequestAction, "follow_up");
 
-      const [otherText] = examples[(index + 1) % examples.length];
+      const [, otherText] = examples[(index + 1) % examples.length];
       const repeat = await say("repeat-in-another-language", otherText);
       assert.match(repeat, /already has your message|naa na sa reception|nasa reception na/i);
       assert.equal(f.cases.size, 2);
     } finally {
       clock.now = timestamp + 1000;
     }
+  }
+});
+
+test("Isla grounds bundled questions, free consultations and closed times in saved facts", async () => {
+  const f = fixture(null, null, () => ({
+    intent: "booking", service: "Skin consultation", requestedDay: "tomorrow", requestedClock: "3 PM",
+    replyLanguage: "en", reply: "I can book that."
+  }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {
+    hours: "Monday to Saturday, 10 AM to 6 PM Manila time. Closed Sunday.",
+    services: "Skin consultation: ₱800.\nLaser hair removal: from ₱1,200 per session.",
+    bookingRules: "Insurance policy: Visits are self-pay.\nClinic phone: +1 202-555-0142.",
+    bookingMode: "requests"
+  };
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  const say = async (id, message) => {
+    await messenger.processPayload(payload(id, message, ++clock.now));
+    return f.sends.at(-1).message.text;
+  };
+  try {
+    clock.now = Date.parse("2026-12-19T04:00:00Z");
+    assert.match(await say("bundle", "What services do you got? What times you got available? Do you take insurance? When are your opening hours?"),
+      /Skin consultation.*10 AM to 6 PM.*self-pay.*service and day/is);
+    assert.match(await say("tomiorrow", "Can I drop by tomiorrow?"), /closed tomorrow \(Sunday\)/i);
+    assert.match(await say("free-price", "You got free consulting I can book?"), /free bookable consultation listed.*₱800/i);
+    assert.match(await say("early", "Got Monday at 7 am available?"), /closed at 7 am/i);
+    assert.match(await say("short-call", "Can I call?"), /call reception at \+1 202-555-0142/i);
+    assert.match(await say("thai", "Hello, do you speak Thai?"), /English, Tagalog, or Cebuano/i);
+    assert.match(await say("dental", "I need to fix my teeth"), /services listed.*aesthetic.*dental clinic/i);
+    assert.match(await say("thanks", "ok thaanks"), /You’re welcome!/i);
+    assert.match(await say("closed-booking", "Please book skin consultation tomorrow at 3 PM."), /closed on Sundays/i);
+    assert.equal(f.cases.size, 0);
+  } finally {
+    clock.now = timestamp + 1000;
   }
 });
 

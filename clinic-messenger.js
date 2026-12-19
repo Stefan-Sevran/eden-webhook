@@ -76,7 +76,7 @@ const directBookingApprovalPrompt = /(?:would you like me to book (?:that time i
 const politeTagalogApproval = /^sige[ ,]+po[.!\s]*$/i;
 const briefAcknowledgement = /^k[.!\s]*$/i;
 const approveNewRequest = /^(?:yes(?:,? please)?|please do|go ahead|send it)[.!\s]*$/i;
-const agreesToSuggestedTime = /^(?:(?:oh|ah)[,\s]+)?(?:y|yes+(?:\s*(?:sir|ma['’]?am))?|yeps*|yup+|yeah+|yeh|correct|okay|ok|sure(?:[,\s]+(?:ok(?:ay)?|thing))?|exactly|absolutely|definitely|perfect|sounds good|that(?:['’]s| is) (?:right|correct|perfect)|that works(?: for me)?|oo(?: po)?|opo|sakto|ใช่(?:ครับ|ค่ะ)?)(?:[,\s]+(?:please|exactly|correct|that(?:['’]s| is) (?:right|correct)|that works(?: for me)?|sounds good|perfect))?[.!\s]*$/i;
+const agreesToSuggestedTime = /^(?:(?:oh|ah)[,\s]+)?(?:y|ye+s+(?:\s*(?:sir|ma['’]?am))?|yeps*|yup+|yeah+|yeh|correct|okay|ok|sure(?:[,\s]+(?:ok(?:ay)?|thing))?|exactly|absolutely|definitely|perfect|sounds good|that(?:['’]s| is) (?:right|correct|perfect)|that works(?: for me)?|oo(?: po)?|opo|sakto|ใช่(?:ครับ|ค่ะ)?)(?:[,\s]+(?:please|exactly|correct|that(?:['’]s| is) (?:right|correct)|that works(?: for me)?|sounds good|perfect))?[.!\s]*$/i;
 const clearBookingConsent = /^(?:(?:oh|ah)[,\s]+)?(?:(?:yeps*|yeah+|yeh|yup+|yes)[,\s]+)?(?:(?:i (?:want to|wanna|would like to)|i['’]d like to|let(?:['’]s| us)|please|go ahead and) (?:book|confirm|send)(?: (?:it|that date|that time|that slot|the appointment|the request|the booking))?|yeps*|yeah+|yeh|yup+|sure[,\s]+(?:thing|ok(?:ay)?)|oo(?: po)?|opo)(?:,? please)?[.!\s]*$/i;
 const bookingObjection = /\b(?:no|not|don['’]t|can['’]t|cannot|maybe|unless|if|instead|hold off)\b/i;
 const backupDetails = /\b(?:add (?:a |my )?)?(?:backup|reserve)(?: (?:time|slot))?(?:\s*(?::|,|-)\s*|\s+(?:(?:at|for|on|is)\s+)?)(?=\d|noon\b|midnight\b|same day\b|(?:sun|mon|tue|wed|thu|fri|sat|tomorrow|today|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\b)/i;
@@ -112,6 +112,7 @@ function reviewConsent(text, primaryClock, proposedBackup = false, service = "",
 const declinesSuggestion = /^(?:no+|nope+|nah+|no[ ,]*no+h*|not now|not that time|don['’]t send(?: it)?|hindi(?: po)?|['’]?di(?: po)?|dili|dli|ayaw|ไม่(?:ใช่|เอา)?(?:ครับ|ค่ะ)?)[.!…\s]*$/i;
 const ambiguousAgreement = /^(?:noh+|me\s+(?:2|too))[.!?\s]*$/i;
 const thanksAcknowledgment = /^(?:(?:ok(?:ay)?|alright|got it|sige|epic|great|awesome|perfect|amazing)[,!.\s]+)?(?:thanks(?: so much)?|thank you(?: very much)?|salamat)(?: po)?[.!…\s]*$/i;
+const casualThanks = /^(?:ok(?:ay)?[ ,.!]+)?tha{2,}nks[.!\s]*$/i;
 const casualReaction = /^(?:lol+|haha(?:ha)*|hehe(?:he)*)[.!\s]*$/i;
 const statedDay = new RegExp("^" + statedEarlier + "(" + dayPattern + ")[.!?\\s]*$", "i");
 const statedClock = new RegExp("^" + statedEarlier + "(?:at\\s+)?(" + clockPattern +
@@ -139,6 +140,20 @@ const contactReception = {
 function receptionRequestLanguage(message) {
   if (/\b(?:instead of|don['’]t|do not|huwag|ayaw)\b/i.test(message)) return "";
   return Object.entries(contactReception).find(([, pattern]) => pattern.test(message.trim()))?.[0] || "";
+}
+
+const asksToCall = /^(?:can|could|may|should) (?:i|we) (?:call|phone|ring)(?: (?:you|the clinic|reception))?(?: (?:directly|now|instead))?[.?!\s]*$/i;
+const requestsMessageFromReception = /\b(?:reply|respond|message me|contact me) (?:here|on messenger|in (?:this )?chat)\b|\b(?:please )?(?:send|pass|forward) (?:this|my (?:question|message)) to\b|\b(?:sumagot|mag[- ]?reply) (?:po )?(?:rito|dito|sa messenger)\b|\b(?:motubag|mu[- ]?reply) (?:dinhi|sa messenger)\b/i;
+const asksReceptionForWrittenReply = /^(?:(?:can|could|would) (?:someone|reception|the (?:clinic|team)) (?:please )?(?:reply|respond) (?:here|in this chat|on messenger)|(?:please )?(?:send|pass|forward) (?:this|my (?:question|message)) to (?:reception|the clinic team))[.!?\s]*$/i;
+
+function receptionPhoneReply(facts, language) {
+  const phone = savedClinicPhone(facts);
+  if (phone && !phone.demo) return localizedChoice(language,
+    "You can call reception at ", "Puwede mong tawagan ang reception sa ", "Pwede nimong tawagan ang reception sa ") + phone.number + ".";
+  return localizedChoice(language,
+    "There’s no working reception number listed here. If you’d like reception to reply in Messenger, tell me what you’d like me to pass along.",
+    "Walang aktibong numero ng reception na nakalista rito. Kung gusto mong sumagot sila sa Messenger, sabihin mo kung anong mensahe ang ipapasa ko.",
+    "Walay aktibong numero sa reception nga nakalista dinhi. Kung gusto nimo nga motubag sila sa Messenger, isulti ang mensahe nga imong ipasa.");
 }
 
 const replyLocales = { en: "en-US", tl: "fil-PH", ceb: "ceb-PH" };
@@ -723,7 +738,16 @@ function normalizeDotClock(text) {
   return text.replace(/\b(\d{1,2})\.(?=[0-5]\d\b)/g, "$1:");
 }
 
+function closedWeekday(hours, date) {
+  const weekday = new Date(Date.parse(date + " UTC")).getUTCDay();
+  if (typeof hours !== "string" || !Number.isFinite(weekday)) return "";
+  const day = weekdays[weekday].split("|")[0];
+  return new RegExp("\\b(?:closed (?:on |every )?" + day + "s?|" + day + "s?(?:\\s*[:,–-]\\s*|\\s+)closed)\\b", "i").test(hours) ? day : "";
+}
+
 function outsideClinicHours(hours, clock, date) {
+  const closedDay = closedWeekday(hours, date);
+  if (closedDay) return { closedDay };
   const weekday = new Date(Date.parse(date + " UTC")).getUTCDay();
   const ranges = typeof hours === "string" ? normalizeDotClock(hours.trim())
     .split(new RegExp("\\.\\s+(?=closed\\b|(?:" + weekdayNames + ")\\b)|[;\\n]", "i")) : [];
@@ -745,6 +769,10 @@ function outsideClinicHours(hours, clock, date) {
 }
 
 function closedTimeReply(clock, range, language, retained = "", repeated = false) {
+  if (range.closedDay) return localizedChoice(language,
+    "The clinic is closed on " + range.closedDay + "s. What other day works for you?",
+    "Sarado ang clinic sa araw na iyon. Anong ibang araw ang puwede sa iyo?",
+    "Sirado ang clinic nianang adlawa. Unsang laing adlaw ang angay nimo?");
   const { opens, closes, tooLate } = range;
   const action = retained ? "Would you like to keep " + retained + " as your first choice, or try another time during opening hours?"
     : tooLate ? "What earlier time would work for you?" : "What time after opening would work for you?";
@@ -829,6 +857,11 @@ function walkInReply(message, previous, facts, timeZone, received) {
       /^(?:(?:and|what about|how about|around|at)\b|\d)/i.test(message) && (times.length || bare))) return null;
   const comparesWalkIn = /\b(?:or|better|instead|rather|vs\.?)\b/i.test(message);
   if (requestsPerson.test(message) || (directBookingRequest.test(message) && !comparesWalkIn)) return null;
+  const days = [...message.matchAll(dayMention)];
+  const closed = days.length === 1 && closedWeekday(facts?.hours, concreteChangeDay(days[0][1], timeZone, received));
+  if (closed) return { discussingWalkIns: true,
+    reply: "The clinic is closed " + (/^tomorrow$/i.test(days[0][1]) ? "tomorrow (" + closed + ")" : "on " + closed + "s") +
+      ". What other day would work for you?" };
   const context = walkInContext(message, facts);
   const matches = [facts?.bookingRules, facts?.additionalDetails].filter(value => typeof value === "string")
     .flatMap(value => normalizeDotClock(value).split(/\n/).map(line => dailyWalkInPolicy.exec(line)).filter(Boolean));
@@ -1316,7 +1349,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     const { requestedTime } = request;
     if (request.backupRequestedTime) {
       const [backupDay, backupClock] = request.backupRequestedTime.split(" at ");
-      if (outsideClinicHours(facts?.hours, backupClock) ||
+      if (outsideClinicHours(facts?.hours, backupClock, backupDay) ||
           dateAlreadyPassed({ dayLabel: backupDay, requestedClock: backupClock }, timeZone, received) ||
           (backupDay === request.dayLabel && clockMinutes(backupClock) === clockMinutes(requestedClock))) {
         request = { ...request, backupRequestedTime: "" };
@@ -1372,6 +1405,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
 
   async function draftReply(page, previous, history, text, facts, timeZone, received, submitted, calendarGuidance = false, locationId) {
     const needsReview = page.selfService && !calendarGuidance;
+    if (needsReview) text = text.replace(/\btomiorrow\b/gi, "tomorrow");
     const visitorMessage = text.trim();
     const detectedLanguage = needsReview ? visitorLanguage(visitorMessage) : "";
     if (previous && detectedLanguage) previous = { ...previous, replyLanguage: detectedLanguage };
@@ -1384,6 +1418,57 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           !previous.awaitingTimeChoice && fullPatientName(previous.patientName) &&
           staffSendQuestion.test(previous.reply || "")));
     const message = acceptsWithThanks ? "yes" : visitorMessage;
+    if (needsReview && casualThanks.test(message)) {
+      return { ...previous, intent: "answer", replyLanguage: language,
+        reply: localizedChoice(language, "You’re welcome!", "Walang anuman!", "Walay sapayan!") };
+    }
+    if (needsReview && /^(?:(?:hello|hi|hey)[,!\s]+)?(?:do|can) you (?:speak|understand|chat in) (?:thai|spanish|tagalog|cebuano|english)[.?!\s]*$/i.test(message)) {
+      return { ...previous, intent: "answer", replyLanguage: "en",
+        reply: "I can help here in English, Tagalog, or Cebuano." };
+    }
+    if (needsReview && /^(?:(?:i need|i want) to fix my teeth|can you fix my teeth)[.?!\s]*$/i.test(message) &&
+        /\b(?:skin consultation|laser hair removal|facial)\b/i.test(facts?.services || "") &&
+        !/\b(?:teeth|tooth|dental|dentistry|orthodontic|braces)\b/i.test(facts.services)) {
+      return { ...previous, intent: "answer", replyLanguage: "en",
+        reply: "The services listed for this clinic are aesthetic treatments. A dental clinic can help you with your teeth." };
+    }
+    if (needsReview && !requestsPerson.test(message) && !directBookingRequest.test(message) &&
+        !emergencyDescription.test(message)) {
+      const context = walkInContext(message, facts);
+      const insurance = asksInsurancePolicy.test(message) && savedPolicy(facts, "insurance policy");
+      const availability = asksAvailability.test(message);
+      if (message.split("?").length >= 3 && insurance && (context.length || availability)) {
+        return { ...previous, intent: "answer", replyLanguage: language,
+          reply: [...context, insurance, availability &&
+            "Which service and day would you like me to check?"].filter(Boolean).join("\n") };
+      }
+      const exactAvailability = /^(?:have you got |got |do you have |is )(.+?)\s+(?:available|free|open)[.?!\s]*$/i.exec(message);
+      const slot = exactAvailability && parseSchedulingAnswer(exactAvailability[1], timeZone);
+      const date = slot?.day && concreteChangeDay(slot.day, timeZone, received);
+      const closed = date && slot.exact && outsideClinicHours(facts?.hours, slot.exact, date);
+      if (closed) return { ...previous, intent: "answer", replyLanguage: language,
+        reply: closedTimeReply(slot.exact, closed, language) };
+    }
+    if (needsReview && !emergencyDescription.test(message) &&
+        /\bfree (?:general |skin )?consult(?:ation|ing)\b/i.test(message)) {
+      const listed = typeof facts?.services === "string" ? facts.services.split(/\r?\n/) : [];
+      const freeConsultation = listed.find(line => /\bconsult(?:ation|ing)\b/i.test(line) &&
+        /:\s*(?:free|complimentary|₱\s*0)(?:[.!\s]|$)/i.test(line));
+      if (!freeConsultation) {
+        const price = savedPriceReply("How much is skin consultation?", facts);
+        return { ...previous, intent: "answer", replyLanguage: "en",
+          reply: ["I don’t have a free bookable consultation listed.", price].filter(Boolean).join(" ") };
+      }
+    }
+    const serviceChange = needsReview && submitted?.kind === "booking.requested" &&
+      /^(?:please )?(?:change|switch) (?:my |the )?(?:existing |current )?(.+?) to (?:the )?([^.!?]+)[.!?\s]*$/i.exec(message);
+    if (serviceChange && !clockMention.test(serviceChange[2]) && ![...serviceChange[2].matchAll(dayMention)].length) {
+      const service = approvedBookingService("I want to book " + serviceChange[2], facts);
+      if (service && mentionsService(serviceChange[1], submitted.details.service)) {
+        return appointmentFollowup({ requestAction: "change_service", service, replyLanguage: language },
+          message, previous, submitted, timeZone, received);
+      }
+    }
     const correctedTime = message.replace(/^(?:(?:oh|ah|no|sorry|actually)[,\s]+)?(?:i meant|i said|make it|change it to|move it to|it should be)[,\s]+/i, "");
     if (needsReview && (warmEmoji.test(message) || upsetEmoji.test(message))) {
       const booked = ["booked", "rescheduled", "restored"].includes(staffActionOf(submitted));
@@ -1509,13 +1594,19 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         !directBookingRequest.test(message) && !requestsPerson.test(message) &&
         !/\b(?:walk[- ]?in|appointment|slot|urgent|emergency)\b/i.test(message)) {
       const hours = localHoursText(facts.hours.trim(), language);
+      const closedTomorrow = asksLocalHours && /\bbukas[?.!]*$/i.test(lastSentence) &&
+        closedWeekday(facts.hours, calendarDay("tomorrow", timeZone, received));
       const requestedDay = asksEnglishHours && lastSentence.match(/\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?[?.!]*$/i)?.[1];
       const closed = requestedDay && new RegExp("\\bclosed (?:on |every )?" + requestedDay + "s?\\b", "i").test(hours);
-      const reply = closed ? "We’re closed on " + requestedDay[0].toUpperCase() + requestedDay.slice(1).toLowerCase() + "s."
+      const reply = closedTomorrow ? "Sarado kami bukas. " + hours
+        : closed ? "We’re closed on " + requestedDay[0].toUpperCase() + requestedDay.slice(1).toLowerCase() + "s."
         : localizedChoice(language, "Clinic hours: ", "Oras ng clinic: ", "Oras sa clinic: ") + hours;
       return { ...previous, intent: "answer", replyLanguage: language, reply };
     }
     const asksLocalNumber = /\b(?:ano(?:ng| po ang)? (?:ang )?(?:phone number|numero) (?:ninyo|ng clinic)|unsa(?:y|ng)? (?:ang )?(?:phone number|numero) (?:ninyo|sa clinic))\b/i.test(message);
+    if (needsReview && asksToCall.test(message)) {
+      return { ...previous, intent: "answer", replyLanguage: "en", reply: receptionPhoneReply(facts, "en") };
+    }
     if (needsReview && (asksClinicNumber.test(message) || asksLocalNumber || (walkInMention.test(message) && asksForWalkInCall.test(message))) &&
         !requestsPerson.test(message)) {
       const phone = savedClinicPhone(facts);
@@ -1603,7 +1694,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const backup = request.backupRequestedTime;
       const automatic = request.autoBookingOffered === true;
       const displayService = request.service.replace(/^\p{L}/u, initial => initial.toUpperCase());
-      const summary = displayService + " · " + request.requestedTime + " · " + patientName + ".";
+      const date = Date.parse(request.dayLabel + " UTC");
+      const displayTime = replyLocales[language] && language !== "en" && Number.isFinite(date) && request.requestedClock
+        ? new Intl.DateTimeFormat(replyLocales[language], { dateStyle: "full", timeZone: "UTC" }).format(date) +
+          " · " + request.requestedClock + (timeZone === "Asia/Manila" ? " oras sa Manila" : "")
+        : request.requestedTime;
+      const summary = displayService + " · " + displayTime + " · " + patientName + ".";
       const next = automatic ? (backup ? "Would you like me to book your first available choice?" : "Would you like me to book that time if it’s available?") :
         "Would you like me to send it to the clinic for confirmation?";
       const english = backup
@@ -2206,7 +2302,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
     }
     if (!serviceQuestion && previous?.bookingActive && !previous.requestedClock && previous.requestedDay) {
-      const time = readChatClock(correctedTime);
+      const confirmedTimeText = pendingClock && /^(.+?),\s*ye+s+[.!\s]*$/i.exec(correctedTime)?.[1];
+      const time = readChatClock(confirmedTimeText || correctedTime);
       const date = concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
       const answer = bookingReply(correctedTime, timeZone);
       const meridiem = text.trim().match(/^([ap])\.?m\.?[.!]?$/i)?.[1]?.toUpperCase();
@@ -2361,7 +2458,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       /^(?:(?:hey|hi|okay|ok|yes|yep|yeah|yup|sure)[,.\s]+)*(?:(?:(?:can|could|may) (?:i|we)|(?:i|we)(?: want| need| would like) to|i['’]d like to|let['’]s|please)\s+)?(?:re[- ]?book|book again)(?=$|[,.!?\s])(?:\s+(?:it|this|(?:the )?same (?:service|visit|appointment))\b)?[,.\s]*(.*)$/i.exec(message);
     const choosingRebook = needsReview && previous?.pendingAction === "choose_rebooking_action" &&
       previous.targetCaseKey === submitted?.event_key;
-    const moveExisting = choosingRebook && /^(?:move|change|reschedule)(?: (?:it|the (?:booking|appointment)))?[.!\s]*$/i.test(message);
+    const moveExisting = choosingRebook && /^(?:move|change|reschedule)(?: (?:it|the (?:existing one|booking|appointment)))?[.!\s]*$/i.test(message);
     const bookSeparately = choosingRebook && /^(?:(?:make|book)\s+)?(?:another|(?:a )?(?:new|separate))(?: (?:one|booking|appointment|visit))?[.!\s]*$/i.test(message);
     if (rebook || moveExisting || bookSeparately) {
       const details = rebook?.[1].replace(/[.!?\s]+$/, "");
@@ -2818,8 +2915,25 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
 
   async function patientReschedule(route, pageId, senderId, thread, eventKey, text, payload, previous) {
     if (!patientRescheduleEnabled(route.location_id)) return null;
-    const language = (!payload && visitorLanguage(text)) || previous?.replyLanguage || "en";
+    const otherTime = !payload && previous?.rescheduleOptions &&
+      /^(?:(?:do )?you (?:have|got)|(?:any|is there))\s+(?:any\s+)?(?:another|other|different|later|earlier)\s+(?:times?|slots?|days?)[.!?\s]*$/i.test(text.trim());
+    const typedChoice = !payload && previous?.rescheduleOptions &&
+      /^(?:let['’]s go (?:for|with)|i(?:['’]ll| will) take|i choose|please book)\s+(.+?)[.!?\s]*$/i.exec(text.trim())?.[1];
+    const options = previous?.rescheduleOptions;
+    const selection = typedChoice && options.find(option => [option.label, option.title].includes(typedChoice));
+    const more = otherTime && previous.quickReplies?.find(option => option.payload.startsWith("MORE_DAYS "));
+    const language = (!payload && (visitorLanguage(text) || (otherTime || typedChoice ? "en" : ""))) ||
+      previous?.replyLanguage || "en";
     const which = (en, tl, ceb) => localizedChoice(language, en, tl, ceb);
+    if ((otherTime && !more) || (typedChoice && !selection)) {
+      return { replyLanguage: language, rescheduleOptions: options, quickReplies: previous.quickReplies,
+        reply: which(
+          "Your current appointment is still booked. Those are the times I can offer online right now. Reception can help you check for another time.",
+          "Naka-book pa rin ang appointment mo. Iyon ang mga oras na puwede kong ialok online ngayon. Makakatulong ang reception sa pag-check ng ibang oras.",
+          "Naka-book gihapon ang imong appointment. Mao ra ni ang mga oras nga akong mahatag online karon. Makatabang ang reception sa pag-check og laing oras.") +
+          clinicCallOption(route.location.messenger_facts, language) };
+    }
+    payload = payload || selection?.payload || more?.payload;
     const localRequest = /^(?:(?:pwede|puwede) po bang (?:i[- ]?reschedule|ilipat) ang appointment ko|pwede ba nako (?:i[- ]?reschedule|ibalhin) ang akong appointment)[.!?\s]*$/i.test(text.trim());
     const open = typeof payload === "string" && payload.match(/^(RESCHEDULE|MORE_DAYS) ([a-f0-9]{12})-(\d{13})$/);
     const pick = typeof payload === "string" &&
@@ -2862,6 +2976,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       });
       const slots = result.slots.map(slot => format(slot, { weekday: "short", month: "short", day: "numeric",
         hour: "numeric", minute: "2-digit" }) + " " + (result.timezone === "Asia/Manila" && language !== "en" ? "oras sa Manila" : clinicTimeLabel(result.timezone)));
+      const rescheduleOptions = slots.map((label, index) => ({ ...quickReplies[index], label }));
       if (result.more_days) {
         quickReplies.push({ content_type: "text", title: which("More days", "Ibang araw", "Laing adlaw"),
           payload: "MORE_DAYS " + result.reference + "-" + result.version });
@@ -2870,7 +2985,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         "Choose a new time for your " + result.service + " appointment. Your current time stays booked until your choice is confirmed.",
         "Pumili ng bagong oras para sa " + result.service + ". Naka-book pa rin ang kasalukuyan mong oras hanggang makumpirma ang bago.",
         "Pili og bag-ong oras para sa imong " + result.service + ". Naka-book gihapon ang imong oras hangtod makumpirma ang bag-o.") +
-        "\n" + slots.join("\n"), quickReplies };
+        "\n" + slots.join("\n"), quickReplies, rescheduleOptions };
     }
     if (result.status === "moved") {
       return { replyLanguage: language, reply: which("Your " + result.service + " appointment has moved to ",
@@ -3021,7 +3136,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     }
     if (!turn && page.selfService && !testId && !hasAttachment) {
       const previous = await readPrevious();
-      const pending = previous && Date.parse(previous.received_at) > received - day ? previous.draft : null;
+      const pending = previous?.state === "sent" && Date.parse(previous.received_at) > received - day ? previous.draft : null;
       const reschedule = await patientReschedule(route, pageId, senderId, conversationKey, eventKey, text, quickReply, pending);
       if (reschedule) {
         turn = await ledger.prepareMessengerTurn({
@@ -3143,9 +3258,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       } else if (!hasAttachment && message.text) {
         customerMessage = message.text;
         const receptionLanguage = page.selfService && !emergencyDescription.test(message.text) &&
-          receptionRequestLanguage(message.text);
+          (receptionRequestLanguage(message.text) || (asksReceptionForWrittenReply.test(message.text) && "en"));
         draft = receptionLanguage
-          ? await receptionReply(receptionLanguage, route, pageId, senderId, priorCase, submitted)
+          ? requestsMessageFromReception.test(message.text) || asksStaffToConfirm.test(message.text)
+            ? await receptionReply(receptionLanguage, route, pageId, senderId, priorCase, submitted)
+            : { ...context, intent: "answer", replyLanguage: receptionLanguage,
+              reply: receptionPhoneReply(route.location.messenger_facts, receptionLanguage) }
           : await draftReply(page, context, history, message.text, route.location.messenger_facts,
             route.location.timezone, received, submitted, false, canAutoBook ? route.location_id : undefined);
         const greeting = !context && page.selfService && /^\s*(hey|hi(?: there)?|hello)\b/i.exec(message.text)?.[1]?.toLowerCase();
