@@ -10,6 +10,7 @@ on:
         description: Include the synthetic OpenAI API check (uses API credits)
         type: boolean
         default: false
+  # Push runs exercise the current staging candidate. Cancellation reversal coverage starts at 0362b4b0be2476b1ad564604954d8e4c589539c8.
   push:
     branches: [codex/isla-messenger-tests]
     paths: ['.github/workflows/isla-messenger-tests.yml']
