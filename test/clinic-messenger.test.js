@@ -2658,6 +2658,27 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       assert.doesNotMatch(price.text, /(?:free consultation|₱1,200)/i);
       assert.equal(f.cases.size, 0);
     });
+
+    await t.test("a policy question and conditional approval do not submit a booking", async () => {
+      const { f, say } = makeScenario(({ message }) =>
+        /cancellation fee/i.test(message)
+          ? { intent: "answer", replyLanguage: "en", reply: "Please check with the clinic about the cancellation fee." }
+          : { intent: "booking", service: "Skin consultation", requestedDay: "Wednesday, December 23",
+            requestedClock: "4 PM", replyLanguage: "en", reply: "Would you like me to send the request?" });
+      f.route.location.messenger_facts.bookingRules =
+        "Cancellation policy: Please give at least 24 hours’ notice to cancel. The clinic confirms any fee.";
+      const review = await say("Please book a skin consultation on Wednesday, December 23 at 4 PM. My name is Jamie Testperson.");
+      assert.match(review.text, /4(?::00)? PM.*Jamie Testperson/is);
+      assert.equal(f.cases.size, 0);
+      const policy = await say("Is there a cancellation fee if I can’t make it?");
+      assert.match(policy.text, /24 hours.*fee/is);
+      assert.equal(f.cases.size, 0);
+      await say("Yes, but only if there’s no cancellation fee.");
+      assert.equal(f.cases.size, 0);
+      await say("Not now.");
+      await say("Yes.");
+      assert.equal(f.cases.size, 0, "A yes after pausing does not approve the old draft");
+    });
   } finally {
     clock.now = originalTime;
   }
