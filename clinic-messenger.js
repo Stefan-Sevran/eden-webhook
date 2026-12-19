@@ -151,6 +151,7 @@ function visitorLanguage(text) {
     const reception = receptionRequestLanguage(words);
     if (reception) return reception;
     if (/\b(?:po|opo)\b/i.test(words)) return "tl";
+    if (/\b(?:a ?las\s+\w+\s+ng\s+(?:umaga|hapon|gabi)|ang pangalan ko)\b/i.test(words)) return "tl";
     if (/\b(?:unsa(?:y|ng)?|kanus[- ]?a|pila (?:ang|inyong|ni)|naa ba|akong|imong|ning|ninyo ba|dili|palihog|mao ba|pwede ra|maayong|karon|ugma|walay|sa buntag|sa hapon)\b|\bsalamat (?:kaayo|sa imong)\b/i.test(words)) return "ceb";
     if (/\b(?:po|opo|ako(?:ng)?|kayo|kumusta|magandang|puwede po|pwede po|magkano|kailan|bukas ba|anong|ano ang|saan|gusto ko pong?|gusto kong|hindi|paki\w+|makipag[- ]?usap|ngayon|mamaya|salamat sa)\b/i.test(words) && !/\bakong (?:asawa|anak|appointment)\b/i.test(words)) return "tl";
     // A service name, date, name, or single acknowledgement carries no English signal.
@@ -378,9 +379,29 @@ function reviewedClockChange(text) {
     ? {} : null);
 }
 
+const philippineClockHours = ["una", "dos", "tres", "kuwatro", "singko", "sais",
+  "siyete", "otso", "nuwebe", "diyes", "onse", "dose"];
+const philippineClock = new RegExp(
+  "^(?:a ?las)\\s+(" + philippineClockHours.join("|") +
+  "|[1-9]|1[0-2])(?::([0-5]\\d))?(?:\\s+(?:ng|sa)\\s+(umaga|buntag|hapon|gabi|gabii))?(?:\\s+po)?$", "i"
+);
+
+function readPhilippineClock(phrase) {
+  const match = philippineClock.exec(phrase);
+  if (!match) return null;
+  const [, spokenHour, minute = "00", daypart] = match;
+  const hour = Number(spokenHour) || philippineClockHours.indexOf(spokenHour.toLowerCase()) + 1;
+  const clock = hour + ":" + minute;
+  // The boundary between morning and afternoon/evening can be unclear at twelve.
+  if (!daypart || hour === 12) return { clock };
+  return { exact: clock + (/^(?:umaga|buntag)$/i.test(daypart) ? " AM" : " PM") };
+}
+
 function readChatClock(text) {
   const phrase = normalizeDotClock(text.replace(clockLeadIn, "").replace(/[,!.?\s]+$/, "").replace(/(?<=\d)['’]$/, ""))
     .replace(/(?:\s*,?\s+(?:works(?: for me)?|is fine|would work|can work|i can(?: do)?|available|open|free|please|ok(?:ay)?|then|instead))+$/i, "");
+  const philippineTime = readPhilippineClock(phrase);
+  if (philippineTime) return philippineTime;
   if (/^(?:noon|midnight)$/i.test(phrase)) return { exact: phrase.toLowerCase() };
   const direct = phrase.match(chatClock);
   const relative = !direct && phrase.match(relativeChatClock);
@@ -473,7 +494,11 @@ function statedPatientName(text, bookingFor) {
     ? "(?:for (?:my|our) " + bookingFor + "(?:[’']s name is|,? named|,)?|(?:her|his|their) name is)"
     : "my name is";
   const word = "[\\p{L}\\p{M}][\\p{L}\\p{M}’'-]*";
-  const name = text.match(new RegExp("\\b" + prefix + "\\s+(" + word + "(?: +" + word + "){1,5})(?=[,.!?]|$)", "iu"))?.[1];
+  const fullName = word + "(?: +" + word + "){1,5}";
+  const standard = text.match(new RegExp("\\b" + prefix + "\\s+(" + fullName + ")(?=[,.!?]|$)", "iu"))?.[1];
+  const local = !bookingFor && text.match(new RegExp(
+    "(?:^|[.!?]\\s+)(" + fullName + ")\\s+(?:po )?ang pangalan ko(?=[.!?]|$)", "iu"))?.[1];
+  const name = standard || local;
   if (!name || name.length > 80 || /\b(?:at|from|for|today|tomorrow|next|please|can|who|with|yes|no)\b/i.test(name)) return "";
   return name;
 }
@@ -2384,8 +2409,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const date = changeAnswer?.day ? concreteChangeDay(changeAnswer.day, timeZone, received) :
         previous?.requestedDay || savedRequestDay(submitted, timeZone, received);
       if (changeAnswer?.clock) {
-        return { ...previous, intent: "answer", requestedDay: date, dayAnchor: received, changeClock: changeAnswer.clock,
-          reply: "Is that " + changeAnswer.clock + " AM or PM for your new time?" };
+        const clock = changeAnswer.clock;
+        return { ...previous, intent: "answer", requestedDay: date, dayAnchor: received, changeClock: clock,
+          reply: localizedChoice(language, "Is that " + clock + " AM or PM for your new time?",
+            clock + " AM o PM ba ang gusto mong bagong oras?", clock + " AM o PM ang gusto nimong bag-ong oras?") };
       }
       return appointmentFollowup({ requestAction: "change_time", requestedClock: changedClock },
         normalizeDotClock(text), previous, submitted, timeZone, received,
@@ -2630,7 +2657,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         if (dates.length === 1 && !/\b(?:or|either|instead of|not|can't|cannot)\b/i.test(text)) {
           const [{ 0: dayText, index }] = dates;
           const date = concreteChangeDay(dayText, timeZone, received);
-          const proposed = readChatClock(text.slice(index + dayText.length).replace(/^\s*,\s*/, ""));
+          const timeText = text.slice(index + dayText.length).replace(/^[,\s]+/, "");
+          const localTime = timeZone === "Asia/Manila" && !answerServiceQuestion &&
+            !/\b(?:o|o kaya|kung|hindi|dili|kundi|instead|unless)\b/i.test(timeText) &&
+            readPhilippineClock(timeText.split(/[!?]|\.\s/)[0].trim());
+          const proposed = localTime || readChatClock(timeText);
           const language = draft.replyLanguage || previous?.replyLanguage || "en";
           if (date && proposed && (!request.requestedDay || date === concreteChangeDay(request.requestedDay, timeZone, request.dayAnchor))) {
             if (proposed.clock) return proposeClock({ ...request, replyLanguage: language, dayAnchor: received }, proposed.clock, date);

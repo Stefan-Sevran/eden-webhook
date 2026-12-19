@@ -2979,6 +2979,48 @@ test("Isla uses Tagalog consent only after a direct booking prompt", async () =>
   }
 });
 
+test("Isla understands spoken Tagalog and Cebuano appointment times before asking for consent", async () => {
+  const examples = [
+    ["Pwede po ba akong mag-book ng skin consultation sa Lunes, January 4, 2027, alas dos ng hapon? Mira Localtest ang pangalan ko.",
+      "tl", "2:00 PM", /Mira Localtest/],
+    ["Pwede ko mag-book og skin consultation sa Lunes, alas tres sa hapon? My name is Mira Localtest.",
+      "ceb", "3:00 PM", /Mira Localtest/],
+    ["Pwede ko mag-book og skin consultation sa Lunes, alas onse sa buntag? My name is Mira Localtest.",
+      "ceb", "11:00 AM", /Mira Localtest/],
+    ["Pwede po ba akong mag-book ng skin consultation sa Lunes, alas dos? Mira Localtest ang pangalan ko.",
+      "tl", "", /2:00 PM/]
+  ];
+  try {
+    clock.now = Date.parse("2026-12-19T02:20:00Z");
+    for (const [index, [message, language, requestedClock, wording]] of examples.entries()) {
+      const f = fixture(null, null, () => ({
+        intent: "booking", service: "Skin consultation", replyLanguage: language, reply: "What time?"
+      }));
+      f.route.status = "connected";
+      f.route.location.timezone = "Asia/Manila";
+      f.route.location.messenger_facts = {
+        services: "Skin consultation: ₱500.", hours: "Daily 10 AM to 6 PM.", bookingMode: "requests"
+      };
+      const messenger = f.make({pages: new Map([[pageId, {...page, selfService: true}]])});
+      await messenger.processPayload(payload("spoken-clock-" + index, message, ++clock.now));
+      const { draft } = [...f.turns.values()].at(-1);
+      assert.equal(draft.requestedClock, requestedClock);
+      assert.equal(draft.replyLanguage, language);
+      assert.equal(draft.pendingAction, requestedClock ? "review_booking_request" : "clarify_booking_clock");
+      assert.match(f.sends.at(-1).message.text, wording);
+      assert.equal(f.cases.size, 0);
+      if (index === 0) {
+        assert.match(draft.requestedTime, /^Monday, January 4, 2027 at 2:00 PM$/);
+        await messenger.processPayload(payload("spoken-clock-consent", "sige po", ++clock.now));
+        assert.equal(f.cases.size, 1);
+        assert.equal([...f.cases.values()][0].details.requestedTime, draft.requestedTime);
+      }
+    }
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
 test("requests to speak to reception create one linked handoff across three languages", async () => {
   const examples = [
     ["Can I speak to a person about my appointment?", "en", /sent your message to reception/i],
