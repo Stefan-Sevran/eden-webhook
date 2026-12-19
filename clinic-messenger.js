@@ -72,6 +72,7 @@ const explicitTimeChange = new RegExp("^(?:(?:can|could|may|would) (?:i|we|you) 
   "(" + clockPattern + ")(?:\\s+((?:cebu|manila|philippine|ph) time))?[.!?\\s]*$", "i");
 const plainOkay = /^ok(?:ay)?[.!\s]*$/i;
 const staffSendQuestion = /\b(?:would you like me to send (?:it|(?:this|the|that) request)(?: to the clinic(?: team)?(?: for confirmation)?)?|should I send (?:it|(?:this|the|that) request) to the clinic)\?/i;
+const localizedStaffSendQuestion = /(?:Ipapasa ko ba sa clinic (?:ang request mo|para makumpirma)|Ipadala nako sa clinic (?:ang imong hangyo|para ma-confirm))\?$/i;
 const directBookingApprovalPrompt = /(?:would you like me to book (?:that time if it[’']s available|your first available choice)|should i (?:go ahead and )?book that time(?: if it[’']s available)?|should i send that request to the clinic|want me to ask the clinic to confirm that time|ipadala nako sa clinic para ma-confirm|ipapasa ko ba sa clinic para makumpirma|i-book ko ba ang oras na iyon kung bakante pa|itutuloy ko na ba ang pag-book sa oras na iyon|i-book nako ang oras kung bakante pa|ipadayon nako ang pag-book sa maong oras|ipapasa ko ba sa clinic ang request mo|ipa-check ko ba sa clinic ang oras na iyon|ipadala nako sa clinic ang imong hangyo|ipa-check nako sa clinic ang maong oras)\?\s*$|(?:tubag og oo aron ma-book ang unang bakanteng oras sa imong mga pili|mag-reply ng oo para ma-book ang unang bakanteng oras sa mga pinili mo)\.\s*$/i;
 const politeTagalogApproval = /^sige[ ,]+po[.!\s]*$/i;
 const briefAcknowledgement = /^k[.!\s]*$/i;
@@ -91,7 +92,11 @@ function reviewConsent(text, primaryClock, proposedBackup = false, service = "",
   if (politeTagalogApproval.test(message)) {
     const staffPrompt = previousReply.match(staffSendQuestion)?.[0];
     return directBookingApprovalPrompt.test(previousReply) ||
+      localizedStaffSendQuestion.test(previousReply.trimEnd()) ||
       Boolean(staffPrompt && previousReply.trimEnd().endsWith(staffPrompt));
+  }
+  if (/^(?:oo[,\s]+)?ipadala(?:\s+palihog)?[.!\s]*$/i.test(message)) {
+    return localizedStaffSendQuestion.test(previousReply.trimEnd());
   }
   if (approveNewRequest.test(message) || clearBookingConsent.test(message)) return true;
   if (/^(?:(?:heck|hell)[,\s]+(?:yes|yea+h+|yeps*)|yes\s*(?:sir|ma['’]?am)|absolutely|definitely|for sure)(?:,? please)?[.!\s]*$/i.test(message)) return true;
@@ -452,8 +457,9 @@ function reviewedClockChange(text) {
       [...text.matchAll(dayMention)].length) return null;
   const change = /\b(?:(?:change|move|switch|reschedule)(?:\s+(it|that|(?:the |my )?(?:booking )?time))?\s+to|make\s+(it|that)|(?:can|could|may|would)\s+(?:i|we|you)\s+(?:do|try))\s+(.+)$/i.exec(text);
   const alternative = !change && /(?:^|[,.!…;]\s*)(?:at\s+)?(.+?)\s+(?:instead|would work better|works better)[.!?\s]*$/i.exec(text);
-  const preference = (change?.[3] || alternative?.[1])?.replace(
-    /(?:[,\s]+)(?:on )?(?:the )?same (?:day|date)[.?!\s]*$/i, "");
+  const localSameDay = /^(?:sa (?:araw ding iyon|mao gihapong adlaw))(?:\s+po)?[,\s]+(.+?)\s+(?:na lang|lang)(?:[,\s]+(?:po|palihog))?[.?!\s]*$/i.exec(text);
+  const preference = (change?.[3] || alternative?.[1] || localSameDay?.[1])?.replace(
+    /(?:[,\s]+)(?:on )?(?:(?:the|that) )?same (?:day|date)(?:\s+instead)?[.?!\s]*$/i, "");
   if (!preference) return null;
   const time = readChatClock(preference);
   return time || (/\btime\b/i.test(change?.[1] || "") || /^(?:at\s+)?(?:\d|earlier\b|later\b|an? (?:earlier|later)\b)/i.test(preference)
@@ -464,15 +470,15 @@ const philippineClockHours = ["una", "dos", "tres", "kuwatro", "singko", "sais",
   "siyete", "otso", "nuwebe", "diyes", "onse", "dose"];
 const philippineClock = new RegExp(
   "^(?:a ?las)\\s+(" + philippineClockHours.join("|") +
-  "|[1-9]|1[0-2])(?::([0-5]\\d))?(?:\\s+(?:ng|sa)\\s+(umaga|buntag|hapon|gabi|gabii))?(?:\\s+po)?$", "i"
+  "|[1-9]|1[0-2])(?::([0-5]\\d)|\\s+(y medya))?(?:\\s+(?:ng|sa)\\s+(umaga|buntag|hapon|gabi|gabii))?(?:\\s+po)?$", "i"
 );
 
 function readPhilippineClock(phrase) {
   const match = philippineClock.exec(phrase);
   if (!match) return null;
-  const [, spokenHour, minute = "00", daypart] = match;
+  const [, spokenHour, minute, halfPast, daypart] = match;
   const hour = Number(spokenHour) || philippineClockHours.indexOf(spokenHour.toLowerCase()) + 1;
-  const clock = hour + ":" + minute;
+  const clock = hour + ":" + (minute || (halfPast ? "30" : "00"));
   // The boundary between morning and afternoon/evening can be unclear at twelve.
   if (!daypart || hour === 12) return { clock };
   return { exact: clock + (/^(?:umaga|buntag)$/i.test(daypart) ? " AM" : " PM") };
