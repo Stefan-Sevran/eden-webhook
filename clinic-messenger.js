@@ -237,7 +237,7 @@ function visitorLanguage(text) {
     if (reception) return reception;
     if (/\b(?:po|opo)\b/i.test(words)) return "tl";
     if (/\b(?:a ?las\s+\w+\s+ng\s+(?:umaga|hapon|gabi)|ang pangalan ko)\b/i.test(words)) return "tl";
-    if (/\b(?:unsa(?:y|ng)?|kanus[- ]?a|pila (?:ang|inyong|ni)|naa ba|akong|imong|ning|ninyo ba|dili|palihog|mao ba|pwede ra|maayong|karon|ugma|walay|sa buntag|sa hapon)\b|\bsalamat (?:kaayo|sa imong)\b/i.test(words)) return "ceb";
+    if (/\b(?:unsa(?:y|ng)?|kanus[- ]?a|pila (?:ang|inyong|ni)|naa bay?|akong|imong|ning|ninyo ba|dili|palihog|mao ba|pwede ra|maayong|karon|ugma|walay|sa buntag|sa hapon)\b|\bsalamat (?:kaayo|sa imong)\b/i.test(words)) return "ceb";
     if (/\b(?:po|opo|ako(?:ng)?|kayo|kumusta|magandang|puwede po|pwede po|magkano|kailan|bukas ba|anong|ano ang|saan|gusto ko pong?|gusto kong|hindi|paki\w+|makipag[- ]?usap|ngayon|mamaya|salamat sa)\b/i.test(words) && !/\bakong (?:asawa|anak|appointment)\b/i.test(words)) return "tl";
     // A service name, date, name, or single acknowledgement carries no English signal.
     if (/^(?:(?:and|but|actually|also)[,\s]+)?(?:what|when|where|how|why|do|does|is|are|am|can|could|will|would|should|may|please)\b/i.test(words) &&
@@ -901,6 +901,31 @@ function savedPolicy(facts, label) {
     .map(line => line.slice(line.indexOf(":") + 1).trim()).filter(Boolean);
   const unique = new Set(values);
   return unique.size === 1 ? values[0] : "";
+}
+
+function localizedCancellationPolicy(policy, language) {
+  if (language === "en") return policy;
+  const choose = (tl, ceb) => localizedChoice(language, policy, tl, ceb);
+  const notice = /^Message us at least (\d+) hours? before your (demo visit|visit) to cancel or reschedule\. (?:There is )?no cancellation fee\.?$/i.exec(policy);
+  if (notice) {
+    const [, hours, visit] = notice;
+    const label = visit.toLowerCase() === "demo visit" ? "demo visit" : "appointment";
+    return choose(`Mag-message po sa amin nang hindi bababa sa ${hours} oras bago ang ${label} ninyo kung magkakansela o magpapalit ng schedule. Walang bayad sa pagkansela.`,
+      `Pag-message namo labing menos ${hours} ka oras sa dili pa ang inyong ${label} kung magkansela o mag-ilis og schedule. Walay bayad sa pagkansela.`);
+  }
+  const confirmedFee = /^Please give at least (\d+) hours?['’] notice to cancel\. The clinic confirms any fee\.?$/i.exec(policy);
+  if (confirmedFee) {
+    const [, hours] = confirmedFee;
+    return choose(`Magpaalam po nang hindi bababa sa ${hours} oras bago ang appointment kung magkakansela. Kukumpirmahin po ng clinic kung may bayad.`,
+      `Pahibalo labing menos ${hours} ka oras sa dili pa ang appointment kung magkansela. Ang clinic ang mokumpirma kung naay bayad.`);
+  }
+  const lateFee = /^A (₱\s?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?) cancellation fee applies if you cancel less than (\d+) hours? before your visit\.?$/i.exec(policy);
+  if (lateFee) {
+    const [, amount, hours] = lateFee;
+    return choose(`May ${amount} na bayad sa pagkansela kung wala nang ${hours} oras bago ang appointment ninyo.`,
+      `Adunay bayad nga ${amount} kung magkansela mo nga ubos na sa ${hours} ka oras sa dili pa ang inyong appointment.`);
+  }
+  return choose("Ito ang nakasaad sa policy ng clinic: ", "Mao ni ang nakasulat sa policy sa clinic: ") + policy;
 }
 
 const asksForWalkInCall = /\b(?:can|could|should|may) (?:i|we) (?:call|phone|ring) (?:you|the clinic|reception)?(?:\s+on (?:the )?phone)?\s+to (?:check|ask|confirm)\b/i;
@@ -1649,7 +1674,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if (mentionsCancellation || insurancePolicy) {
         const savedCancellation = mentionsCancellation && savedPolicy(facts, "cancellation policy");
         const cancellation = mentionsCancellation && (savedCancellation
-          ? (localCancellationFee ? localizedChoice(language, "", "Ito ang policy ng clinic: ", "Mao ni ang policy sa clinic: ") : "") + savedCancellation
+          ? localizedCancellationPolicy(savedCancellation, language)
           : localizedChoice(language,
             "You can message the clinic here to ask about changing or cancelling a visit. The team can confirm any notice period or fee.",
             "Makukumpirma ng clinic dito kung gaano kaaga kailangang magpaalam at kung may bayad.",
