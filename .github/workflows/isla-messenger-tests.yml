@@ -10,7 +10,7 @@ on:
         description: Include the synthetic OpenAI API check (uses API credits)
         type: boolean
         default: false
-  # Multilingual booking correction candidate d7bf4f488e71a57dd503883313209b47dd903bd5.
+  # Verify that policy questions and taken slots preserve confirmed bookings.
   push:
     branches: [codex/isla-messenger-tests]
     paths: ['.github/workflows/isla-messenger-tests.yml']
@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
       - name: Select and record the Isla candidate
         env:
-          CANDIDATE_SHA: ${{ inputs.candidate_sha || (github.event_name == 'push' && github.event.head_commit.message == 'Run Isla multilingual live-model verification [skip render]' && 'd7bf4f488e71a57dd503883313209b47dd903bd5') || '' }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         run: |
           if [[ -n "$CANDIDATE_SHA" ]]; then
             if [[ ! "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]] ||
@@ -59,7 +59,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$result"
       - name: Check service conversations with the live model
-        if: inputs.live_model || (github.event_name == 'push' && github.event.head_commit.message == 'Run Isla multilingual live-model verification [skip render]')
+        if: inputs.live_model
         env:
           EDEN_LIVE_MESSENGER_EVAL: '1'
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
