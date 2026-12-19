@@ -1367,7 +1367,7 @@ test("a new named cleaning request takes precedence over yesterday’s confirmed
     assert.equal(saved.details.patientName, "Alex Example");
     assert.equal(saved.details.relatedRequestKey, undefined);
     assert.match(await say("Am I booked?"), /December 8.*waiting for the clinic to confirm/);
-    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.10"));
+    assert.ok([...f.turns.values()].every(turn => turn.draft.messengerRelease === "1.2.5-beta.11"));
   } finally {
     clock.now = timestamp + 1000;
   }
@@ -1615,6 +1615,14 @@ test("patient rescheduling offers signed times and accepts a choice only from th
     await messenger.processPayload(more);
     assert.deepEqual(calls[2], {reference:"abcdef123456", version:timestamp, otherDays:true});
     assert.equal(f.sends.at(-1).message.quick_replies.length, 1);
+    await messenger.processPayload(payload("patient-options-tagalog", "Pwede po bang i-reschedule ang appointment ko?", timestamp + 400));
+    assert.match(f.sends.at(-1).message.text, /Pumili ng bagong oras.*naka-book pa rin/is);
+    const tagalogOptions = f.sends.at(-1).message.quick_replies;
+    assert.equal(tagalogOptions.at(-1).title, "Ibang araw");
+    const tagalogTap = payload("patient-confirm-tagalog", tagalogOptions[0].title, timestamp + 500);
+    tagalogTap.entry[0].messaging[0].message.quick_reply = {payload:tagalogOptions[0].payload};
+    await messenger.processPayload(tagalogTap);
+    assert.match(f.sends.at(-1).message.text, /Inilipat na.*oras sa Manila/i);
     assert.equal(f.cases.size, 0);
   } finally {
     for (const [key, value] of [["RENDER_SERVICE_NAME", previousService], ["CLINIC_MESSENGER_RESCHEDULE_LOCATION", previousLocation]]) {
@@ -1721,8 +1729,8 @@ test("chat shorthand keeps a time, a refusal, and a separate visit distinct", as
       assert.match((await say("2")).reply, /Did you mean 2:00 PM on Friday/);
       assert.match((await say("me 2")).reply, /a visit for yourself too/);
       assert.match((await say("noh")).reply, /a different one/);
-      assert.match((await say(decline)).reply, /What time would work better/);
-      assert.match((await say("3")).reply, /Did you mean 3:00 PM on Friday/);
+      assert.match((await say(decline)).reply, /What time would work better|Anong oras ang mas okay|Unsang orasa ang mas maayo/);
+      assert.match((await say("3")).reply, /Did you mean 3:00 PM on Friday|Ang ibig mo bang sabihin ay 3:00 PM sa Friday|Pasabot nimo 3:00 PM sa Friday/);
       const preferred = await say(confirm);
       assert.equal(preferred.requestedClock, "3:00 PM");
       assert.equal(f.cases.size, 0);
@@ -2951,10 +2959,10 @@ test("Isla uses Tagalog consent only after a direct booking prompt", async () =>
     await say("nova-patch", "Before I confirm, is a patch test included in the price, and would it need a separate visit?");
     assert.match(f.sends.at(-1).message.text, /clinic can confirm whether a patch test is included/i);
     await say("nova-ambiguous-tagalog", "sige po");
-    assert.match(f.sends.at(-1).message.text, /should I book that time/i);
+    assert.match(f.sends.at(-1).message.text, /I-book ko ba ang oras na iyon/i);
     assert.equal(reservations.length, 0);
     await say("nova-acknowledge", "k");
-    assert.match(f.sends.at(-1).message.text, /should I go ahead and book that time/i);
+    assert.match(f.sends.at(-1).message.text, /Itutuloy ko na ba ang pag-book/i);
     assert.equal(reservations.length, 0);
     assert.equal(f.cases.size, 0);
 
@@ -2964,7 +2972,7 @@ test("Isla uses Tagalog consent only after a direct booking prompt", async () =>
     assert.equal(reservations[0].primary, "2026-12-29T14:00:00");
     assert.equal(reservations[0].details.patientName, "Nova Stagingtest");
     assert.equal(reservations[0].details.service, "Laser hair removal");
-    assert.match(f.sends.at(-1).message.text, /you’re booked.*December 29.*2:00 PM/i);
+    assert.match(f.sends.at(-1).message.text, /Kumpirmado.*Disyembre 29.*2:00 PM/i);
     assert.equal(f.cases.size, 0, "The calendar reservation owns the booking record");
   } finally {
     clock.now = timestamp + 1000;
@@ -3021,6 +3029,40 @@ test("requests to speak to reception create one linked handoff across three lang
     } finally {
       clock.now = timestamp + 1000;
     }
+  }
+});
+
+test("Isla follows a language switch and carries each language across brief replies", async () => {
+  const f = fixture(null, null, ({ message }) => {
+    assert.match(message, /What are your opening hours/);
+    return {intent: "answer", replyLanguage: "en", reply: "We’re open Monday to Saturday, 10 AM to 6 PM."};
+  });
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = {
+    services: "Laser hair removal: from ₱1,200 per session for small areas.",
+    hours: "Monday to Saturday, 10 AM to 6 PM Manila time. Closed Sunday.", bookingMode: "requests"
+  };
+  const messenger = f.make({pages: new Map([[pageId, {...page, selfService: true}]])});
+  const say = async (id, text) => {
+    await messenger.processPayload(payload(id, text, ++clock.now));
+    return f.sends.at(-1).message.text;
+  };
+  try {
+    clock.now = Date.parse("2026-12-19T02:20:00Z");
+    assert.match(await say("language-en", "What are your opening hours?"), /Monday to Saturday/);
+    assert.match(await say("language-tl", "Anong oras po kayo bukas?"), /Lunes hanggang Sabado.*oras sa Manila.*Sarado tuwing Linggo/i);
+    assert.match(await say("language-tl-details", "Kasama po ba ang patch test sa presyo ng laser hair removal?"),
+      /mula sa ₱1,200.*makukumpirma ng clinic/i);
+    assert.match(await say("language-tl-short", "k"), /Sige po/i);
+    assert.match(await say("language-tl-neutral", "Thank you"), /Walang anuman/i);
+    assert.match(await say("language-ceb", "Unsang orasa mo abli?"), /Lunes hangtod Sabado.*Sirado kada Domingo/i);
+    assert.match(await say("language-ceb-neutral", "Salamat"), /Walay sapayan/i);
+    assert.match(await say("language-mixed", "Salamat po! What are your opening hours?"), /Monday to Saturday/);
+    assert.match(await say("language-en-neutral", "Thank you"), /You’re welcome/i);
+    assert.equal(f.cases.size, 0);
+  } finally {
+    clock.now = timestamp + 1000;
   }
 });
 
