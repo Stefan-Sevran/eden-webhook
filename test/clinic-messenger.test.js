@@ -2735,6 +2735,26 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       assert.equal(f.cases.size, 0, "A yes after pausing does not approve the old draft");
     });
 
+    await t.test("localized fee answers preserve the notice, fee and exceptions from Clinic Facts", async () => {
+      const { f, say } = makeScenario(() => assert.fail("A saved cancellation policy does not require a model"));
+      const facts = f.route.location.messenger_facts;
+      const questionTagalog = "May fee po ba kung mag-cancel ako?";
+      const questionCebuano = "Naa bay bayad kung mag-cancel ko?";
+      facts.bookingRules = "Cancellation policy: Message us at least 24 hours before your demo visit to cancel or reschedule. No cancellation fee.";
+      assert.match((await say(questionTagalog)).text, /hindi bababa sa 24 oras.*demo visit.*magpapalit.*walang bayad/is);
+      assert.match((await say(questionCebuano)).text, /labing menos 24 ka oras.*demo visit.*mag-ilis.*walay bayad/is);
+      facts.bookingRules = "Cancellation policy: A ₱1,250.50 cancellation fee applies if you cancel less than 48 hours before your visit.";
+      assert.match((await say(questionTagalog)).text, /₱1,250\.50.*wala nang 48 oras/is);
+      assert.match((await say(questionCebuano)).text, /₱1,250\.50.*ubos na sa 48 ka oras/is);
+      const exception = "A ₱500 cancellation fee applies if you cancel less than 48 hours before your visit. Deposits are refunded only when reception approves an exception.";
+      facts.bookingRules = "Cancellation policy: " + exception;
+      assert.ok((await say(questionTagalog)).text.endsWith(exception));
+      facts.additionalDetails = "Cancellation policy: No cancellation fee.";
+      assert.match((await say(questionTagalog)).text, /makukumpirma ng clinic.*kung may bayad/is);
+      assert.equal(f.modelInputs.length, 0);
+      assert.equal(f.cases.size, 0);
+    });
+
     await t.test("asking about cancellation, keeping the visit, and cancelling are distinct", async () => {
       const { f, say } = makeScenario(() => ({
         intent: "answer", replyLanguage: "en", reply: "Your appointment is still booked."
@@ -2750,7 +2770,7 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       book("isla-morning-visit", "10:00 AM", "2026-12-23T02:00:00Z");
       book("isla-afternoon-visit", "3:00 PM", "2026-12-23T07:00:00Z");
       const requests = () => [...f.cases.values()].filter(row => row.details.messengerRequestAction === "cancel");
-      assert.match((await say("May fee po ba kung mag-cancel ako?")).text, /24 hours.*fee/is);
+      assert.match((await say("May fee po ba kung mag-cancel ako?")).text, /24 oras.*clinic.*kung may bayad/is);
       assert.equal(requests().length, 0);
       assert.match((await say("Can I cancel if I change my mind?")).text, /24 hours/i);
       assert.equal(requests().length, 0);
