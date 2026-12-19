@@ -145,15 +145,25 @@ function interpretSchedulingReply(text, context, proposed, review) {
     if (/^(?:(?:do )?you (?:have|got)|(?:any|is there))\s+(?:any\s+)?(?:another|other|different|later|earlier)\s+(?:times?|slots?|days?)[.!?\s]*$/i.test(message)) {
       return { kind: "more_options", exact: true };
     }
-    const dayparts = [...message.matchAll(/\b(morning|afternoon|evening)\b/gi)].map(([part]) => part.toLowerCase());
-    if (dayparts.length === 1 && !bookingObjection.test(message) && !message.includes("?") &&
+    if (!bookingObjection.test(message) && !message.includes("?") &&
         !/\b(?:but|or|except|any|what|which)\b/i.test(message) && !clockMention.test(message) &&
         ![...message.matchAll(dayMention)].length) {
-      const available = context.options.map((label, index) => ({
-        index, minutes: clockMinutes(label.match(clockMention)?.[0])
-      })).filter(({ minutes }) => Number.isFinite(minutes) &&
-        (minutes < 12 * 60 ? "morning" : minutes < 18 * 60 ? "afternoon" : "evening") === dayparts[0]);
-      if (available.length === 1) return { kind: "select", option: available[0].index };
+      const positions = [...message.matchAll(/\b(first|second|third|fourth|last) (?:one|option|slot|time)\b/gi)];
+      const dayparts = [...message.matchAll(/\b(morning|afternoon|evening)\b/gi)];
+      if (positions.length === 1 && !dayparts.length) {
+        const position = positions[0][1].toLowerCase();
+        const option = position === "last" ? context.options.length - 1 :
+          ["first", "second", "third", "fourth"].indexOf(position);
+        if (context.options[option]) return { kind: "select", option };
+      }
+      if (dayparts.length === 1 && !positions.length) {
+        const wanted = dayparts[0][1].toLowerCase();
+        const available = context.options.map((label, index) => ({
+          index, minutes: clockMinutes(label.match(clockMention)?.[0])
+        })).filter(({ minutes }) => Number.isFinite(minutes) &&
+          (minutes < 12 * 60 ? "morning" : minutes < 18 * 60 ? "afternoon" : "evening") === wanted);
+        if (available.length === 1) return { kind: "select", option: available[0].index };
+      }
     }
   }
   const kind = proposed?.kind;
