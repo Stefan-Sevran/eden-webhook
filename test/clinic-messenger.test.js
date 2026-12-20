@@ -2908,7 +2908,7 @@ async function exerciseIslaScheduling(t, liveKey = "") {
         for (const [switchText, shortReplies] of [
           ["Actually, move January 12 instead. Keep January 19 as it is.", ["ok, thanks"]],
           ["Paki-move January 12 na lang po. Keep January 19 as it is.", ["k", "Sige po, salamat"]],
-          ["Ibalhin January 12 lang palihog. Keep January 19 as it is.", ["Sige, salamat", "ok thaanks"]]
+          ["Ibalhin January 12 lang palihog. Keep January 19 as it is.", ["Sige, salamat", "ok thaanks", "oo"]]
         ]) {
           const { f, say } = makeScenario(({ message }) => {
             assert.match(message, /rescheduling fee/i);
@@ -2949,12 +2949,16 @@ async function exerciseIslaScheduling(t, liveKey = "") {
           assert.deepEqual(reads, ["b".repeat(12), "a".repeat(12)]);
           assert.match((await say("Choose old time", first.quick_replies[0].payload)).text,
             /different appointment|ibang appointment|laing appointment/i);
-          for (const reply of shortReplies) await say(reply);
+          for (const reply of shortReplies) {
+            const acknowledged = await say(reply);
+            assert.match(acknowledged.text, /stays as it is|Naka-book pa rin|Naka-book gihapon/i);
+            assert.deepEqual(acknowledged.quick_replies, switched.quick_replies);
+          }
           assert.deepEqual(changes, []);
           const moved = await say("Confirm replacement", switched.quick_replies[0].payload);
           assert.match(moved.text, /(?:Jan|Ene).*21.*3:00 PM/is);
-          await say("ok, thanks");
-          await say("Salamat po!");
+          assert.match((await say("ok, thanks")).text, /welcome|anuman|sapayan/i);
+          assert.match((await say("Sige po, salamat.")).text, /welcome|anuman|sapayan/i);
           assert.deepEqual(changes, ["a".repeat(12)]);
           assert.equal(bookings.get("b".repeat(12)).staffAction.appointment_at, "2027-01-19T06:00:00Z");
           assert.equal(f.cases.size, 2, "No booking, cancellation, or handoff task was added");

@@ -150,6 +150,7 @@ function interpretSchedulingReply(text, context, proposed, review) {
   }
   if (context.stage === "clarify_time" && agreesToSuggestedTime.test(message)) return { kind: "accept" };
   if (context.stage === "choose_reschedule_option") {
+    if (/^(?:yes+|yeah|yep+|ok(?:ay)?|sige(?: po)?|oo|opo)[.!…\s]*$/i.test(message)) return { kind: "acknowledge" };
     const command = /^(?:let['’]s go (?:for|with)|i(?:['’]ll| will) take|i choose|please book)\s+(.+?)[.!?\s]*$/i.exec(message);
     const option = command && context.options.findIndex(label => label === command[1]);
     if (Number.isInteger(option) && option >= 0 && !message.includes("?")) return { kind: "select", option, exact: true };
@@ -187,7 +188,7 @@ function interpretSchedulingReply(text, context, proposed, review) {
 
 const declinesSuggestion = /^(?:no+|nope+|nah+|no[ ,]*no+h*|not now|not that time|don['’]t send(?: it)?|hindi(?: po)?|['’]?di(?: po)?|dili|dli|ayaw|ไม่(?:ใช่|เอา)?(?:ครับ|ค่ะ)?)[.!…\s]*$/i;
 const ambiguousAgreement = /^(?:noh+|me\s+(?:2|too))[.!?\s]*$/i;
-const thanksAcknowledgment = /^(?:(?:ok(?:ay)?|alright|got it|sige|epic|great|awesome|perfect|amazing)[,!.\s]+)?(?:thanks(?: so much)?|thank you(?: very much)?|salamat)(?: po)?[.!…\s]*$/i;
+const thanksAcknowledgment = /^(?:(?:ok(?:ay)?|alright|got it|sige(?: po)?|epic|great|awesome|perfect|amazing)[,!.\s]+)?(?:thanks(?: so much)?|thank you(?: very much)?|salamat)(?: po)?[.!…\s]*$/i;
 const casualThanks = /^(?:ok(?:ay)?[ ,.!]+)?tha{2,}nks[.!\s]*$/i;
 const casualReaction = /^(?:lol+|haha(?:ha)*|hehe(?:he)*)[.!\s]*$/i;
 const statedDay = new RegExp("^" + statedEarlier + "(" + dayPattern + ")[.!?\\s]*$", "i");
