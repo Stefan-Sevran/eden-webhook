@@ -113,7 +113,8 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
       if (request.pathname.endsWith("/subscribed_apps")) return Response.json({ data: [{ id: appId, subscribed_fields: ["messages"] }] });
       assert.ok(request.pathname.endsWith(pageId + "/messages"));
       sends.push(JSON.parse(options.body));
-      return sendFails ? new Response(null, { status: 503 }) : Response.json({ message_id: "sent" });
+      return sendFails instanceof Response ? sendFails.clone() : sendFails
+        ? new Response(null, { status: 503 }) : Response.json({ message_id: "sent" });
     },
     ...options
   });
@@ -3557,4 +3558,85 @@ test("staff reschedule sends the edited confirmation only once for the saved rev
   stillDue = true;
   accept = false;
   assert.deepEqual(await messenger.staffRescheduleConfirmation(scope, "Pending delivery"), { status: "needs_review" });
+});
+
+test("staff booking confirmation retries an explicit Meta rejection without rebooking or repeating a send", async () => {
+  const revision = "2026-12-17T06:00:00.123456+00:00";
+  const scope = { accountId, locationId, eventKey: "a".repeat(64), revision };
+  const job = { account_id: accountId, location_id: locationId, event_key: scope.eventKey,
+    page_id: pageId, sender_id: sender, revision, kind: "confirmation", version: 1,
+    appointment_at: "2027-01-11T07:00:00Z", timezone: "Asia/Manila", service: "Glow Reset facial" };
+  const sends = [];
+  let delivery = "ready", booked = false, reject = true;
+  const messenger = createClinicMessenger({
+    pages: new Map(), appSecret: "test-secret", resolveSelfServicePage: async () => page,
+    getStoredPageToken: async () => "page-key", logger: { warn() {} },
+    ledger: {
+      async staffMessengerConfirmation(input, initial) {
+        assert.deepEqual(input, scope);
+        assert.equal(initial, true);
+        return booked ? { status: delivery, job } : { status: "changed" };
+      },
+      async messengerLocation() { return { status: "connected", account_id: accountId, location_id: locationId }; },
+      async claimStaffMessengerConfirmation(_job, retry) {
+        if (delivery !== (retry ? "rejected" : "ready")) return delivery;
+        delivery = "claimed";
+        return null;
+      },
+      async messengerDeliveryStillDue() { return booked; },
+      async messengerCase() { return { details: { replyLanguage: "en" } }; },
+      async resolveMessengerDelivery(_job, state) { delivery = state; }
+    },
+    async fetchImpl(_url, options) {
+      sends.push(JSON.parse(options.body));
+      return reject ? Response.json({ error: { code: 10 } }, { status: 400 }) : Response.json({ message_id: "sent" });
+    }
+  });
+  const send = () => messenger.staffBookingConfirmation(scope, { send: true });
+  const retry = () => messenger.staffBookingConfirmation(scope, { send: true, retry: true });
+  assert.deepEqual(await send(), { status: "changed" });
+  assert.equal(sends.length, 0);
+  booked = true;
+  assert.deepEqual(await send(), { status: "rejected" });
+  assert.equal(booked, true);
+  assert.deepEqual(await send(), { status: "rejected" });
+  assert.equal(sends.length, 1);
+  reject = false;
+  await Promise.all([retry(), retry()]);
+  assert.deepEqual(await retry(), { status: "sent" });
+  assert.equal(sends.length, 2);
+  assert.equal(sends[1].recipient.id, sender);
+  assert.match(sends[1].message.text, /Glow Reset facial.*confirmed.*January 11.*3:00 PM.*Manila time/i);
+});
+
+test("an automatic booking records a rejected confirmation and webhook replay does not reserve again", async () => {
+  const f = fixture();
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Skin consultation: ₱800.", hours: "Daily 10 AM to 6 PM.", bookingMode: "requests" };
+  f.ledger.messengerAutoBookingAvailable = async () => true;
+  let reservations = 0;
+  f.ledger.reserveMessengerAutoBooking = async (_route, key) => {
+    reservations++;
+    return { status: "booked", starts_at: "2026-12-22T06:00:00Z", timezone: "Asia/Manila", reference: key.slice(0, 12), version: clock.now };
+  };
+  const results = [];
+  f.ledger.finishMessengerAutoBookingConfirmation = async (_route, _key, _turn, sent, rejected) => results.push({ sent, rejected });
+  const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+  const messenger = f.make({ automaticBooking: true, freshTestThread, pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  const originalTime = clock.now;
+  try {
+    clock.now = Date.parse("2026-12-19T03:30:00Z");
+    await messenger.processPayload(payload("reject-auto-draft", "Can I book a skin consultation Tuesday, December 22 at 2 PM? My name is Morgan Evalpatient.", ++clock.now));
+    assert.match(f.sends.at(-1).message.text, /like me to book/i);
+    f.failSend(Response.json({ error: { code: 10 } }, { status: 400 }));
+    const consent = payload("reject-auto-consent", "Yes.", ++clock.now);
+    await messenger.processPayload(consent);
+    assert.deepEqual(results, [{ sent: false, rejected: true }]);
+    await messenger.processPayload(consent);
+    assert.equal(reservations, 1);
+    assert.equal(f.cases.size, 0, "Only the reservation owns the booking record");
+  } finally {
+    clock.now = originalTime;
+  }
 });
