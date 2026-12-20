@@ -3526,6 +3526,7 @@ app.get("/clinic/public-config", (_req, res) => {
       accountId: messengerConnectPilot.accountId, locationId: messengerConnectPilot.locationId
     } : null,
     staffMessengerConfirmationAvailable: stagingMessengerSelfService && outcomeLedger.enabled,
+    messengerBookingConfirmationAvailable: stagingMessengerSelfService && outcomeLedger.enabled,
     clinicFactReviewAvailable,
     messengerOnboardingCheckAvailable,
     staffEmailAvailable: Boolean(outcomeLedger.enabled &&
@@ -3592,9 +3593,9 @@ app.post("/clinic/messenger/onboarding-check", requireClinicUser, clinicRoute(as
     isAutomatic: service => outcomeLedger.messengerAutoBookingAvailable(locationId, service)
   });
 }));
-async function staffRescheduleConfirmation(req) {
-  const edit = req.method === "POST";
-  const { accountId, locationId, eventKey, revision, text } = (edit ? req.body : req.query) || {};
+async function clinicMessengerConfirmation(req, initialBooking = false) {
+  const send = req.method === "POST";
+  const { accountId, locationId, eventKey, revision, text, retry } = (send ? req.body : req.query) || {};
   if (!stagingMessengerSelfService || !outcomeLedger.enabled) {
     throw Object.assign(new Error("Messenger confirmation unavailable"), { status: 404 });
   }
@@ -3602,7 +3603,8 @@ async function staffRescheduleConfirmation(req) {
   if (!isUuid(accountId) || !isUuid(locationId) || typeof eventKey !== "string" || !/^[a-f0-9]{64}$/.test(eventKey) ||
       typeof revision !== "string" ||
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(revision) ||
-      !Number.isFinite(Date.parse(revision)) || (edit && (!message || message.length > 1000))) {
+      !Number.isFinite(Date.parse(revision)) || (send && !initialBooking && (!message || message.length > 1000)) ||
+      (initialBooking && send && retry !== undefined && typeof retry !== "boolean")) {
     throw Object.assign(new Error("Invalid Messenger confirmation"), { status: 400 });
   }
   const filter = new URLSearchParams({
@@ -3610,10 +3612,16 @@ async function staffRescheduleConfirmation(req) {
   });
   const [membership] = await clinicTenantApi.request(req.clinicToken, `clinic_memberships?${filter}`);
   if (!membership) throw Object.assign(new Error("Clinic location unavailable"), { status: 403 });
-  return clinicMessenger.staffRescheduleConfirmation({ accountId, locationId, eventKey, revision }, edit ? message : undefined);
+  const scope = { accountId, locationId, eventKey, revision };
+  return initialBooking ? clinicMessenger.staffBookingConfirmation(scope, { send, retry: retry === true })
+    : clinicMessenger.staffRescheduleConfirmation(scope, send ? message : undefined);
 }
-app.get("/clinic/messenger/reschedule-confirmation", requireClinicUser, clinicRoute(staffRescheduleConfirmation));
-app.post("/clinic/messenger/reschedule-confirmation", requireClinicUser, clinicRoute(staffRescheduleConfirmation));
+const rescheduleConfirmationRoute = clinicRoute(req => clinicMessengerConfirmation(req));
+const bookingConfirmationRoute = clinicRoute(req => clinicMessengerConfirmation(req, true));
+app.get("/clinic/messenger/reschedule-confirmation", requireClinicUser, rescheduleConfirmationRoute);
+app.post("/clinic/messenger/reschedule-confirmation", requireClinicUser, rescheduleConfirmationRoute);
+app.get("/clinic/messenger/booking-confirmation", requireClinicUser, bookingConfirmationRoute);
+app.post("/clinic/messenger/booking-confirmation", requireClinicUser, bookingConfirmationRoute);
 app.get("/clinic/comment-replies", requireClinicUser, clinicRoute(commentPilot.review));
 app.post("/clinic/comment-replies", requireClinicUser, clinicRoute(commentPilot.publish));
 
