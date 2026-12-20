@@ -41,7 +41,7 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
     async recentMessengerReplies(key, after, before) {
       return [...turns.values()].filter(turn => turn.conversation_key === key && turn.state === "sent" &&
         turn.received_at > after && turn.received_at < before && !turn.draft.freshTestControl)
-        .map(turn => turn.draft.reply);
+        .reverse().map(turn => turn.draft.reply);
     },
     async messengerCase(route, key, candidatePage, candidateSender) {
       const event = cases.get(key);
@@ -1321,6 +1321,43 @@ test("Isla resolves yearless dates across New Year and keeps the time during dat
   }
 });
 
+test("automatic booking prompts vary after each date change and still require consent", async () => {
+  const start = Date.parse("2026-12-20T04:00:00Z");
+  const f = fixture(null, null, () => ({ intent: "booking", service: "Skin consultation", reply: "Generic draft." }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Skin consultation", bookingMode: "requests" };
+  f.ledger.messengerAutoBookingAvailable = async () => true;
+  const attempts = [];
+  f.ledger.reserveMessengerAutoBooking = async (_route, key, _turn, _details, primary) => {
+    attempts.push(primary);
+    return { status: "booked", starts_at: "2027-01-14T06:00:00Z", timezone: "Asia/Manila",
+      reference: key.slice(0, 12), version: clock.now };
+  };
+  f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+  const messenger = f.make({ automaticBooking: true,
+    freshTestThread: outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender),
+    pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  let count = 0;
+  const say = async text => {
+    clock.now = start + ++count * 100;
+    await messenger.processPayload(payload("vary-booking-prompt-" + count, text, clock.now));
+    return f.sends.at(-1).message.text;
+  };
+  try {
+    assert.match(await say("Can I book a skin consultation on Tuesday, January 12 at 2 p.m.? My name is Sam Example."),
+      /Would you like me to book that time if it’s available\?$/);
+    assert.match(await say("Wednesday, January 13"), /Should I book that time if it’s available\?$/);
+    assert.match(await say("Thursday, January 14"), /Should I go ahead and book that time if it’s available\?$/);
+    assert.match(await say("Does this have a cancellation fee?"), /fee/i);
+    assert.deepEqual(attempts, []);
+    assert.match(await say("Yes, please book it."), /January 14, 2027.*2:00 PM/);
+    assert.deepEqual(attempts, ["2027-01-14T14:00:00"]);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
 test("a booking draft keeps its clock and name after unrelated turns and a date-only change", async () => {
   const start = Date.parse("2026-12-20T04:00:00Z");
   const f = fixture(null, null, input => ({
@@ -1340,15 +1377,15 @@ test("a booking draft keeps its clock and name after unrelated turns and a date-
     return f.sends.at(-1).message.text;
   };
   try {
-    assert.match(await say("Can I book cleaning on Tuesday, January 12 at 2 PM? My name is Alex Example."),
-      /Tuesday, January 12, 2027 at 2 PM.*Alex Example/);
+    assert.match(await say("Can I book cleaning on Tuesday, January 12 at 2 p.m. Manila time? My name is Alex Example."),
+      /Tuesday, January 12, 2027 at 2 p\.m\..*Alex Example/);
     for (let turn = 0; turn < 10; turn++) await say(turn % 2 ? "Thanks" : "How much is cleaning?");
     messenger = make();
-    assert.match(await say("What about Friday, January 15?"), /Friday, January 15, 2027 at 2 PM.*Alex Example/);
+    assert.match(await say("What about Friday, January 15?"), /Friday, January 15, 2027 at 2 p\.m\..*Alex Example/);
     assert.equal(f.cases.size, 0);
-    await say("Yes");
+    assert.match(await say("Yes"), /at 2 p\.m\. Please wait/);
     assert.equal(f.cases.size, 1);
-    assert.equal([...f.cases.values()][0].details.requestedTime, "Friday, January 15, 2027 at 2 PM");
+    assert.equal([...f.cases.values()][0].details.requestedTime, "Friday, January 15, 2027 at 2 p.m.");
     await say("New booking");
     const next = [...f.turns.values()].at(-1).draft;
     assert.equal(next.requestedClock, undefined);
@@ -2370,7 +2407,8 @@ test("Harborlight handles a later time outside the saved hours without losing an
       /closed at 6 pm.*5:00 p\.m\..*keep 4 pm/i);
     assert.equal([...f.turns.values()].at(-1).draft.requestedClock, "4 pm");
     assert.match(await say("Backup: 6 PM"), /closed at 6 pm/i);
-    assert.match(await say("Can I do cleaning at 3 pm instead?"), /Monday, December 14, 2026 at 3 pm.*Would you like/i);
+    assert.match(await say("Can I do cleaning at 3 pm instead?"),
+      /Monday, December 14, 2026 at 3 pm.*(?:Would you like me to|Should I) (?:go ahead and )?book/i);
     assert.equal(reserved, undefined);
     assert.equal(f.cases.size, 0);
     assert.match(await say("Yes"), /You’re booked/);
@@ -2911,6 +2949,9 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       assert.equal(requests().length, 0);
       assert.match((await say("Can I cancel if I change my mind?")).text, /24 hours/i);
       assert.equal(requests().length, 0);
+      assert.match((await say("Naa bay bayad kung mag-cancel ko?")).text, /24 ka oras.*clinic.*bayad/is);
+      await say("Please cancel my appointment only if there’s no fee.");
+      assert.equal(requests().length, 0, "Conditional cancellation must not submit a request");
       assert.match((await say("Please cancel my appointment.")).text, /which appointment/i);
       assert.equal(requests().length, 0);
       assert.match((await say("Is there a cancellation fee for the 3 PM appointment?")).text, /24 hours.*fee/is);

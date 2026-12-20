@@ -298,6 +298,11 @@ const replyFiller = /^(?:hi(?: there)?|hello|hey|got it|i see|okay|sure|of cours
 const replySentences = reply => reply.split(/(?<=[.!?])\s+(?=[\p{Lu}“"])/u);
 const replyPhrase = phrase => phrase.normalize("NFKC").toLowerCase().replace(/[’']/g, "")
   .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const autoBookingPrompts = [
+  "Would you like me to book that time if it’s available?",
+  "Should I book that time if it’s available?",
+  "Should I go ahead and book that time if it’s available?"
+];
 
 function bookingQuestion(sentence) {
   if (/\b(?:backup|alternative|different|another|other)\b/i.test(sentence)) return "";
@@ -339,7 +344,11 @@ function varyMessengerReply(draft, priorReplies) {
     const key = replyPhrase(sentence);
     if (sentences.length > 1 && ((seen.has(key) && replyFiller.test(key)) ||
         (hadGenericClosing && genericClosing.test(key)))) continue;
-    if (seen.has(key)) {
+    if (draft.autoBookingOffered && draft.pendingAction === "review_booking_request" && sentence === autoBookingPrompts[0]) {
+      const lastPrompt = priorReplies.find(reply => autoBookingPrompts.some(prompt => reply.endsWith(prompt)));
+      const lastIndex = autoBookingPrompts.findIndex(prompt => lastPrompt?.endsWith(prompt));
+      sentence = autoBookingPrompts[(lastIndex + 1) % autoBookingPrompts.length];
+    } else if (seen.has(key)) {
       const field = bookingQuestion(sentence);
       if (draft.bookingActive && (!draft.replyLanguage || draft.replyLanguage === "en") && !staffSendQuestion.test(sentence)) {
         sentence = variants[field]?.find(candidate => !seen.has(replyPhrase(candidate))) || sentence;
@@ -1525,7 +1534,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         " · " + request.requestedClock + (timeZone === "Asia/Manila" ? " oras sa Manila" : "")
       : request.requestedTime;
     const summary = displayService + " · " + displayTime + " · " + patientName + ".";
-    const next = automatic ? (backup ? "Would you like me to book your first available choice?" : "Would you like me to book that time if it’s available?") :
+    const next = automatic ? (backup ? "Would you like me to book your first available choice?" : autoBookingPrompts[0]) :
       "Would you like me to send it to the clinic for confirmation?";
     const english = backup
       ? "I’ve added " + backup + " as your backup. " + next
@@ -2275,10 +2284,11 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         ceb: " Naa kay laing oras kung puno na ang unang pili?",
         tl: " May ibang oras ka bang gusto kung puno na ang una?"
       }[request.replyLanguage] || " Is there a backup time that works if your first choice is taken?") : "";
+      const acknowledgment = "Request sent for " + saved.service + " on " + saved.requestedTime +
+        (saved.bookingFor && saved.patientName ? " for " + saved.patientName : "");
       return { ...saved, awaitingBackup: Boolean(backupOffer), tryAutoBooking: request.autoBookingOffered === true && saved.intent === "booking",
         replyLanguage: request.replyLanguage, reply: (reply[request.replyLanguage] ||
-        "Request sent for " + saved.service + " on " + saved.requestedTime +
-        (saved.bookingFor && saved.patientName ? " for " + saved.patientName : "") + ". " +
+        acknowledgment + (acknowledgment.endsWith(".") ? " " : ". ") +
         (first ? "Please wait for the clinic’s confirmation here before coming in, " + first + "." :
           "The clinic will confirm here in Messenger.")) + backupOffer };
     }
@@ -3566,7 +3576,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         draft.replyLanguage = draft.replyLanguage || visitorLanguage(message.text || "") || context?.replyLanguage || "en";
         const after = new Date(Math.max(resetAt, received - day)).toISOString();
         const sentReplies = await ledger.recentMessengerReplies(conversationKey, after, new Date(received).toISOString())
-          .catch(() => history.map(exchange => exchange.reply));
+          .catch(() => history.map(exchange => exchange.reply).reverse());
         draft.reply = varyMessengerReply(draft, sentReplies);
       }
       turn = await ledger.prepareMessengerTurn({
