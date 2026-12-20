@@ -913,7 +913,11 @@ const asksStaffToConfirm = /\b(?:can|could|would) (?:you (?:please )?(?:ask|have
 
 const asksCancellationPolicy = /\b(?:can|could|may|would)\s+(?:i|we)\s+(?:still\s+)?(?:cancel|reschedule)\b|\b(?:cancellation|rescheduling)\s+(?:policy|fee|notice)\b|\bwhat happens if (?:i|we) (?:cancel|reschedule|change my mind)\b/i;
 const asksLocalCancellationFee = /^(?:may (?:fee|bayad) (?:po )?ba kung|naa ba[yi]? (?:fee|bayad) kung) (?:mag[- ]?cancel|kanselahin)\b/i;
+const cancellationTopic = /\b(?:cancell?(?:ation|ing|ed)?|(?:mag[- ]?)?kansel(?:a|ahin)|mag[- ]?cancel)\b/i;
+const shortCancellationNotice = /\b(?:short notice|late cancellation|(?:less than|under|within|fewer than|kulang sa|mas mababa sa)\s+\d+\s*(?:(?:ka\s+)?oras|hours?))\b/i;
 const keepCurrentAppointment = /^(?:(?:actually|wait|no|on second thought|sige(?: po)?)[,.!\s]+)*(?:keep (?:it|(?:my |the )?(?:appointment|booking|visit|original(?: time)?)|the current time)(?: na lang)?|don[’']t cancel(?: (?:it|my (?:appointment|booking)))?|never mind)[.!,\s]*$/i;
+const keepNamedAppointment = /^(?:please\s+)?keep (?:my|the) ([^.!?]+?)[.!\s]*$/i;
+const keepLocalAppointment = /^(?:ituloy (?:na lang )?(?:po )?(?:ang |yung )?(?:appointment|booking) ko|ipadayon (?:lang )?(?:palihog )?(?:ang )?akong (?:appointment|booking))[.!,\s]*$/i;
 const asksInsurancePolicy = /\b(?:insurance|hmos?)\b.{0,45}\b(?:accepted|accept|cover(?:ed|age)?|take|policy)\b|\b(?:accept|take|use|which|any|in-network)\b.{0,45}\b(?:insurance|hmos?)\b/i;
 
 function savedPolicy(facts, label) {
@@ -1739,9 +1743,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const asksPolicy = /\b(?:policy|fee|notice|if (?:i|we))\b/i.test(message);
       const localCancellationFee = asksLocalCancellationFee.test(message);
       const priorPolicy = previous?.cancellationPolicySnapshot;
+      const conditionalFee = cancellationTopic.test(message) && /\b(?:fee|charge|bayad)\b/i.test(message) &&
+        /\b(?:if|unless|considering|might|kung)\b/i.test(message);
+      const asksAboutShortNotice = shortCancellationNotice.test(message) && (priorPolicy || cancellationTopic.test(message));
       const rechecksCancellation = priorPolicy && /^(?:is that still (?:right|correct|current|the policy)|does that still apply)[?.!\s]*$/i.test(message) &&
         ["en", "tl", "ceb"].some(priorLanguage => previous.reply?.includes(localizedCancellationPolicy(priorPolicy, priorLanguage)));
-      const mentionsCancellation = rechecksCancellation || localCancellationFee || asksAboutCondition || (asksCancellationPolicy.test(message) &&
+      const mentionsCancellation = rechecksCancellation || localCancellationFee || asksAboutCondition || conditionalFee || asksAboutShortNotice || (asksCancellationPolicy.test(message) &&
         (asksPolicy || (message.includes("?") && !clockMention.test(message) && ![...message.matchAll(dayMention)].length)));
       const mentionsInsurance = asksInsurancePolicy.test(message);
       const insurancePolicy = mentionsInsurance && savedPolicy(facts, "insurance policy");
@@ -1755,6 +1762,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
             "Makakumpirma ang clinic dinhi kung kanus-a kinahanglang magpahibalo ug kung naay bayad."));
         const insurance = mentionsInsurance && (insurancePolicy ||
           "The clinic team can confirm whether your insurance or HMO applies.");
+        const shortNoticeNote = asksAboutShortNotice && savedCancellation && !shortCancellationNotice.test(savedCancellation)
+          ? localizedChoice(language, " The clinic can confirm what applies to your visit on shorter notice.",
+            " Makukumpirma ng clinic kung ano ang naaangkop sa appointment ninyo kapag mas maikli ang abiso.",
+            " Makakumpirma ang clinic kung unsay magamit sa inyong appointment kung mubo ang pahibalo.") : "";
         const draftNote = mentionsCancellation && previous?.bookingActive && !submitted
           ? reviewingBooking && !previous.awaitingTimeChoice
             ? previous.autoBookingOffered
@@ -1766,7 +1777,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           "The clinic’s cancellation policy has changed. ", "Nagbago na ang cancellation policy ng clinic. ",
           "Nausab na ang cancellation policy sa clinic. ") : "";
         return { ...previous, intent: "answer", ...(mentionsCancellation && { cancellationPolicySnapshot: savedCancellation }),
-          reply: update + [cancellation, insurance].filter(Boolean).join(" ") + draftNote };
+          reply: update + [cancellation, insurance].filter(Boolean).join(" ") + shortNoticeNote + draftNote };
       }
     }
     const lastSentence = message.split(/(?<=[.!?])\s+/).at(-1);
@@ -3030,13 +3041,15 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const command = localizedCancel || /^(?:(?:oh|ah|hi|hey|sorry|actually)[!,.…\s]+)*(?:(?:please|kindly)\s+|(?:i|we)\s+(?:(?:really\s+)?(?:need|want|have|would like) to|must|gotta)\s+|(?:can|could|would) you\s+(?:please\s+)?)?cancel(?:l?ing)?\b[\s,:-]*/i.exec(text);
     const conditional = /\b(?:if|unless|instead of|not sure|might|or reschedule|don[’']t cancel|do not cancel)\b/i.test(text);
     const pending = previous?.pendingAction === "identify_cancellation" && !deferring.test(text);
-    if (pending && keepCurrentAppointment.test(text)) {
-      return { intent: "answer", replyLanguage: language, reply: which("Okay, I’ll leave your appointment as it is.",
-        "Sige, hindi ko babaguhin ang appointment mo.", "Sige, dili nako usbon ang imong appointment.") };
-    }
-    if ((!command && !pending) || conditional || requestsPerson.test(text)) return null;
-    if (!command && (text.includes("?") || asksCancellationPolicy.test(text) || asksLocalCancellationFee.test(text))) return null;
-    const details = text.slice(command?.[0].length || 0).trim();
+    const keepText = text.replace(/^(?:i was only asking about (?:the )?(?:fee|policy)\.|sige(?: po)?,\s*keep it na lang\.)\s+/i, "");
+    const keepTarget = !conditional && keepNamedAppointment.exec(keepText);
+    const keep = (keepCurrentAppointment.test(keepText) && (pending || !/\bnever mind\b/i.test(keepText))) ||
+      keepLocalAppointment.test(keepText) || Boolean(keepTarget);
+    const keepReply = { intent: "answer", replyLanguage: language, reply: which("Okay, I’ll leave your appointment as it is.",
+      "Sige, hindi ko babaguhin ang appointment mo.", "Sige, dili nako usbon ang imong appointment.") };
+    if (!keep && ((!command && !pending) || conditional || requestsPerson.test(text))) return null;
+    if (!keep && !command && (text.includes("?") || asksCancellationPolicy.test(text) || asksLocalCancellationFee.test(text))) return null;
+    const details = keep ? keepTarget?.[1] || "" : text.slice(command?.[0].length || 0).trim();
     const dateParts = [...details.matchAll(dayMention)];
     const dateLabel = dateParts.length === 1 && dateParts[0][1];
     const timeZone = route.location.timezone;
@@ -3051,19 +3064,20 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     try {
       const bookings = await ledger.messengerCancellationBookings(route, pageId, senderId,
         new Date(received - referenceWindow).toISOString());
-      if (!bookings) return { intent: "answer", reply: clarify, replyLanguage: language };
+      if (!bookings) return keep ? keepReply : { intent: "answer", reply: clarify, replyLanguage: language };
       const active = bookings.filter(booking => {
         const action = staffActionOf(booking);
         return !["cancelled", "handled", "completed", "no_show"].includes(action) &&
           (!booking.staffAction?.appointment_at || Date.parse(booking.staffAction.appointment_at) > received);
       });
-      if (!command && !date && !clock && !active.some(booking => serviceLabel(booking.details.service || "") === serviceLabel(subject))) return null;
+      if (!keep && !command && !date && !clock && !active.some(booking => serviceLabel(booking.details.service || "") === serviceLabel(subject))) return null;
       const prior = !command && previous?.cancellationCriteria;
       const criteria = { service: subject || prior?.service || "", date: date || prior?.date || "", clock: clock || prior?.clock || "" };
       const matches = dateParts.length > 1 || (dateLabel && !date) ? [] : active.filter(booking =>
         (!criteria.service || serviceLabel(booking.details.service || "") === serviceLabel(criteria.service)) &&
         (!criteria.date || savedRequestDay(booking, timeZone, received) === criteria.date) &&
         (!criteria.clock || clockMinutes(savedRequestClock(booking, timeZone)) === clockMinutes(criteria.clock)));
+      if (keep && matches.length !== 1) return active.length || pending ? keepReply : null;
       if (matches.length !== 1) return { intent: "answer", pendingAction: "identify_cancellation",
         ...(matches.length > 1 && { cancellationCriteria: criteria }),
         reply: active.length ? clarify : which("Please send the service, date and time so the clinic team can help find your booking.",
@@ -3075,6 +3089,13 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const bookedDate = savedRequestDay(booking, timeZone, received);
       const bookedClock = savedRequestClock(booking, timeZone);
       const requestedTime = bookedDate && bookedClock ? bookedDate + " at " + bookedClock : booking.details.requestedTime || "";
+      if (keep) {
+        if (!bookedDate || !bookedClock || !["booked", "rescheduled", "restored"].includes(staffActionOf(booking))) return keepReply;
+        return { ...keepReply, reply: which(
+          `Got it. Your ${service || "appointment"} is still booked for ${requestedTime}.`,
+          `Sige po. Naka-book pa rin ang ${service || "appointment"} ninyo sa ${bookedDate}, ${bookedClock}.`,
+          `Sige. Naka-book gihapon ang inyong ${service || "appointment"} sa ${bookedDate}, ${bookedClock}.`) };
+      }
       const label = (service || "appointment").toLowerCase() + (requestedTime ? " on " + requestedTime : "");
       const caseKey = outcomeKey("clinic_messenger_cancellation", booking.event_key, booking.staffAction?.appointment_at || "pending");
       const existing = await ledger.messengerCase(route, caseKey, pageId, senderId);
@@ -3089,7 +3110,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           "Gipasa na nako sa clinic ang imong hangyo nga i-cancel ang appointment. Dinhi sila mokumpirma kung na-cancel na.") };
     } catch {
       logger.warn("Clinic Messenger cancellation lookup unavailable");
-      return { intent: "answer", reply: clarify, replyLanguage: language };
+      return keep ? keepReply : { intent: "answer", reply: clarify, replyLanguage: language };
     }
   }
 

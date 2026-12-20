@@ -2930,6 +2930,30 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       assert.equal(f.cases.size, 0);
     });
 
+    await t.test("Riley’s cancellation follow-ups preserve the policy and the booked slot", async () => {
+      const { f, say } = makeScenario(() => assert.fail("These replies should come from saved policy and booking records"));
+      f.route.location.messenger_facts.bookingRules =
+        "Cancellation policy: Message us at least 24 hours before your demo visit to cancel or reschedule. No cancellation fee.";
+      f.cases.set("riley-cancellation-replay", {
+        event_key: "riley-cancellation-replay", account_id: accountId, location_id: locationId, kind: "booking.requested",
+        details: { pageId, senderId: sender, service: "Glow Reset facial", patientName: "Riley Stagingtest" },
+        staffAction: { action: "booked", appointment_at: "2027-01-20T07:00:00Z" }
+      });
+      assert.match((await say("Naa bay bayad kung mag-cancel ko sa akong Glow Reset facial sa January 20 at 3 PM?")).text,
+        /24 ka oras.*\. Walay bayad sa pagkansela\./is);
+      assert.match((await say("I’m considering cancelling if there’s no fee, but I haven’t decided yet.")).text,
+        /24 hours.*\. No cancellation fee\./is);
+      assert.match((await say("What if I give less than 24 hours’ notice?")).text,
+        /No cancellation fee\. The clinic can confirm what applies.*shorter notice/i);
+      assert.match((await say("Sige po, keep it na lang. Please keep my Glow Reset facial on January 20 at 3 PM.")).text,
+        /still booked.*Wednesday, January 20, 2027 at 3:00 PM/i);
+      assert.match((await say("Ituloy na lang po ang appointment ko.")).text, /Naka-book pa rin.*January 20.*3:00 PM/i);
+      assert.match((await say("Ipadayon lang palihog ang akong appointment.")).text, /Naka-book gihapon.*January 20.*3:00 PM/i);
+      assert.equal(f.modelInputs.length, 0);
+      assert.equal(f.cases.size, 1);
+      assert.equal(f.cases.get("riley-cancellation-replay").staffAction.appointment_at, "2027-01-20T07:00:00Z");
+    });
+
     await t.test("asking about cancellation, keeping the visit, and cancelling are distinct", async () => {
       const { f, say } = makeScenario(() => ({
         intent: "answer", replyLanguage: "en", reply: "Your appointment is still booked."
