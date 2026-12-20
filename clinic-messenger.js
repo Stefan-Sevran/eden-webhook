@@ -3593,9 +3593,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       });
       if (result?.reason === "ledger_not_configured") throw Error("Messenger staff request could not be saved");
     };
-    const finishAutomaticConfirmation = async sent => {
+    const finishAutomaticConfirmation = async (sent, rejected = false) => {
       if (!turn.draft.automaticBookingConfirmed) return;
-      await ledger.finishMessengerAutoBookingConfirmation(route, turn.case_key, eventKey, sent).catch(() => {
+      await ledger.finishMessengerAutoBookingConfirmation(route, turn.case_key, eventKey, sent, rejected).catch(() => {
         logger.warn("Messenger automatic booking confirmation state unavailable");
       });
     };
@@ -3661,7 +3661,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     } catch (error) {
       const key = turn.case_key || outcomeKey("clinic_messenger_case", eventKey);
       if (turn.case_key && !testId && !isCalendarPilot) await saveCase(key, turn.draft.intent === "booking" ? "booking" : "handoff");
-      await finishAutomaticConfirmation(false);
+      await finishAutomaticConfirmation(false, metaExplicitlyRejected(error));
       await ledger.updateMessengerTurn(eventKey, "sending", "needs_review", isCalendarPilot ? null : turn.case_key);
       logger.warn("Clinic Messenger reply needs staff review", {
         httpStatus: error?.graphStatus ?? null, metaCode: error?.graphCode ?? null,
@@ -3710,18 +3710,31 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     if (results.some(result => result.status === "rejected")) throw Error("Clinic Messenger processing failed");
   }
 
-  async function staffRescheduleConfirmation(scope, messageText) {
-    const { status, job } = await ledger.staffMessengerConfirmation(scope);
-    if (status !== "ready" || messageText === undefined) return { status };
+  function metaExplicitlyRejected(error) {
+    return error?.graphStatus >= 400 && error.graphStatus < 500 && Number.isInteger(error.graphCode);
+  }
+
+  function staffRescheduleConfirmation(scope, messageText) {
+    return sendStaffConfirmation(scope, { send: messageText !== undefined, messageText });
+  }
+
+  function staffBookingConfirmation(scope, { send = false, retry = false } = {}) {
+    return sendStaffConfirmation(scope, { send, retry, initialBooking: true });
+  }
+
+  async function sendStaffConfirmation(scope, { send, retry, initialBooking = false, messageText }) {
+    const { status, job } = await ledger.staffMessengerConfirmation(scope, initialBooking);
+    if (!send || (retry ? status !== "rejected" : status !== "ready")) return { status };
 
     const page = await resolveSelfServicePage?.(job.page_id);
     if (page?.accountId !== scope.accountId || page?.locationId !== scope.locationId) return { status: "unavailable" };
     const route = await ledger.messengerLocation(job.page_id, page);
     if (route?.status !== "connected" || route.account_id !== scope.accountId ||
         route.location_id !== scope.locationId) return { status: "unavailable" };
+    if (initialBooking && await messengerPaused(scope.accountId)) return { status: "unavailable" };
     const pageToken = await getStoredPageToken?.(job.page_id, { ...route, selfService: true });
     if (!pageToken) return { status: "unavailable" };
-    const existing = await ledger.claimStaffMessengerConfirmation(job);
+    const existing = await ledger.claimStaffMessengerConfirmation(job, retry);
     if (existing) return { status: existing };
 
     let resultStatus = "needs_review";
@@ -3729,22 +3742,37 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (!await ledger.messengerDeliveryStillDue(job, job.revision)) {
         resultStatus = "skipped";
       } else {
+        const message = initialBooking ? await bookedConfirmationMessage(route, job) : { text: messageText };
         const confirmation = await graph(job.page_id + "/messages", { pageToken }, {
           recipient: { id: job.sender_id }, messaging_type: "UPDATE",
-          message: { text: messageText }
+          message
         });
         if (confirmation.message_id) resultStatus = "sent";
       }
-    } catch {
-      logger.warn("Staff Messenger reschedule confirmation requires review");
+    } catch (error) {
+      if (initialBooking && metaExplicitlyRejected(error)) resultStatus = "rejected";
+      logger.warn("Staff Messenger confirmation requires review", { status: resultStatus,
+        httpStatus: error?.graphStatus ?? null, metaCode: error?.graphCode ?? null });
     } finally {
       try {
         await ledger.resolveMessengerDelivery(job, resultStatus);
       } catch {
-        logger.warn("Could not record staff Messenger reschedule delivery");
+        logger.warn("Could not record staff Messenger confirmation delivery");
       }
     }
     return { status: resultStatus };
+  }
+
+  async function bookedConfirmationMessage(route, job) {
+    const booking = await ledger.messengerCase(route, job.event_key, job.page_id, job.sender_id);
+    const language = booking?.details.replyLanguage || "en";
+    const time = new Intl.DateTimeFormat(replyLocales[language] || replyLocales.en, {
+      dateStyle: "full", timeStyle: "short", timeZone: job.timezone
+    }).format(new Date(job.appointment_at));
+    const service = job.service || localizedChoice(language, "visit", "appointment", "appointment");
+    return { text: localizedChoice(language, `Your ${service} appointment is confirmed for ${time} (${clinicTimeLabel(job.timezone)}).`,
+      `Kumpirmado ang ${service} mo sa ${time} (oras ng clinic).`, `Kumpirmado ang imong ${service} sa ${time} (oras sa clinic).`),
+      quick_replies: [attendanceButton(job.event_key.slice(0, 12), job.version)] };
   }
 
   async function deliverAppointment(locationId, enabledSince) {
@@ -3821,8 +3849,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         recipient: { id: job.sender_id }, messaging_type: "UPDATE", message
       });
       if (result.message_id) state = "sent";
-    } catch {
-      logger.warn("Messenger appointment delivery requires review");
+    } catch (error) {
+      if (job.kind === "confirmation" && metaExplicitlyRejected(error)) state = "rejected";
+      logger.warn("Messenger appointment delivery requires review", { status: state,
+        httpStatus: error?.graphStatus ?? null, metaCode: error?.graphCode ?? null });
     } finally {
       await ledger.resolveMessengerDelivery(job, state);
     }
@@ -3863,7 +3893,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     setImmediate(tick).unref();
   }
 
-  return { processPayload, deliverAppointment, staffRescheduleConfirmation, dispatchScheduledDelivery, verifyPage, verifyPageIdentity, listManagedPages, getPageToken, registerPage, commentGraph };
+  return { processPayload, deliverAppointment, staffRescheduleConfirmation, staffBookingConfirmation, dispatchScheduledDelivery, verifyPage, verifyPageIdentity, listManagedPages, getPageToken, registerPage, commentGraph };
 }
 
 module.exports = { createClinicMessenger, parseClinicPages, pageNumber };
