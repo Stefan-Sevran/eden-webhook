@@ -516,10 +516,11 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     });
   }
 
-  function finishMessengerAutoBookingConfirmation(route, caseKey, turnKey, sent) {
+  function finishMessengerAutoBookingConfirmation(route, caseKey, turnKey, sent, rejected = false) {
     return database("rpc/finish_messenger_auto_booking_confirmation", {
       method: "POST", body: JSON.stringify({
-        p_account: route.account_id, p_location: route.location_id, p_event: caseKey, p_turn: turnKey, p_sent: sent
+        p_account: route.account_id, p_location: route.location_id, p_event: caseKey, p_turn: turnKey, p_sent: sent,
+        ...(rejected && { p_rejected: true })
       })
     });
   }
@@ -563,23 +564,24 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     });
   }
 
-  async function staffMessengerConfirmation({ accountId, locationId, eventKey, revision }) {
+  async function staffMessengerConfirmation({ accountId, locationId, eventKey, revision }, initialBooking = false) {
     const filters = new URLSearchParams({
       select: "created_at", event_key: `eq.${eventKey}`, account_id: `eq.${accountId}`, location_id: `eq.${locationId}`,
-      action: "eq.booked", recorded_action: "eq.rescheduled", actor_user_id: "not.is.null", created_at: `eq.${revision}`
+      action: "eq.booked", recorded_action: initialBooking ? "eq.booked" : "eq.rescheduled", created_at: `eq.${revision}`
     });
+    if (!initialBooking) filters.set("actor_user_id", "not.is.null");
     const [current] = await database("clinic_followup_states?" + filters);
     if (!current) return { status: "changed" };
     const key = { event_key: eventKey, revision: current.created_at, kind: "confirmation" };
     const status = await messengerConfirmationStatus(key);
-    if (status) return { status };
+    if (status && !(initialBooking && status === "rejected")) return { status };
     const rows = await database("rpc/clinic_messenger_due_deliveries", {
       method: "POST", body: JSON.stringify({
         p_location: locationId, p_enabled_since: current.created_at, p_event: eventKey
       })
     });
     const job = rows.find(row => row.kind === key.kind && row.revision === key.revision && row.account_id === accountId);
-    return job ? { status: "ready", job } : { status: "unavailable" };
+    return job ? { status: status || "ready", job } : { status: status ? "needs_review" : "unavailable" };
   }
 
   async function messengerConfirmationStatus(key) {
@@ -590,8 +592,17 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     return row?.state;
   }
 
-  async function claimStaffMessengerConfirmation(job) {
+  async function claimStaffMessengerConfirmation(job, retryRejected = false) {
     const key = { event_key: job.event_key, revision: job.revision, kind: job.kind };
+    if (retryRejected) {
+      const filters = new URLSearchParams({ event_key: `eq.${key.event_key}`, revision: `eq.${key.revision}`,
+        kind: `eq.${key.kind}`, state: "eq.rejected" });
+      const rows = await database("clinic_messenger_deliveries?" + filters, {
+        method: "PATCH", headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ state: "claimed", claimed_at: new Date().toISOString(), resolved_at: null })
+      });
+      return rows.length ? null : await messengerConfirmationStatus(key) || "claimed";
+    }
     const rows = await database("clinic_messenger_deliveries?on_conflict=event_key,revision,kind", {
       method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=representation" },
       body: JSON.stringify(key)
