@@ -2858,6 +2858,47 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       }
     });
 
+    await t.test("Isla identifies the existing visit before offering replacement times", async () => {
+      const old = process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION;
+      const oldService = process.env.RENDER_SERVICE_NAME;
+      process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION = locationId;
+      process.env.RENDER_SERVICE_NAME = "eden-webhook-staging";
+      try {
+        const { f, say } = makeScenario(() => assert.fail("Use scoped bookings and saved policy"));
+        const revision = new Date(clock.now).toISOString();
+        for (const [key, day] of [["a".repeat(64), "12"], ["b".repeat(64), "19"]]) {
+          f.cases.set(key, { event_key: key, account_id: accountId, location_id: locationId, kind: "booking.requested",
+            details: { pageId, senderId: sender, service: "Skin consultation" }, staffAction: {
+              action: "booked", appointment_at: `2027-01-${day}T06:00:00Z`, created_at: revision } });
+        }
+        f.ledger.messengerCase = async (_route, key) => f.cases.get(key);
+        f.route.location.messenger_facts.bookingRules = "Cancellation policy: Give 24 hours’ notice. No cancellation fee.";
+        const reads = [];
+        f.ledger.messengerPatientReschedule = async (_route, _page, _sender, input) => {
+          reads.push(input);
+          assert.equal(input.reference, "b".repeat(12));
+          assert.equal(input.slot, undefined);
+          return { status: "options", service: "Skin consultation", timezone: "Asia/Manila", reference: input.reference,
+            version: input.version, slots: ["2027-01-20T07:00:00Z"] };
+        };
+        const choices = await say("Can we move my skin consultation to a later date?");
+        assert.match(choices.text, /Which appointment.*January 12.*2:00 PM.*January 19.*2:00 PM/is);
+        assert.deepEqual(reads, []);
+        const selected = await say("I mean the skin consultation already booked for Tuesday, January 19 at 2 p.m. I haven’t picked a new time. Is there a rescheduling fee?");
+        assert.match(selected.text, /January 19.*2:00 PM.*No cancellation fee.*Choose a new time/is);
+        assert.equal(selected.quick_replies.length, 1);
+        assert.match((await say("What is your rescheduling fee?")).text, /No cancellation fee/i);
+        assert.match((await say("Actually, please keep both skin consultations as they are. Please don’t move either appointment.")).text, /leave your appointments as they are/i);
+        assert.equal(reads.length, 1);
+        assert.equal(f.cases.size, 2);
+      } finally {
+        if (old === undefined) delete process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION;
+        else process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION = old;
+        if (oldService === undefined) delete process.env.RENDER_SERVICE_NAME;
+        else process.env.RENDER_SERVICE_NAME = oldService;
+      }
+    });
+
     await t.test("clinic facts survive Tagalog, Cebuano, and an English follow-up", async () => {
       const { f, say } = makeScenario(() => ({
         intent: "answer", replyLanguage: "en", reply: "The skin consultation fee is ₱800."

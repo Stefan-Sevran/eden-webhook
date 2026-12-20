@@ -3146,13 +3146,66 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
 
   async function patientReschedule(route, pageId, senderId, thread, eventKey, text, payload, previous) {
     if (!patientRescheduleEnabled(route.location_id)) return null;
+    const message = text.trim();
+    const languageHint = (!payload && visitorLanguage(message)) || previous?.replyLanguage || "en";
+    const visitPrompt = (en, tl, ceb) => localizedChoice(languageHint, en, tl, ceb);
     const options = previous?.rescheduleOptions;
+    const candidates = previous?.rescheduleVisitChoices;
+    if (!payload && (candidates?.length || previous?.identifiedRescheduleVisit) &&
+        (keepCurrentAppointment.test(message) || /^(?:(?:actually|wait)[,\s]+)?(?:please )?keep both\b[^?]*$/i.test(message))) {
+      return { replyLanguage: languageHint, reply: visitPrompt("I’ll leave your appointments as they are.",
+        "Hindi ko babaguhin ang mga appointment ninyo.", "Dili nako usbon ang inyong mga appointment.") };
+    }
+    const chooseVisit = choices => ({
+      replyLanguage: languageHint,
+      rescheduleVisitChoices: choices,
+      reply: visitPrompt(
+        "Which appointment would you like to move?", "Aling appointment ang gusto ninyong ilipat?",
+        "Unsang appointment ang gusto ninyong ibalhin?") + "\n" + choices.map(visit =>
+        `${visit.service} · ${visit.day} · ${visit.clock} (${clinicTimeLabel(route.location.timezone)})`).join("\n")
+    });
+    let identifiedVisit;
+    if (!payload && candidates?.length && !/\b(?:cancel|instead of|rather than)\b/i.test(message)) {
+      const dates = [...message.matchAll(dayMention)];
+      const date = dates.length === 1 && concreteChangeDay(dates[0][1], route.location.timezone, now());
+      const clock = message.match(clockMention)?.[0];
+      const matches = date ? candidates.filter(visit => visit.day === date &&
+        (!clock || clockMinutes(visit.clock) === clockMinutes(clock))) : [];
+      if (matches.length === 1) {
+        const visit = matches[0];
+        const record = await ledger.messengerCase(route, visit.key, pageId, senderId);
+        const version = Date.parse(record?.staffAction?.created_at);
+        if (record && Number.isFinite(version) && savedRequestDay(record, route.location.timezone, now()) === visit.day &&
+            savedRequestClock(record, route.location.timezone) === visit.clock) {
+          identifiedVisit = visit;
+          payload = "RESCHEDULE " + visit.key.slice(0, 12) + "-" + version;
+        }
+      }
+      if (!identifiedVisit && dates.length) return chooseVisit(candidates);
+    }
+    const moveVisit = !payload && /^(?:(?:can|could|would) (?:we|i|you) |please )?(?:move|reschedule) (?:my |the )?([\p{L}][\p{L} -]{0,59}?)(?: to (?:a later|another|a different|a new) (?:date|day|time))?[.!?]*$/iu.exec(message);
+    const genericMove = !payload && /^(?:please )?(?:reschedule|change (?:the )?time)[.!?]*$/i.test(message);
+    if (candidates?.length && (moveVisit || genericMove)) return chooseVisit(candidates);
+    if (moveVisit || genericMove) {
+      const service = (moveVisit?.[1] || "appointment").replace(/\s+(?:appointment|booking|visit)$/i, "");
+      const bookings = await ledger.messengerCancellationBookings(route, pageId, senderId,
+        new Date(now() - referenceWindow).toISOString()).catch(() => null);
+      const matching = (bookings || []).filter(visit => ["booked", "rescheduled", "restored"].includes(staffActionOf(visit)) &&
+        Date.parse(visit.staffAction.appointment_at) > now() && (/^(?:appointment|booking|visit)$/i.test(service) ||
+          serviceLabel(visit.details.service || "") === serviceLabel(service)));
+      if (matching.length > 1) {
+        const choices = matching.sort((a, b) => Date.parse(a.staffAction.appointment_at) - Date.parse(b.staffAction.appointment_at))
+          .map(visit => ({ key: visit.event_key, service: visit.details.service,
+            day: savedRequestDay(visit, route.location.timezone, now()), clock: savedRequestClock(visit, route.location.timezone) }));
+        return chooseVisit(choices);
+      }
+    }
     const keepingCurrent = !payload && (options?.length || previous?.rescheduleSlotTaken) && keepCurrentAppointment.test(text.trim());
     const interpreted = !keepingCurrent && !payload && options?.length && await interpretOfferedTimes(text, schedulingContext(previous));
     const otherTime = interpreted?.kind === "more_options";
     const selection = interpreted?.kind === "select" && options[interpreted.option];
     const more = otherTime && previous.quickReplies?.find(option => option.payload.startsWith("MORE_DAYS "));
-    const language = (!payload && (visitorLanguage(text) || (interpreted?.exact ? "en" : ""))) ||
+    const language = identifiedVisit ? languageHint : (!payload && (visitorLanguage(text) || (interpreted?.exact ? "en" : ""))) ||
       previous?.replyLanguage || "en";
     const which = (en, tl, ceb) => localizedChoice(language, en, tl, ceb);
     if (keepingCurrent || interpreted?.kind === "decline") {
@@ -3161,18 +3214,21 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     }
     if (interpreted?.kind === "acknowledge" || interpreted?.kind === "accept") {
       return { replyLanguage: language, rescheduleOptions: options, quickReplies: previous.quickReplies,
+        identifiedRescheduleVisit: previous.identifiedRescheduleVisit,
         reply: which("Your appointment stays as it is. Tap a specific time if you’d like to move it.",
           "Naka-book pa rin ang appointment mo. Pumili ng oras kung gusto mong ilipat ito.",
           "Naka-book gihapon ang imong appointment. Pili og oras kung gusto nimo kining ibalhin.") };
     }
     if (selection && !interpreted.exact) {
       return { replyLanguage: language, rescheduleOptions: options, quickReplies: previous.quickReplies,
+        identifiedRescheduleVisit: previous.identifiedRescheduleVisit,
         reply: which("Did you mean ", "Ang ibig mo bang sabihin ay ", "Pasabot nimo ") + selection.label + "? " +
           which("Tap that time to confirm the change.", "Pindutin ang oras para kumpirmahin ang pagbabago.",
             "I-tap ang oras aron kumpirmahon ang pagbalhin.") };
     }
     if (otherTime && !more) {
       return { replyLanguage: language, rescheduleOptions: options, quickReplies: previous.quickReplies,
+        identifiedRescheduleVisit: previous.identifiedRescheduleVisit,
         reply: which(
           "Your current appointment is still booked. Those are the times I can offer online right now. Reception can help you check for another time.",
           "Naka-book pa rin ang appointment mo. Iyon ang mga oras na puwede kong ialok online ngayon. Makakatulong ang reception sa pag-check ng ibang oras.",
@@ -3227,7 +3283,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         quickReplies.push({ content_type: "text", title: which("More days", "Ibang araw", "Laing adlaw"),
           payload: "MORE_DAYS " + result.reference + "-" + result.version });
       }
-      return { replyLanguage: language, reply: which(
+      const policy = identifiedVisit && /\b(?:fee|policy|notice|bayad)\b/i.test(message) &&
+        savedPolicy(route.location.messenger_facts, "cancellation policy");
+      const identifiedReply = identifiedVisit ? `${identifiedVisit.service} · ${identifiedVisit.day} · ${identifiedVisit.clock}. ` : "";
+      return { replyLanguage: language, ...((identifiedVisit || previous?.identifiedRescheduleVisit) && { identifiedRescheduleVisit: true }),
+        reply: identifiedReply + (policy ? localizedCancellationPolicy(policy, language) + " " : "") + which(
         "Choose a new time for your " + result.service + " appointment. Your current time stays booked until your choice is confirmed.",
         "Pumili ng bagong oras para sa " + result.service + ". Naka-book pa rin ang kasalukuyan mong oras hanggang makumpirma ang bago.",
         "Pili og bag-ong oras para sa imong " + result.service + ". Naka-book gihapon ang imong oras hangtod makumpirma ang bag-o.") +
