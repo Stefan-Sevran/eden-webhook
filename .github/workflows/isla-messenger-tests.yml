@@ -10,7 +10,7 @@ on:
         description: Include the synthetic OpenAI API check (uses API credits)
         type: boolean
         default: false
-  # Verify explicit staff consent and its boundaries.
+  # Verify booking confirmations, slot conflicts, and delivery-only retries.
   push:
     branches: [codex/isla-messenger-tests]
     paths: ['.github/workflows/isla-messenger-tests.yml']
