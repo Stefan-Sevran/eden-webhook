@@ -69,6 +69,7 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
       alter table public.clinic_messenger_auto_booking_rules add column if not exists booking_windows jsonb;
     `);
     await db.exec(readFileSync(resolve(__dirname, "../supabase/migrations/20261218083000_messenger_conversational_reschedule.sql"), "utf8"));
+    await db.exec(readFileSync(resolve(__dirname, "../supabase/migrations/20261220100000_messenger_booking_confirmation_retry.sql"), "utf8"));
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
       for each row execute function public.guard_clinic_followup_transition();`);
     await db.query("insert into public.clinic_locations values ($1,$2,'Asia/Manila')", [location, account]);
@@ -419,6 +420,15 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     await finishConfirmation("backup choice", "backup choice", true);
     await finishConfirmation("backup choice", "backup choice", false);
     assert.equal(await deliveryState("backup choice"), "sent");
+    const rejectConfirmation = turnLabel => db.query(
+      "select public.finish_messenger_auto_booking_confirmation($1,$2,$3,$4,false,true)",
+      [account, location, outcomeKey("beta-case", "first choice"), outcomeKey("beta-turn", turnLabel)]);
+    await rejectConfirmation("backup choice");
+    assert.equal(await deliveryState("first choice"), "skipped");
+    await rejectConfirmation("first choice");
+    assert.equal(await deliveryState("first choice"), "rejected");
+    await finishConfirmation("first choice", "first choice", false);
+    assert.equal(await deliveryState("first choice"), "rejected");
     const { rows: beta } = await db.query(`select e.channel, f.action,
         c.starts_at, c.source_event_key
       from public.clinic_outcomes e join public.clinic_followup_states f on f.event_key=e.event_key
@@ -442,6 +452,17 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     const { rows: collisionCalendar } = await db.query("select source_event_key from public.clinic_native_calendar_entries where source_event_key = any($1)", [collisionKeys]);
     assert.deepEqual(collisionOutcomes, [{ event_key: winnerKey }]);
     assert.deepEqual(collisionCalendar, [{ source_event_key: winnerKey }]);
+    await db.query(`insert into public.clinic_outcomes (event_key,account_id,location_id,channel,kind,details)
+      values ('staff-slot-retry',$1,$2,'facebook_messenger','booking.requested','{"service":"Cleaning"}')`, [account, location]);
+    await authenticate(owner);
+    await assert.rejects(save("staff-slot-retry", "booked", null, sharedTime, 30), { code: "23505" });
+    await db.exec("reset role");
+    assert.equal((await db.query("select event_key from public.clinic_followup_states where event_key = 'staff-slot-retry'")).rowCount, 0);
+    await authenticate(owner);
+    await save("staff-slot-retry", "booked", null, "2099-12-28 17:00", 30);
+    await db.exec("reset role");
+    const { rows: staffBooking } = await db.query("select action, appointment_at from public.clinic_followup_states where event_key = 'staff-slot-retry'");
+    assert.deepEqual(staffBooking.map(row => [row.action, row.appointment_at.toISOString()]), [["booked", "2099-12-28T09:00:00.000Z"]]);
   } finally {
     await db.close();
   }
