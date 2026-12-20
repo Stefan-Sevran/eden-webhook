@@ -1321,6 +1321,43 @@ test("Isla resolves yearless dates across New Year and keeps the time during dat
   }
 });
 
+test("a booking draft keeps its clock and name after unrelated turns and a date-only change", async () => {
+  const start = Date.parse("2026-12-20T04:00:00Z");
+  const f = fixture(null, null, input => ({
+    intent: input.message.startsWith("Can I book") ? "booking" : "answer", service: "Cleaning",
+    requestedDay: input.message.includes("Friday") ? "Friday, January 15" : "",
+    reply: "What time works best that day?"
+  }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Cleaning: ₱800", bookingMode: "requests" };
+  const make = () => f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  let messenger = make();
+  let count = 0;
+  const say = async text => {
+    clock.now = start + ++count * 100;
+    await messenger.processPayload(payload("retained-booking-draft-" + count, text, clock.now));
+    return f.sends.at(-1).message.text;
+  };
+  try {
+    assert.match(await say("Can I book cleaning on Tuesday, January 12 at 2 PM? My name is Alex Example."),
+      /Tuesday, January 12, 2027 at 2 PM.*Alex Example/);
+    for (let turn = 0; turn < 10; turn++) await say(turn % 2 ? "Thanks" : "How much is cleaning?");
+    messenger = make();
+    assert.match(await say("What about Friday, January 15?"), /Friday, January 15, 2027 at 2 PM.*Alex Example/);
+    assert.equal(f.cases.size, 0);
+    await say("Yes");
+    assert.equal(f.cases.size, 1);
+    assert.equal([...f.cases.values()][0].details.requestedTime, "Friday, January 15, 2027 at 2 PM");
+    await say("New booking");
+    const next = [...f.turns.values()].at(-1).draft;
+    assert.equal(next.requestedClock, undefined);
+    assert.equal(next.patientName, undefined);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
 test("Harborlight updates a legacy malformed request and reports real staff status across a restart", async () => {
   const start = Date.parse("2026-12-05T11:31:00Z");
   const f = fixture(null, null, () => ({ intent: "booking", service: "Cleaning", reply: "Generic model draft." }));

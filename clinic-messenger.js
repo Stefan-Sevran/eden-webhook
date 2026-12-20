@@ -766,7 +766,8 @@ function bookingPreference(draft, text, previous, timeZone, received, collecting
     quotedPreference(draft.requestedClock, text, undefined, clockPreference);
   const changedDay = requestedDay && previous?.requestedDay &&
     requestedDay.toLowerCase() !== previous.requestedDay.toLowerCase();
-  if (!requestedClock && !changedDay && !clockMention.test(text)) {
+  const dateOnly = Boolean(shortReply.requestedDay || correctedDay) && !clockMention.test(text);
+  if (!requestedClock && (!changedDay || (previous?.bookingActive && dateOnly)) && !clockMention.test(text)) {
     requestedClock = quotedPreference(draft.requestedClock, "", previous?.requestedClock, clockPreference) ||
       (collecting ? previous?.requestedClock || "" : "");
   }
@@ -2010,6 +2011,16 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { ...previous, intent: "answer", reply: "Do you mean the " + (previous.service || "new appointment").toLowerCase() +
         " we’re planning, or a booking you already have? Tell me which one and the new time you’d like." };
     }
+    if (needsReview && !serviceQuestion && previous?.bookingActive && previous.requestedClock &&
+        previous.pendingAction !== "rebook_slot") {
+      const revision = dateCorrection(message) || dateCorrection(correctedTime.replace(clockLeadIn, "")
+        .replace(/\s+(?:works?(?: for me)?|would work|is fine|please)[.!?]*$/i, ""));
+      if (revision && !revision.requestedClock) {
+        // A date-only reply updates the active draft without changing its confirmed clock or patient.
+        return finalizeIntake({ ...previous, requestedDay: revision.requestedDay, dayAnchor: received,
+          awaitingTimeChoice: false }, language);
+      }
+    }
     if (needsReview && !serviceQuestion && ["booking_patient_name", "review_booking_request"].includes(previous?.pendingAction)) {
       const combined = combinedDraftCorrection(message, facts);
       if (combined) {
@@ -2902,7 +2913,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         } : {}),
         ...(patientName ? { patientName } : {}),
         ...(asksAboutSlot.test(text) || (continuing && previous.checkAvailability) ? { checkAvailability: true } : {}),
-        ...bookingPreference(draft, text, startingSeparateVisit ? null : previous, timeZone, received, bookingActive, shortReply) };
+        ...bookingPreference(draft, text, startingSeparateVisit || !samePatient ? null : previous,
+          timeZone, received, bookingActive, shortReply) };
       if (asksAboutInsurance) {
         return { ...previous, ...request, bookingActive: continuing || bookingActive, intent: "answer",
           replyLanguage: draft.replyLanguage || previous?.replyLanguage, reply: draft.reply };
@@ -2961,7 +2973,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         const suppliedFields = replySentences(draft.reply).map(bookingQuestion);
         const knownDate = request.dayLabel && request.requestedDay && !/^next /i.test(request.requestedDay);
         const knownTime = Boolean(request.requestedClock);
-        if ((suppliedFields.includes("name") && knownDate && knownTime) ||
+        if ((suppliedFields.includes("name") && (fullPatientName(request.patientName) || (knownDate && knownTime))) ||
             (suppliedFields.includes("date") && knownDate) ||
             (suppliedFields.includes("time") && knownTime) ||
             (suppliedFields.includes("slot") && (knownDate || knownTime))) {
