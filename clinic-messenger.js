@@ -546,14 +546,20 @@ function concreteChangeDay(label, timeZone, received) {
   if (!local || !dayPreference.test(local)) return "";
   const weekday = weekdays.findIndex(names => new RegExp("^(?:" + names + ")\\b", "i").test(local));
   let dated = weekday < 0 ? local : local.replace(new RegExp("^(?:" + weekdays[weekday] + "),?\\s+", "i"), "");
+  dated = dated.replace(/(\d)(?:st|nd|rd|th)\b/gi, "$1");
   if (!/\b\d{4}\b/.test(dated)) {
     if (!new RegExp("^" + dateWithMonth + "$", "i").test(dated)) return "";
-    const today = calendarDay("today", timeZone, received);
-    const year = today.match(/\b\d{4}$/)?.[0];
-    if (!year) return "";
+    const today = new Date(Date.parse(calendarDay("today", timeZone, received) + " UTC"));
+    // Compare month and day in a leap year before choosing the clinic-local year.
+    const monthDay = Date.parse(dated + ", 2000 UTC");
+    const localMonthDay = Date.UTC(2000, today.getUTCMonth(), today.getUTCDate());
+    if (!Number.isFinite(monthDay) || !Number.isFinite(localMonthDay)) return "";
+    const pastBy = localMonthDay - monthDay;
+    // A recently passed date still needs a correction. Roll forward when the next occurrence is closer.
+    const year = today.getUTCFullYear() + Number(pastBy > 366 * day - pastBy);
     dated += ", " + year;
   }
-  const unixDay = Date.parse(dated.replace(/(\d)(?:st|nd|rd|th)\b/gi, "$1") + " UTC");
+  const unixDay = Date.parse(dated + " UTC");
   if (!Number.isFinite(unixDay)) return "";
   const date = new Date(unixDay);
   const iso = dated.match(/^\d{4}-\d{2}-\d{2}$/);
@@ -2535,7 +2541,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { ...previous, intent: "answer", bookingActive: false, replyLanguage: statusLanguage, reply };
     }
     if (needsReview && previous?.bookingActive && previous.service && correction &&
-        (correction.explicit || previous.pendingAction === "correct_booking_date")) {
+        (correction.explicit || previous.pendingAction === "correct_booking_date" ||
+          previous.pendingAction === "review_booking_request")) {
       const preference = {
         ...previous, dayAnchor: received, requestedDay: correction.requestedDay,
         requestedClock: correction.requestedClock || previous.requestedClock || ""

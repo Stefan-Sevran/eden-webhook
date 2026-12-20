@@ -1294,6 +1294,33 @@ test("Harborlight rejects a weekday/date mismatch, keeps the name, and accepts a
   }
 });
 
+test("Isla resolves yearless dates across New Year and keeps the time during date corrections", async () => {
+  const start = Date.parse("2026-12-20T04:00:00Z");
+  const f = fixture(null, null, () => ({ intent: "booking", service: "Skin consultation", reply: "Generic model draft." }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { services: "Skin consultation", bookingMode: "requests" };
+  const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  let count = 0;
+  const say = async text => {
+    const at = start + ++count * 100;
+    clock.now = at;
+    await messenger.processPayload(payload("isla-year-rollover-" + count, text, at));
+    return f.sends.at(-1).message.text;
+  };
+  try {
+    assert.match(await say("Can I book a skin consultation on Tuesday, January 12 at 2 p.m. Manila time? My name is Morgan Stagingtest."),
+      /Tuesday, January 12, 2027 at 2 p\.m\..*Morgan Stagingtest/);
+    assert.match(await say("Saturday Jan 12"), /Which date should I use for 2 p\.m\./);
+    assert.match(await say("February 30"), /Which date should I use for 2 p\.m\./);
+    assert.match(await say("12 Jan"), /Tuesday, January 12, 2027 at 2 p\.m\..*Morgan Stagingtest/);
+    assert.match(await say("December 19"), /already passed/);
+    assert.equal(f.cases.size, 0);
+  } finally {
+    clock.now = timestamp + 1000;
+  }
+});
+
 test("Harborlight updates a legacy malformed request and reports real staff status across a restart", async () => {
   const start = Date.parse("2026-12-05T11:31:00Z");
   const f = fixture(null, null, () => ({ intent: "booking", service: "Cleaning", reply: "Generic model draft." }));
