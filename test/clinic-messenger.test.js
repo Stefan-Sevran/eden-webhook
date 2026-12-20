@@ -2899,6 +2899,74 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       }
     });
 
+    await t.test("switching the selected visit invalidates the old choices and moves only the newly selected visit", async () => {
+      const service = process.env.RENDER_SERVICE_NAME;
+      const location = process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION;
+      process.env.RENDER_SERVICE_NAME = "eden-webhook-staging";
+      process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION = locationId;
+      try {
+        for (const [switchText, shortReplies] of [
+          ["Actually, move January 12 instead. Keep January 19 as it is.", ["ok, thanks"]],
+          ["Paki-move January 12 na lang po. Keep January 19 as it is.", ["k", "Sige po, salamat"]],
+          ["Ibalhin January 12 lang palihog. Keep January 19 as it is.", ["Sige, salamat", "ok thaanks"]]
+        ]) {
+          const { f, say } = makeScenario(({ message }) => {
+            assert.match(message, /rescheduling fee/i);
+            return { schedulingReply: { kind: "question" } };
+          });
+          const bookings = new Map();
+          const changes = [];
+          const reads = [];
+          const revision = clock.now;
+          for (const [reference, day] of [["a".repeat(12), "12"], ["b".repeat(12), "19"]]) {
+            const key = reference.repeat(5) + reference.slice(0, 4);
+            const booking = { event_key: key, account_id: accountId, location_id: locationId, kind: "booking.requested",
+              details: { pageId, senderId: sender, service: "Skin consultation" },
+              staffAction: { action: "booked", appointment_at: `2027-01-${day}T06:00:00Z`, created_at: new Date(revision).toISOString() } };
+            bookings.set(reference, booking);
+            f.cases.set(key, booking);
+          }
+          f.ledger.messengerCase = async (_route, key) => f.cases.get(key);
+          f.route.location.messenger_facts.bookingRules = "Cancellation policy: Give 24 hours’ notice. No cancellation fee.";
+          f.ledger.messengerPatientReschedule = async (_route, _page, _sender, input) => {
+            const visit = bookings.get(input.reference);
+            assert.ok(visit, "Every reschedule operation must carry a scoped visit reference");
+            const state = { service: "Skin consultation", timezone: "Asia/Manila", reference: input.reference,
+              version: Date.parse(visit.staffAction.created_at), slots: ["2027-01-21T07:00:00Z"] };
+            if (!input.slot) {
+              reads.push(input.reference);
+              return { ...state, status: "options" };
+            }
+            changes.push(input.reference);
+            visit.staffAction.appointment_at = input.slot;
+            return { ...state, status: "moved", starts_at: input.slot, version: revision + 1 };
+          };
+          const first = await say("Can we move the skin consultation I have booked for Tuesday, January 19 at 2 p.m. Manila time?");
+          assert.match(first.text, /January 19.*2:00 PM.*Choose a new time/is);
+          assert.match((await say("What is your rescheduling fee?")).text, /No cancellation fee/i);
+          const switched = await say(switchText);
+          assert.match(switched.text, /January 12.*2:00 PM/is);
+          assert.deepEqual(reads, ["b".repeat(12), "a".repeat(12)]);
+          assert.match((await say("Choose old time", first.quick_replies[0].payload)).text,
+            /different appointment|ibang appointment|laing appointment/i);
+          for (const reply of shortReplies) await say(reply);
+          assert.deepEqual(changes, []);
+          const moved = await say("Confirm replacement", switched.quick_replies[0].payload);
+          assert.match(moved.text, /(?:Jan|Ene).*21.*3:00 PM/is);
+          await say("ok, thanks");
+          await say("Salamat po!");
+          assert.deepEqual(changes, ["a".repeat(12)]);
+          assert.equal(bookings.get("b".repeat(12)).staffAction.appointment_at, "2027-01-19T06:00:00Z");
+          assert.equal(f.cases.size, 2, "No booking, cancellation, or handoff task was added");
+        }
+      } finally {
+        for (const [key, value] of [["RENDER_SERVICE_NAME", service], ["CLINIC_MESSENGER_RESCHEDULE_LOCATION", location]]) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
     await t.test("clinic facts survive Tagalog, Cebuano, and an English follow-up", async () => {
       const { f, say } = makeScenario(() => ({
         intent: "answer", replyLanguage: "en", reply: "The skin consultation fee is ₱800."
@@ -3015,6 +3083,14 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       assert.match((await say("Can I cancel if I change my mind?")).text, /24 hours/i);
       assert.equal(requests().length, 0);
       assert.match((await say("Naa bay bayad kung mag-cancel ko?")).text, /24 ka oras.*clinic.*bayad/is);
+      await say("ok, thanks");
+      await say("May fee po ba kung mag-cancel ako?");
+      await say("Sige po, salamat.");
+      await say("Naa bay bayad kung mag-cancel ko?");
+      await say("k, salamat");
+      assert.equal(requests().length, 0, "Multilingual acknowledgments after a policy reply create no cancellation");
+      assert.equal(f.cases.get("isla-morning-visit").staffAction.appointment_at, "2026-12-23T02:00:00Z");
+      assert.equal(f.cases.get("isla-afternoon-visit").staffAction.appointment_at, "2026-12-23T07:00:00Z");
       await say("Please cancel my appointment only if there’s no fee.");
       assert.equal(requests().length, 0, "Conditional cancellation must not submit a request");
       assert.match((await say("Please cancel my appointment.")).text, /which appointment/i);

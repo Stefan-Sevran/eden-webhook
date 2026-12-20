@@ -142,7 +142,7 @@ function schedulingContext(previous) {
 function interpretSchedulingReply(text, context, proposed, review) {
   if (!context) return null;
   const message = text.trim();
-  if (briefAcknowledgement.test(message) || thanksAcknowledgment.test(message)) return { kind: "acknowledge" };
+  if (briefAcknowledgement.test(message) || thanksAcknowledgment.test(message) || casualThanks.test(message)) return { kind: "acknowledge" };
   if (deferring.test(message) || declinesSuggestion.test(message)) return { kind: "decline" };
   if (context.stage === "approve_booking" && review &&
       reviewConsent(text, review.clock, review.hasBackup, context.service, context.prompt)) {
@@ -3164,41 +3164,59 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         "Unsang appointment ang gusto ninyong ibalhin?") + "\n" + choices.map(visit =>
         `${visit.service} · ${visit.day} · ${visit.clock} (${clinicTimeLabel(route.location.timezone)})`).join("\n")
     });
+    const moveVisit = !payload && /^(?:(?:can|could|would) (?:we|i|you) |please )?(?:move|reschedule) (?:my |the )?([\p{L}][\p{L} -]{0,59}?)(?: to (?:a later|another|a different|a new) (?:date|day|time))?[.!?]*$/iu.exec(message);
+    const genericMove = !payload && /^(?:please )?(?:reschedule|change (?:the )?time)[.!?]*$/i.test(message);
+    const listVisits = async service => {
+      const bookings = await ledger.messengerCancellationBookings(route, pageId, senderId,
+        new Date(now() - referenceWindow).toISOString()).catch(() => null);
+      return (bookings || []).filter(visit => ["booked", "rescheduled", "restored"].includes(staffActionOf(visit)) &&
+        Date.parse(visit.staffAction?.appointment_at) > now() &&
+        (!service || serviceLabel(visit.details.service || "") === serviceLabel(service)))
+        .sort((a, b) => Date.parse(a.staffAction.appointment_at) - Date.parse(b.staffAction.appointment_at))
+        .map(visit => ({ key: visit.event_key, service: visit.details.service,
+          day: savedRequestDay(visit, route.location.timezone, now()), clock: savedRequestClock(visit, route.location.timezone) }));
+    };
+    const datedCommand = !payload && /^(?:(?:actually|wait|sorry|on second thought)[,!.\s]+)*(?:(?:can|could|would) (?:we|i|you) |please |paki[- ]?)?(?:move|reschedule|ilipat|ibalhin|i[- ]reschedule)\s+(.+)/i.exec(message);
+    // A destination date belongs to the proposed replacement, not the existing visit.
+    const currentVisitText = datedCommand?.[1]?.split(/[.!?;,]\s+(?=(?:please )?(?:keep|leave|wag|huwag|ayaw)\b)/i)[0]
+      .split(/\s+to\s+/i)[0];
+    const switchTarget = currentVisitText && [...currentVisitText.matchAll(dayMention)].length > 0;
+    const selectionText = switchTarget ? currentVisitText :
+      !payload && candidates?.length && !/\b(?:cancel|instead of|rather than)\b/i.test(message) ? message : "";
     let identifiedVisit;
-    if (!payload && candidates?.length && !/\b(?:cancel|instead of|rather than)\b/i.test(message)) {
-      const dates = [...message.matchAll(dayMention)];
+    if (selectionText) {
+      const choices = switchTarget ? await listVisits() : candidates;
+      const dates = [...selectionText.matchAll(dayMention)];
       const date = dates.length === 1 && concreteChangeDay(dates[0][1], route.location.timezone, now());
-      const clock = message.match(clockMention)?.[0];
-      const matches = date ? candidates.filter(visit => visit.day === date &&
+      const clock = dates[0] && selectionText.slice(dates[0].index + dates[0][0].length).match(clockMention)?.[0];
+      const namedServices = new Set(choices.filter(visit => visit.service &&
+        selectionText.toLowerCase().includes(visit.service.toLowerCase())).map(visit => serviceLabel(visit.service)));
+      const matches = date ? choices.filter(visit => visit.day === date &&
+        (!namedServices.size || namedServices.has(serviceLabel(visit.service))) &&
         (!clock || clockMinutes(visit.clock) === clockMinutes(clock))) : [];
       if (matches.length === 1) {
-        const visit = matches[0];
+        const [visit] = matches;
         const record = await ledger.messengerCase(route, visit.key, pageId, senderId);
         const version = Date.parse(record?.staffAction?.created_at);
-        if (record && Number.isFinite(version) && savedRequestDay(record, route.location.timezone, now()) === visit.day &&
+        if (record && Number.isFinite(version) && ["booked", "rescheduled", "restored"].includes(staffActionOf(record)) &&
+            savedRequestDay(record, route.location.timezone, now()) === visit.day &&
             savedRequestClock(record, route.location.timezone) === visit.clock) {
           identifiedVisit = visit;
           payload = "RESCHEDULE " + visit.key.slice(0, 12) + "-" + version;
         }
       }
-      if (!identifiedVisit && dates.length) return chooseVisit(candidates);
+      if (!identifiedVisit && dates.length) return choices.length ? chooseVisit(choices) : {
+        replyLanguage: languageHint, rescheduleVisitChoices: [],
+        reply: visitPrompt("Which existing appointment should I move? Please send its service, date and time.",
+          "Aling appointment ang gusto ninyong ilipat? Pakisend ang serbisyo, petsa at oras.",
+          "Unsang appointment ang gusto ninyong ibalhin? Ipadala ang serbisyo, petsa ug oras.")
+      };
     }
-    const moveVisit = !payload && /^(?:(?:can|could|would) (?:we|i|you) |please )?(?:move|reschedule) (?:my |the )?([\p{L}][\p{L} -]{0,59}?)(?: to (?:a later|another|a different|a new) (?:date|day|time))?[.!?]*$/iu.exec(message);
-    const genericMove = !payload && /^(?:please )?(?:reschedule|change (?:the )?time)[.!?]*$/i.test(message);
     if (candidates?.length && (moveVisit || genericMove)) return chooseVisit(candidates);
     if (moveVisit || genericMove) {
       const service = (moveVisit?.[1] || "appointment").replace(/\s+(?:appointment|booking|visit)$/i, "");
-      const bookings = await ledger.messengerCancellationBookings(route, pageId, senderId,
-        new Date(now() - referenceWindow).toISOString()).catch(() => null);
-      const matching = (bookings || []).filter(visit => ["booked", "rescheduled", "restored"].includes(staffActionOf(visit)) &&
-        Date.parse(visit.staffAction.appointment_at) > now() && (/^(?:appointment|booking|visit)$/i.test(service) ||
-          serviceLabel(visit.details.service || "") === serviceLabel(service)));
-      if (matching.length > 1) {
-        const choices = matching.sort((a, b) => Date.parse(a.staffAction.appointment_at) - Date.parse(b.staffAction.appointment_at))
-          .map(visit => ({ key: visit.event_key, service: visit.details.service,
-            day: savedRequestDay(visit, route.location.timezone, now()), clock: savedRequestClock(visit, route.location.timezone) }));
-        return chooseVisit(choices);
-      }
+      const matching = await listVisits(/^(?:appointment|booking|visit)$/i.test(service) ? "" : service);
+      if (matching.length > 1) return chooseVisit(matching);
     }
     const keepingCurrent = !payload && (options?.length || previous?.rescheduleSlotTaken) && keepCurrentAppointment.test(text.trim());
     const interpreted = !keepingCurrent && !payload && options?.length && await interpretOfferedTimes(text, schedulingContext(previous));
@@ -3240,6 +3258,14 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const open = typeof payload === "string" && payload.match(/^(RESCHEDULE|MORE_DAYS) ([a-f0-9]{12})-(\d{13})$/);
     const pick = typeof payload === "string" &&
       payload.match(/^MOVE ([a-f0-9]{12})-(\d{13})-(\d{13})-(\d{13}) ([a-f0-9]{64})$/);
+    const selectedReference = previous?.identifiedRescheduleVisit?.reference;
+    if ((pick && candidates) || (selectedReference && !identifiedVisit &&
+        (pick && selectedReference !== pick[1] || open?.[1] === "MORE_DAYS" && selectedReference !== open[2]))) {
+      return { ...previous, replyLanguage: language, reply: which(
+        "That time was offered for a different appointment. Choose a time from the options for your current selection.",
+        "Para sa ibang appointment ang oras na iyon. Pumili sa mga oras para sa napili mong appointment.",
+        "Para sa laing appointment kadtong orasa. Pagpili sa mga oras para sa imong gipiling appointment.") };
+    }
     const request = text.trim().match(/^(?:please )?(?:reschedule|change (?:the )?time)(?: (?:my )?([\p{L}][\p{L} -]{0,59}?)(?: appointment)?)?[.!?]*$/iu);
     const later = !open && !pick && laterRescheduleRequest.exec(text.trim())?.groups;
     if (!open && !pick && !request && !localRequest && !later && !wantsDifferentTime.test(text.trim())) return null;
@@ -3286,7 +3312,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const policy = identifiedVisit && /\b(?:fee|policy|notice|bayad)\b/i.test(message) &&
         savedPolicy(route.location.messenger_facts, "cancellation policy");
       const identifiedReply = identifiedVisit ? `${identifiedVisit.service} · ${identifiedVisit.day} · ${identifiedVisit.clock}. ` : "";
-      return { replyLanguage: language, ...((identifiedVisit || previous?.identifiedRescheduleVisit) && { identifiedRescheduleVisit: true }),
+      const selectedVisit = identifiedVisit ? { reference: result.reference } : previous?.identifiedRescheduleVisit;
+      return { replyLanguage: language, ...(selectedVisit && { identifiedRescheduleVisit: selectedVisit }),
         reply: identifiedReply + (policy ? localizedCancellationPolicy(policy, language) + " " : "") + which(
         "Choose a new time for your " + result.service + " appointment. Your current time stays booked until your choice is confirmed.",
         "Pumili ng bagong oras para sa " + result.service + ". Naka-book pa rin ang kasalukuyan mong oras hanggang makumpirma ang bago.",
@@ -3294,7 +3321,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         "\n" + slots.join("\n"), quickReplies, rescheduleOptions };
     }
     if (result.status === "moved") {
-      return { replyLanguage: language, reply: which("Your " + result.service + " appointment has moved to ",
+      return { replyLanguage: language, ...(selectedReference && { identifiedRescheduleVisit: { reference: result.reference } }),
+        reply: which("Your " + result.service + " appointment has moved to ",
         "Inilipat na ang appointment mo para sa " + result.service + " sa ",
         "Nabalhin na ang imong " + result.service + " sa ") +
         format(result.starts_at, { weekday: "long", month: "short", day: "numeric", hour: "numeric",
