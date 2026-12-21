@@ -65,6 +65,11 @@ const priceQuestion = /\b(?:prices?|costs?|fees?|how much)\b.{0,65}\b(?:first|be
 const asksPrice = /\b(?:how much(?!\s+(?:time|longer)\b)|(?:what(?:['’]s| is| are)|tell me)\b.{0,40}\b(?:prices?|costs?|fees?))\b/i;
 const serviceCheck = /\b(?:saw|found|listed)\b.{0,85}\b(?:on|in) (?:your|the) (?:web\s?site|service list)\b.{0,35}\b(?:check|confirm)\b/i;
 const shortAvailabilityQuestion = /^(?:so[, ]+)?what times? (?:do )?(?:you|you've) (?:got|have)(?: available)?[?! .]*$/i;
+const openingHoursQuestion = new RegExp(
+  "^(?:(?:hi|hello|hey)[,\\s]+)?(?:what are (?:your|the clinic(?:’s|'s)) (?:opening|clinic) hours|" +
+  "(?:what time|when) (?:do you|does (?:the )?clinic|are you|is (?:the )?clinic) (?:open|close)|" +
+  "(?:are you|is (?:the )?clinic) open)(?: (?:on )?(" + weekdayNames + ")s?)?[?.!]*$", "i");
+const slotQuestion = /^(?:do you have (?:any |an? )?(?:available )?(?:slots?|appointments?)\b|(?:may|meron) (?:po )?(?:bang? )?(?:bakanteng oras|(?:available )?slots?)\b|naa bay? (?:bakanteng oras|(?:available )?slots?)\b)/i;
 
 const statedEarlier = "(?:i already (?:mentioned|said)\\s+)?";
 const explicitTimeChange = new RegExp("^(?:(?:can|could|may|would) (?:i|we|you) |please )?" +
@@ -1832,22 +1837,39 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
     }
     const lastSentence = message.split(/(?<=[.!?])\s+/).at(-1);
-    const asksLocalHours = language !== "en" &&
-      /\b(?:anong oras (?:po )?(?:kayo|ang clinic)|bukas (?:po )?ba kayo|unsa(?:ng|y)? orasa? (?:mo|kamo|ang clinic)|kanus[- ]?a (?:kamo|mo) (?:abli|mag-abli))\b/i.test(lastSentence);
-    const asksEnglishHours =
-      /^(?:(?:hi|hello|hey)[,\s]+)?(?:what are your (?:opening|clinic) hours|what time (?:do you|are you) (?:open|close)|when (?:do you|are you) open)(?: (?:on )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?)?[?.!]*$/i.test(lastSentence);
-    if (needsReview && (asksLocalHours || asksEnglishHours) && facts?.hours &&
+    const localHoursLanguage = /\b(?:anong oras (?:po )?(?:(?:nagbubukas|bubukas|nagsasara|magsasara) (?:po )?)?(?:kayo|ang clinic)|bukas (?:po )?ba kayo)\b/i.test(lastSentence) ? "tl" :
+      /\b(?:unsa(?:ng|y)? orasa? (?:(?:mo|kamo|ang clinic)(?:\s+(?:abli|mag-abli|sirado|magsira))?|(?:abli|mag-abli|sirado|magsira) (?:mo|kamo|ang clinic))|kanus[- ]?a (?:kamo|mo) (?:abli|mag-abli))\b/i.test(lastSentence) ? "ceb" : "";
+    const asksEnglishHours = openingHoursQuestion.exec(lastSentence);
+    if (needsReview && (localHoursLanguage || asksEnglishHours) && facts?.hours &&
         !directBookingRequest.test(message) && !requestsPerson.test(message) &&
-        !/\b(?:walk[- ]?in|appointment|slot|urgent|emergency)\b/i.test(message)) {
-      const hours = localHoursText(facts.hours.trim(), asksEnglishHours ? "en" : language);
-      const closedTomorrow = asksLocalHours && /\bbukas[?.!]*$/i.test(lastSentence) &&
+        !/\b(?:walk[- ]?in|appointments?|slots?|available|bakante(?:ng)?|urgent|emergency)\b/i.test(message)) {
+      const hoursLanguage = asksEnglishHours ? "en" : localHoursLanguage;
+      const hours = localHoursText(facts.hours.trim(), hoursLanguage);
+      const closedTomorrow = hoursLanguage === "tl" && /\bbukas[?.!]*$/i.test(lastSentence) &&
         closedWeekday(facts.hours, calendarDay("tomorrow", timeZone, received));
-      const requestedDay = asksEnglishHours && lastSentence.match(/\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?[?.!]*$/i)?.[1];
-      const closed = requestedDay && new RegExp("\\bclosed (?:on |every )?" + requestedDay + "s?\\b", "i").test(hours);
+      const requestedDay = asksEnglishHours?.[1];
+      const closed = requestedDay && closedWeekday(facts.hours, concreteChangeDay(requestedDay, timeZone, received));
       const reply = closedTomorrow ? "Sarado kami bukas. " + hours
-        : closed ? "We’re closed on " + requestedDay[0].toUpperCase() + requestedDay.slice(1).toLowerCase() + "s."
-        : localizedChoice(language, "Clinic hours: ", "Oras ng clinic: ", "Oras sa clinic: ") + hours;
-      return { ...previous, intent: "answer", replyLanguage: language, reply };
+        : closed ? "We’re closed on " + closed + "s."
+        : localizedChoice(hoursLanguage, "Clinic hours: ", "Oras ng clinic: ", "Oras sa clinic: ") + hours;
+      return { ...previous, intent: "answer", replyLanguage: hoursLanguage, reply };
+    }
+    if (needsReview && slotQuestion.test(message) && !previous?.bookingActive && !directBookingRequest.test(message) &&
+        !requestsPerson.test(message) && !emergencyDescription.test(message)) {
+      const slotLanguage = /^(?:may|meron)\b/i.test(message) ? "tl" : /^naa\b/i.test(message) ? "ceb" : "en";
+      const preference = message.replace(slotQuestion, "").trim().replace(/^(?:(?:po|ba|on|sa)\s+)+/i, "")
+        .replace(new RegExp("^(" + dayPattern + ")\\s+(?:ng|sa)\\s+", "i"), "$1 at ");
+      const slot = parseSchedulingAnswer(preference, timeZone);
+      const requestedDay = slot?.day && concreteChangeDay(slot.day, timeZone, received);
+      if (requestedDay && (slot.exact || slot.clock)) {
+        if (facts?.bookingMode === "information") return bookingPhoneReferral(facts, slotLanguage);
+        return { intent: "answer", replyLanguage: slotLanguage, bookingActive: true, newBooking: true,
+          requestedDay, dayAnchor: received, requestedClock: slot.exact || "", clockToConfirm: slot.clock || "",
+          reply: localizedChoice(slotLanguage,
+            "Availability depends on the service. What would you like to come in for? I can help you check or request a time.",
+            "Depende sa serbisyo kung may bakanteng oras. Anong serbisyo ang kailangan mo? Matutulungan kitang mag-check o mag-request ng oras.",
+            "Depende sa serbisyo kung naay bakanteng oras. Unsang serbisyo ang imong gusto? Makatabang ko nimo pag-check o pag-request og oras.") };
+      }
     }
     const asksLocalNumber = /\b(?:ano(?:ng| po ang)? (?:ang )?(?:phone number|numero) (?:ninyo|ng clinic)|unsa(?:y|ng)? (?:ang )?(?:phone number|numero) (?:ninyo|sa clinic))\b/i.test(message);
     if (needsReview && asksToCall.test(message)) {
