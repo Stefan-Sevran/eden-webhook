@@ -60,7 +60,7 @@ const conversationalTimeChange = new RegExp(
   "(?:" + clockPattern + "|(?:0?[1-9]|1[0-2])(?:\\s+(?:a\\s+clock|o[’']?clock))?)" +
   " to (" + clockPattern + ")[.!?\\s]*$", "i"
 );
-const reminderOptIn = /^(email|sms) reminders?\s*:\s*(.*)$/i;
+const reminderOptIn = /^(?:(email|sms) reminders?|(paalala|pahinumdom) sa (email|sms))\s*:\s*(.*)$/i;
 const priceQuestion = /\b(?:prices?|costs?|fees?|how much)\b.{0,65}\b(?:first|before (?:i|we) book)\b/i;
 const asksPrice = /\b(?:how much(?!\s+(?:time|longer)\b)|(?:what(?:['’]s| is| are)|tell me)\b.{0,40}\b(?:prices?|costs?|fees?))\b/i;
 const serviceCheck = /\b(?:saw|found|listed)\b.{0,85}\b(?:on|in) (?:your|the) (?:web\s?site|service list)\b.{0,35}\b(?:check|confirm)\b/i;
@@ -260,6 +260,35 @@ function visitorLanguage(text) {
 
 function localizedChoice(language, english, tagalog, cebuano) {
   return language === "tl" ? tagalog : language === "ceb" ? cebuano : english;
+}
+
+function reminderPreference(text, fallbackLanguage = "en") {
+  const match = reminderOptIn.exec(text || "");
+  if (!match) return null;
+  const [, english, localized, localChannel, address] = match;
+  const channel = (english || localChannel).toLowerCase();
+  const contact = channel === "sms" ? address.trim().replace(/[(). -]/g, "") : address.trim();
+  const language = localized ? (localized.toLowerCase() === "paalala" ? "tl" : "ceb") : fallbackLanguage;
+  return { channel, contact, language };
+}
+
+function reminderCommand(channel, language) {
+  const label = channel === "email" ? "Email" : "SMS";
+  return localizedChoice(language, `${label} reminders:`, `Paalala sa ${label.toLowerCase()}:`,
+    `Pahinumdom sa ${label.toLowerCase()}:`);
+}
+
+function reminderOffer(channels, language) {
+  const lead = localizedChoice(language, "Want reminders for this visit? Send ",
+    "Gusto mo bang makatanggap ng paalala para sa appointment na ito? I-send ang ",
+    "Gusto ka ba og pahinumdom para ani nga appointment? Ipadala ang ");
+  const options = [];
+  if (channels.includes("email")) options.push(`“${reminderCommand("email", language)} you@example.com”` +
+    localizedChoice(language, " with your own address", " gamit ang sarili mong email address", " gamit ang imong email address"));
+  if (channels.includes("sms")) options.push(`“${reminderCommand("sms", language)}”` +
+    localizedChoice(language, " followed by your mobile number with country code", " kasunod ang mobile number mo na may country code",
+      " dayon ang imong mobile number nga naay country code"));
+  return lead + options.join(localizedChoice(language, " or ", " o ", " o ")) + ".";
 }
 
 function localHoursText(hours, language) {
@@ -2199,17 +2228,25 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const continueReview = previous.autoBookingOffered
         ? "Would you like me to book your first available choice?"
         : "Would you like me to send the request?";
-      const optIn = reminderOptIn.exec(message);
+      const optIn = reminderPreference(message, previous.replyLanguage);
       if (optIn) {
-        const channel = optIn[1].toLowerCase();
-        const contact = channel === "sms" ? optIn[2].trim().replace(/[(). -]/g, "") : optIn[2].trim();
+        const { channel, contact, language } = optIn;
+        const local = (en, tl, ceb) => localizedChoice(language, en, tl, ceb);
+        const command = `“${reminderCommand(channel, language)}”`;
+        const review = previous.autoBookingOffered
+          ? local(continueReview, "Gusto mo bang i-book ko ang unang available na oras?", "I-book nako ang unang available nga oras?")
+          : local(continueReview, "Gusto mo bang ipadala ko ang request?", "Ipadala nako ang hangyo?");
         if (!reminderChannels.includes(channel)) {
-          return { ...previous, reply: "That reminder option isn’t available here yet. " + continueReview };
+          return { ...previous, replyLanguage: language, reply: local("That reminder option isn’t available here yet. ",
+            "Hindi pa available ang paalalang iyon dito. ", "Wala pa dinhi kana nga pahinumdom. ") + review };
         }
         if (!validReminderContact(channel, contact)) {
-          return { ...previous, reply: channel === "email"
-            ? "Please use a full email address after “Email reminders:”. You can also reply Yes to continue without email reminders."
-            : "Please include the + and country code after “SMS reminders:”. You can also reply Yes to continue without SMS reminders." };
+          return { ...previous, replyLanguage: language, reply: (channel === "email"
+            ? local(`Please use a full email address after ${command}.`, `Pakilagay ang buong email address pagkatapos ng ${command}.`,
+              `Palihog ibutang ang kompletong email address human sa ${command}.`)
+            : local(`Please include the + and country code after ${command}.`, `Pakisama ang + at country code pagkatapos ng ${command}.`,
+              `Palihog iapil ang + ug country code human sa ${command}.`)) + local(" You can also reply Yes to continue without reminders.",
+                " Puwede ring sumagot ng Oo para magpatuloy nang walang paalala.", " Pwede pud motubag og Oo aron mopadayon nga walay pahinumdom.") };
         }
         const label = channel === "email" ? "Email" : "SMS";
         const replies = {
@@ -2217,10 +2254,11 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           tl: "Salamat. Naka-on ang " + label + " reminders kapag nakumpirma ang appointment. Mag-reply ng Oo para maipasa ang request."
         };
         return {
-          ...previous, contact, appointmentReminder: { channel, contact, consentedAt: new Date(received).toISOString() },
+          ...previous, contact, replyLanguage: language, appointmentReminder: { channel, contact, consentedAt: new Date(received).toISOString() },
           reply: previous.autoBookingOffered
-            ? label + " reminders are on once the visit is booked. " + continueReview
-            : replies[previous.replyLanguage] || label + " reminders are on for this visit once the clinic confirms. Would you like me to send the request?"
+            ? local(`${label} reminders are on once the visit is booked. `, `May paalala ka sa ${label} kapag na-book na ang appointment. `,
+              `Makadawat ka og pahinumdom sa ${label} inig ka-book sa appointment. `) + review
+            : replies[language] || label + " reminders are on for this visit once the clinic confirms. Would you like me to send the request?"
         };
       }
       const contact = optionalBookingContact(message);
@@ -3598,15 +3636,20 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         draft = { ...remaining, intent: "answer", reply: "Email and SMS reminders are off. You can still get updates here in Messenger." };
       } else if (page.selfService && !testId && !hasAttachment &&
           context?.pendingAction !== "review_booking_request" && reminderOptIn.test(message.text || "")) {
-        const [, requestedChannel, address] = reminderOptIn.exec(message.text);
-        const channel = requestedChannel.toLowerCase();
-        const contact = channel === "sms" ? address.trim().replace(/[(). -]/g, "") : address.trim();
-        let reply = "There’s no current booking request I can attach reminders to.";
+        const { channel, contact, language } = reminderPreference(message.text,
+          context?.replyLanguage || submitted?.details?.replyLanguage || "en");
+        const local = (en, tl, ceb) => localizedChoice(language, en, tl, ceb);
+        let reply = local("There’s no current booking request I can attach reminders to.",
+          "Kailangan muna ng booking request bago makapag-set ng paalala.", "Kinahanglan una og booking request aron ma-set ang pahinumdom.");
         if (!reminderChannels.includes(channel)) {
-          reply = "That reminder option isn’t available here yet. You can still get updates on Messenger.";
+          reply = local("That reminder option isn’t available here yet. You can still get updates on Messenger.",
+            "Puwede ka pa ring makatanggap ng updates dito sa Messenger.", "Makadawat gihapon ka og updates dinhi sa Messenger.");
         } else if (!validReminderContact(channel, contact)) {
-          reply = channel === "email" ? "Could you send the full email address after “Email reminders:”?":
-            "Could you include the + and country code after “SMS reminders:”?";
+          const command = `“${reminderCommand(channel, language)}”`;
+          reply = channel === "email" ? local(`Could you send the full email address after ${command}?`,
+            `Pakilagay ang buong email address pagkatapos ng ${command}.`, `Palihog ibutang ang kompletong email address human sa ${command}.`)
+            : local(`Could you include the + and country code after ${command}?`,
+              `Pakisama ang + at country code pagkatapos ng ${command}.`, `Palihog iapil ang + ug country code human sa ${command}.`);
         } else if (submitted?.kind === "booking.requested") {
           const saved = await ledger.setAppointmentReminder(route, pageId, senderId, submitted.event_key,
             channel, contact, received).catch(() => {
@@ -3615,15 +3658,18 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           });
           if (saved) {
             const label = channel === "email" ? "Email" : "Text";
-            reply = label + " reminders are on " +
-              (["booked", "rescheduled", "restored"].includes(staffActionOf(submitted))
-                ? "for this visit." : "once the clinic confirms this visit.") +
-              " You can turn them off with STOP REMINDERS.";
+            const confirmed = ["booked", "rescheduled", "restored"].includes(staffActionOf(submitted));
+            reply = local(label + " reminders are on " + (confirmed ? "for this visit." : "once the clinic confirms this visit.") +
+              " You can turn them off with STOP REMINDERS.",
+              `May paalala ka sa ${label} ${confirmed ? "para sa appointment na ito." : "kapag nakumpirma na ng clinic ang appointment."} I-send ang STOP REMINDERS para ihinto ang mga paalala.`,
+              `Makadawat ka og pahinumdom sa ${label} ${confirmed ? "para ani nga appointment." : "inig kumpirma sa clinic sa imong appointment."} Ipadala ang STOP REMINDERS aron ihunong ang mga pahinumdom.`);
           } else {
-            reply = "I couldn’t turn on those reminders. You can still get updates on Messenger.";
+            reply = local("I couldn’t turn on those reminders. You can still get updates on Messenger.",
+              "Hindi na-set ang mga paalala. Puwede ka pa ring makatanggap ng updates dito sa Messenger.",
+              "Wala ma-set ang mga pahinumdom. Makadawat gihapon ka og updates dinhi sa Messenger.");
           }
         }
-        draft = { intent: "answer", reply };
+        draft = { intent: "answer", reply, replyLanguage: language };
       } else if (!hasAttachment && message.text) {
         customerMessage = message.text;
         const receptionLanguage = page.selfService && !emergencyDescription.test(message.text) &&
@@ -3705,10 +3751,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       if (page.selfService && !testId && draft.intent === "booking" && !draft.appointmentReminder &&
           context?.pendingAction === "review_booking_request" && reminderChannels.length) {
-        const options = [];
-        if (reminderChannels.includes("email")) options.push("“Email reminders: you@example.com” with your own address");
-        if (reminderChannels.includes("sms")) options.push("“SMS reminders:” followed by your mobile number with country code");
-        draft.reply += "\n\nWant reminders for this visit? Send " + options.join(" or ") + ".";
+        draft.reply += "\n\n" + reminderOffer(reminderChannels,
+          draft.replyLanguage || visitorLanguage(message.text || "") || context?.replyLanguage || "en");
       }
       if (draft.requestAction && draft.intent === "handoff") {
         draft = { ...draft, lastFollowup: { action: draft.requestAction,
