@@ -1266,12 +1266,15 @@ test("automatic Messenger delivery sends a versioned attendance button and skips
 test("only the authenticated staging scheduler can trigger a delivery check", async (t) => {
   const token = "a".repeat(64);
   const enabledSince = "2026-12-05T00:00:00.000Z";
+  const isla = "41652cdc-a685-44d5-85fc-d64466c570f4";
+  const islaEnabledSince = "2026-12-21T00:00:00.000Z";
   const f = fixture();
   const config = { resolveSelfServicePage: async () => page, logger: { warn() {} } };
   const env = {
     RENDER_SERVICE_NAME: "eden-webhook-staging",
     CLINIC_MESSENGER_DELIVERY_LOCATION: locationId,
     CLINIC_MESSENGER_DELIVERY_START_AT: enabledSince,
+    CLINIC_MESSENGER_DELIVERY_ADDITIONAL_LOCATIONS: JSON.stringify({ [locationId]: islaEnabledSince, [isla]: islaEnabledSince }),
     CLINIC_MESSENGER_SCHEDULER_TOKEN: token
   };
   for (const [key, value] of Object.entries(env)) {
@@ -1282,21 +1285,25 @@ test("only the authenticated staging scheduler can trigger a delivery check", as
     });
     process.env[key] = value;
   }
-  let claims = 0;
+  const claims = [];
+  const bothLocations = [[locationId, enabledSince], [isla, islaEnabledSince]];
   f.ledger.claimMessengerDelivery = async (...args) => {
-    claims += 1;
-    assert.deepEqual(args, [locationId, enabledSince]);
+    claims.push(args);
   };
   const { dispatchScheduledDelivery } = f.make(config);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(claims, 1);
+  assert.deepEqual(claims, bothLocations);
   assert.equal(await dispatchScheduledDelivery(undefined), 401);
   assert.equal(await dispatchScheduledDelivery("Bearer " + "b".repeat(64)), 401);
-  assert.equal(claims, 1);
+  assert.deepEqual(claims, bothLocations);
   assert.equal(await dispatchScheduledDelivery("Bearer " + token), 204);
-  assert.equal(claims, 2);
-  f.ledger.claimMessengerDelivery = async () => { throw new Error("Database unavailable"); };
+  assert.deepEqual(claims, [...bothLocations, ...bothLocations]);
+  f.ledger.claimMessengerDelivery = async location => {
+    if (location === locationId) throw new Error("Database unavailable");
+    claims.push(location);
+  };
   assert.equal(await dispatchScheduledDelivery("Bearer " + token), 503);
+  assert.equal(claims.at(-1), isla);
   process.env.RENDER_SERVICE_NAME = "eden-webhook";
   assert.equal(f.make(config).dispatchScheduledDelivery, undefined);
 });
