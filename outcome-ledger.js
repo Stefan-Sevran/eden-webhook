@@ -689,6 +689,17 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     return row;
   }
 
+  async function messengerPageSendRestricted(route, pageId, since) {
+    const params = new URLSearchParams({
+      select: "event_key", account_id: `eq.${route.account_id}`, location_id: `eq.${route.location_id}`,
+      channel: "eq.facebook_messenger", kind: "eq.inquiry.followup_needed",
+      "details->>pageId": `eq.${pageId}`, "details->>messengerRestriction": "eq.true",
+      occurred_at: `gte.${since}`, limit: "1"
+    });
+    const [row] = await database(`clinic_outcomes?${params}`);
+    return Boolean(row);
+  }
+
   async function recentMessengerReplies(conversationKey, after, before) {
     const params = new URLSearchParams({
       conversation_key: `eq.${conversationKey}`, state: "eq.sent",
@@ -795,7 +806,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,
     updateMessengerSetup, touchMessengerTestConnection, activateMessengerSelfService, saveMessengerPageChoice, messengerPageChoice,
     messengerPatientReschedule, messengerAutoBookingAvailable, reserveMessengerAutoBooking, finishMessengerAutoBookingConfirmation, claimMessengerDelivery, staffMessengerConfirmation, claimStaffMessengerConfirmation, messengerDeliveryStillDue, resolveMessengerDelivery, setAppointmentReminder, stopAppointmentReminders,
-    messengerCase, messengerCancellationBookings, recordMessengerVisitResponse, amendMessengerRequest, messengerTurn, recentMessengerTurn, recentMessengerReplies, prepareMessengerTurn, updateMessengerTurn };
+    messengerCase, messengerCancellationBookings, recordMessengerVisitResponse, amendMessengerRequest, messengerTurn, recentMessengerTurn, messengerPageSendRestricted, recentMessengerReplies, prepareMessengerTurn, updateMessengerTurn };
 }
 
 module.exports = { outcomeKey, hasOpsAccess, parseAlertEmails, createOutcomeLedger };

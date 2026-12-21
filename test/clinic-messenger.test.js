@@ -246,6 +246,46 @@ test("Messenger uses the confirmed facts and respects the clinic's appointment h
   assert.equal(f.cases.size, 0);
 });
 
+test("questions-only keeps mixed-language FAQs and staff replies separate from bookings", async () => {
+  const f = fixture(null, null, () => ({ intent: "answer", reply: "What else can I help with?" }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  const facts = f.route.location.messenger_facts = { services: "Skin consultation: ₱800.",
+    hours: "Daily 10 AM to 6 PM.", bookingMode: "requests", bookingRules: "Clinic phone: +1 202-555-0142." };
+  const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+  let reservations = 0;
+  f.ledger.messengerAutoBookingAvailable = async () => true;
+  f.ledger.reserveMessengerAutoBooking = async () => { reservations++; throw Error("Unexpected reservation"); };
+  const messenger = f.make({ automaticBooking: true, freshTestThread,
+    pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  const original = clock.now;
+  let index = 0;
+  const say = async message => {
+    await messenger.processPayload(payload("information-only-" + index++, message, ++clock.now));
+    return f.sends.at(-1).message.text;
+  };
+  try {
+    clock.now = Date.parse("2026-12-21T04:00:00Z");
+    assert.match(await say("Can I book a skin consultation on Tuesday, December 29 at 2 PM Manila time? My name is Avery Testperson."),
+      /would you like me to book/i);
+    facts.bookingMode = "information";
+    assert.match(await say("Sige po."), /\+1 202-555-0142/);
+    assert.match(await say("Hi, what time do you open on Fridays?"), /10 AM.*6 PM/i);
+    assert.match(await say("Anong oras po kayo bukas?"), /10 AM.*6 PM/i);
+    assert.match(await say("Pwede ko mag-book og skin consultation?"), /\+1 202-555-0142/);
+    assert.match(await say("Can I book a skin consultation?"), /\+1 202-555-0142/);
+    assert.equal(f.cases.size, 0);
+    assert.equal(reservations, 0);
+    const staff = "Could someone reply here in Messenger?";
+    assert.match(await say(staff), /sent your message to reception/i);
+    assert.match(await say(staff), /already has your message/i);
+    assert.equal(f.cases.size, 1);
+    assert.equal([...f.cases.values()][0].kind, "inquiry.followup_needed");
+  } finally {
+    clock.now = original;
+  }
+});
+
 test("a signed Messenger setup test becomes one sample only after Meta accepts the reply", async () => {
   const recognize = text => text === "EDEN SETUP TEST signed" ? "setup-one" : null;
   const f = fixture(null, recognize);
@@ -3902,17 +3942,28 @@ test("staff booking confirmation retries an explicit Meta rejection without rebo
     page_id: pageId, sender_id: sender, revision, kind: "confirmation", version: 1,
     appointment_at: "2027-01-11T07:00:00Z", timezone: "Asia/Manila", service: "Glow Reset facial" };
   const sends = [];
-  let delivery = "ready", booked = false, reject = true;
+  let delivery = "ready", booked = false, reject = true, restricted = false;
+  const alerts = new Map();
   const messenger = createClinicMessenger({
     pages: new Map(), appSecret: "test-secret", resolveSelfServicePage: async () => page,
     getStoredPageToken: async () => "page-key", logger: { warn() {} },
+    async recordOutcome(event) {
+      if (!alerts.has(event.event_key)) alerts.set(event.event_key, event);
+      if (event.details.messengerRestriction) restricted = true;
+    },
     ledger: {
       async staffMessengerConfirmation(input, initial) {
         assert.deepEqual(input, scope);
         assert.equal(initial, true);
         return booked ? { status: delivery, job } : { status: "changed" };
       },
-      async messengerLocation() { return { status: "connected", account_id: accountId, location_id: locationId }; },
+      async messengerLocation() { return { status: "connected", account_id: accountId, location_id: locationId,
+        location: { alert_email: "clinic@example.test" } }; },
+      async messengerPageSendRestricted(route, candidatePage) {
+        assert.equal(route.account_id, accountId);
+        assert.equal(candidatePage, pageId);
+        return restricted;
+      },
       async claimStaffMessengerConfirmation(_job, retry) {
         if (delivery !== (retry ? "rejected" : "ready")) return delivery;
         delivery = "claimed";
@@ -3924,7 +3975,7 @@ test("staff booking confirmation retries an explicit Meta rejection without rebo
     },
     async fetchImpl(_url, options) {
       sends.push(JSON.parse(options.body));
-      return reject ? Response.json({ error: { code: 10 } }, { status: 400 }) : Response.json({ message_id: "sent" });
+      return reject ? Response.json({ error: { code: 10, error_subcode: 1893063 } }, { status: 400 }) : Response.json({ message_id: "sent" });
     }
   });
   const send = () => messenger.staffBookingConfirmation(scope, { send: true });
@@ -3936,6 +3987,11 @@ test("staff booking confirmation retries an explicit Meta rejection without rebo
   assert.equal(booked, true);
   assert.deepEqual(await send(), { status: "rejected" });
   assert.equal(sends.length, 1);
+  assert.deepEqual(await retry(), { status: "needs_review" });
+  assert.equal(sends.length, 1, "No send while a Page restriction is active");
+  assert.equal(alerts.size, 1);
+  assert.equal([...alerts.values()][0].notify_to, "clinic@example.test");
+  restricted = false;
   reject = false;
   await Promise.all([retry(), retry()]);
   assert.deepEqual(await retry(), { status: "sent" });
@@ -3964,13 +4020,20 @@ test("an automatic booking records a rejected confirmation and webhook replay do
     clock.now = Date.parse("2026-12-19T03:30:00Z");
     await messenger.processPayload(payload("reject-auto-draft", "Can I book a skin consultation Tuesday, December 22 at 2 PM? My name is Morgan Evalpatient.", ++clock.now));
     assert.match(f.sends.at(-1).message.text, /like me to book/i);
-    f.failSend(Response.json({ error: { code: 10 } }, { status: 400 }));
+    f.failSend(Response.json({ error: { code: 10, error_subcode: 1893063 } }, { status: 400 }));
     const consent = payload("reject-auto-consent", "Yes.", ++clock.now);
     await messenger.processPayload(consent);
     assert.deepEqual(results, [{ sent: false, rejected: true }]);
     await messenger.processPayload(consent);
     assert.equal(reservations, 1);
-    assert.equal(f.cases.size, 0, "Only the reservation owns the booking record");
+    assert.equal(f.cases.size, 1, "Only one staff alert is created when the webhook is replayed");
+    const [alert] = f.cases.values();
+    assert.equal(alert.kind, "inquiry.followup_needed");
+    assert.match(alert.summary, /Messenger reply failed.*restricted sending/);
+    assert.equal(alert.notify_to, "clinic@example.test");
+    assert.equal(alert.details.messengerRestriction, true);
+    assert.ok(alert.details.deliveryBookingKey);
+    assert.equal(f.sends.length, 2, "The rejected Messenger reply is not retried");
   } finally {
     clock.now = originalTime;
   }

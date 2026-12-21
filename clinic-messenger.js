@@ -223,7 +223,7 @@ function receptionRequestLanguage(message) {
 
 const asksToCall = /^(?:can|could|may|should) (?:i|we) (?:call|phone|ring)(?: (?:you|the clinic|reception))?(?: (?:directly|now|instead))?[.?!\s]*$/i;
 const requestsMessageFromReception = /\b(?:reply|respond|message me|contact me) (?:here|on messenger|in (?:this )?chat)\b|\b(?:please )?(?:send|pass|forward) (?:this|my (?:question|message)) to\b|\b(?:sumagot|mag[- ]?reply) (?:po )?(?:rito|dito|sa messenger)\b|\b(?:motubag|mu[- ]?reply) (?:dinhi|sa messenger)\b/i;
-const asksReceptionForWrittenReply = /^(?:(?:can|could|would) (?:someone|reception|the (?:clinic|team)) (?:please )?(?:reply|respond) (?:here|in this chat|on messenger)|(?:please )?(?:send|pass|forward) (?:this|my (?:question|message)) to (?:reception|the clinic team))[.!?\s]*$/i;
+const asksReceptionForWrittenReply = /^(?:(?:can|could|would) (?:someone|reception|the (?:clinic|team)) (?:please )?(?:reply|respond) (?:here(?: (?:in|on) messenger)?|in this chat|on messenger)|(?:please )?(?:send|pass|forward) (?:this|my (?:question|message)) to (?:reception|the clinic team))[.!?\s]*$/i;
 
 function receptionPhoneReply(facts, language) {
   const phone = savedClinicPhone(facts);
@@ -905,6 +905,16 @@ function clinicCallOption(facts, language = "en") {
   return wording[language] + phone.number + ".";
 }
 
+function bookingPhoneReferral(facts, language = "en") {
+  return { intent: "answer", replyLanguage: language, reply: localizedChoice(language,
+    "I can help with clinic questions. Please contact the clinic team to request an appointment.",
+    "Makakasagot ako sa mga tanong tungkol sa clinic. Makipag-ugnayan sa clinic team para magpa-appointment.",
+    "Makatubag ko sa mga pangutana bahin sa clinic. Kontaka ang clinic team aron magpa-appointment.") +
+    clinicCallOption(facts, language) };
+}
+
+const informationOnlyAppointment = /^(?:(?:hi|hello|hey)[,!\s]+)*(?:(?:pa[- ]?book|paki[- ]?book|mag[- ]?book|book (?:me|po)|cancel my|move my|reschedule my)\b|(?:pwede|puwede)(?: po)? (?:ba )?(?:ako(?:ng)? |ko )?mag[- ]?book\b)|^(?:new|another|separate) (?:booking|appointment)[.!?\s]*$/i;
+
 function clinicTimeLabel(timeZone) {
   if (timeZone === "Asia/Manila") return "Manila time";
   if (timeZone === "Asia/Bangkok") return "Bangkok time";
@@ -1422,8 +1432,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
 
   function finalizeBooking(request, previous, facts, timeZone, received, replyLanguage, history = []) {
     if (facts?.bookingMode === "information") {
-      return { intent: "answer", reply: "I can help with clinic questions. Please contact the clinic team to request an appointment.",
-        service: request.service, bookingFor: request.bookingFor, requestedTime: "" };
+      return bookingPhoneReferral(facts, replyLanguage);
     }
     const { requestedDay, requestedClock, flexibility, service, serviceNeedsCheck } = request;
     const ambiguousDate = /^next /i.test(requestedDay);
@@ -1599,6 +1608,13 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           !previous.awaitingTimeChoice && fullPatientName(previous.patientName) &&
           staffSendQuestion.test(previous.reply || "")));
     const message = acceptsWithThanks ? "yes" : visitorMessage;
+    if (needsReview && facts?.bookingMode === "information") {
+      const followingBooking = previous?.bookingActive && (plainOkay.test(message) || approveNewRequest.test(message) ||
+        politeTagalogApproval.test(message) || politeCebuanoApproval.test(message) || asksBookingRecap.test(message) ||
+        clockMention.test(message) && !message.includes("?"));
+      if (followingBooking || directBookingRequest.test(message) || informationOnlyAppointment.test(message) ||
+          shortAvailabilityQuestion.test(message)) return bookingPhoneReferral(facts, language);
+    }
     if (needsReview && casualThanks.test(message)) {
       return { ...previous, intent: "answer", replyLanguage: language,
         reply: localizedChoice(language, "You’re welcome!", "Walang anuman!", "Walay sapayan!") };
@@ -1789,12 +1805,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     const lastSentence = message.split(/(?<=[.!?])\s+/).at(-1);
     const asksLocalHours = language !== "en" &&
       /\b(?:anong oras (?:po )?(?:kayo|ang clinic)|bukas (?:po )?ba kayo|unsa(?:ng|y)? orasa? (?:mo|kamo|ang clinic)|kanus[- ]?a (?:kamo|mo) (?:abli|mag-abli))\b/i.test(lastSentence);
-    const asksEnglishHours = language === "en" &&
-      /^(?:what are your (?:opening|clinic) hours|what time (?:do you|are you) (?:open|close)|when (?:do you|are you) open)(?: (?:on )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?)?[?.!]*$/i.test(lastSentence);
+    const asksEnglishHours =
+      /^(?:(?:hi|hello|hey)[,\s]+)?(?:what are your (?:opening|clinic) hours|what time (?:do you|are you) (?:open|close)|when (?:do you|are you) open)(?: (?:on )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?)?[?.!]*$/i.test(lastSentence);
     if (needsReview && (asksLocalHours || asksEnglishHours) && facts?.hours &&
         !directBookingRequest.test(message) && !requestsPerson.test(message) &&
         !/\b(?:walk[- ]?in|appointment|slot|urgent|emergency)\b/i.test(message)) {
-      const hours = localHoursText(facts.hours.trim(), language);
+      const hours = localHoursText(facts.hours.trim(), asksEnglishHours ? "en" : language);
       const closedTomorrow = asksLocalHours && /\bbukas[?.!]*$/i.test(lastSentence) &&
         closedWeekday(facts.hours, calendarDay("tomorrow", timeZone, received));
       const requestedDay = asksEnglishHours && lastSentence.match(/\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?[?.!]*$/i)?.[1];
@@ -2659,7 +2675,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const slot = details ? parseSchedulingAnswer(details) : previous?.rebookSlot;
       const anchor = details ? received : previous?.rebookAnchor ?? received;
       const missed = previous?.visitResponse?.type === "missed" && previous.visitResponse.accepted;
-      if (facts?.bookingMode === "information") return { intent: "answer", reply: "Please contact the clinic team to request an appointment." };
+      if (facts?.bookingMode === "information") return bookingPhoneReferral(facts, language);
       const requestedDay = slot?.day && concreteChangeDay(slot.day, timeZone, anchor);
       if (moveExisting) {
         const date = requestedDay || savedRequestDay(submitted, timeZone, received);
@@ -2715,7 +2731,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         previous.requestedDay && previous.requestedClock && previous.service &&
         previous.targetCaseKey === submitted?.event_key) {
       if (facts?.bookingMode === "information") {
-        return { intent: "answer", reply: "Please contact the clinic team to request an appointment." };
+        return bookingPhoneReferral(facts, language);
       }
       const date = calendarDay(previous.requestedDay, timeZone, previous.dayAnchor);
       const requestedTime = date + " at " + previous.requestedClock;
@@ -3405,7 +3421,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     let customerMessage = "";
     const primaryTestThread = page.selfService && !testId && conversationKey === freshTestThread;
     const canStartFresh = primaryTestThread || (page.selfService && !testId && resetOnlyTestThreads.includes(conversationKey));
-    const canAutoBook = automaticBooking && canStartFresh;
+    const informationOnly = route.location.messenger_facts?.bookingMode === "information";
+    const canAutoBook = automaticBooking && canStartFresh && !informationOnly;
     if (!turn && canStartFresh && !hasAttachment) {
       const reset = quickReply === startFreshTest || /^start fresh test[.!\s]*$/i.test(text.trim());
       const openControls = /^eden test controls[.!\s]*$/i.test(text.trim());
@@ -3474,7 +3491,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const previous = await readPrevious();
       if (previous && Date.parse(previous.received_at) > received) return;
       const pending = previous && Date.parse(previous.received_at) > received - day ? previous.draft : null;
-      const cancellation = await patientCancellation(route, pageId, senderId, text.trim(), received, pending);
+      const cancellation = !informationOnly && await patientCancellation(route, pageId, senderId, text.trim(), received, pending);
       if (cancellation) {
         const { caseKey, ...draft } = cancellation;
         turn = await ledger.prepareMessengerTurn({
@@ -3486,7 +3503,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     if (!turn && page.selfService && !testId && !hasAttachment) {
       const previous = await readPrevious();
       const pending = previous?.state === "sent" && Date.parse(previous.received_at) > received - day ? previous.draft : null;
-      const reschedule = await patientReschedule(route, pageId, senderId, conversationKey, eventKey, text, quickReply, pending);
+      const reschedule = informationOnly
+        ? typeof quickReply === "string" && /^(?:RESCHEDULE|MOVE|MORE_DAYS) /.test(quickReply)
+          ? bookingPhoneReferral(route.location.messenger_facts, pending?.replyLanguage) : null
+        : await patientReschedule(route, pageId, senderId, conversationKey, eventKey, text, quickReply, pending);
       if (reschedule) {
         turn = await ledger.prepareMessengerTurn({
           event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
@@ -3615,6 +3635,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
               reply: receptionPhoneReply(route.location.messenger_facts, receptionLanguage) }
           : await draftReply(page, context, history, message.text, route.location.messenger_facts,
             route.location.timezone, received, submitted, false, canAutoBook ? route.location_id : undefined);
+        if (informationOnly && (draft.intent === "booking" || draft.backupAmendment ||
+            ["cancel", "change_time", "change_service"].includes(draft.requestAction))) {
+          draft = bookingPhoneReferral(route.location.messenger_facts, draft.replyLanguage || visitorLanguage(message.text) ||
+            context?.replyLanguage);
+        }
         const greeting = !context && page.selfService && /^\s*(hey|hi(?: there)?|hello)\b/i.exec(message.text)?.[1]?.toLowerCase();
         if (greeting && (!draft.replyLanguage || draft.replyLanguage === "en") && !draft.discussingUrgentCare && draft.intent === "answer" &&
             !/^(?:hi|hello|hey|good (?:morning|afternoon|evening)|kumusta|maayong|magandang)\b/i.test(draft.reply)) {
@@ -3816,6 +3841,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (turn.case_key && !testId && !isCalendarPilot) await saveCase(key, turn.draft.intent === "booking" ? "booking" : "handoff");
       await finishAutomaticConfirmation(false, metaExplicitlyRejected(error));
       await ledger.updateMessengerTurn(eventKey, "sending", "needs_review", isCalendarPilot ? null : turn.case_key);
+      if (page.selfService && !testId && !isCalendarPilot && !turn.draft.freshTestControl) {
+        await recordMessengerDeliveryProblem(route, { pageId, senderId, deliveryKey: eventKey,
+          bookingKey: turn.draft.automaticBookingConfirmed ? turn.case_key : undefined,
+          restricted: metaPageSendRestricted(error) });
+      }
       logger.warn("Clinic Messenger reply needs staff review", {
         httpStatus: error?.graphStatus ?? null, metaCode: error?.graphCode ?? null,
         metaSubcode: error?.graphSubcode ?? null,
@@ -3863,6 +3893,32 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     if (results.some(result => result.status === "rejected")) throw Error("Clinic Messenger processing failed");
   }
 
+  function metaPageSendRestricted(error) {
+    return error?.graphCode === 10 && error?.graphSubcode === 1893063;
+  }
+
+  async function recordMessengerDeliveryProblem(route, { pageId, senderId, deliveryKey, bookingKey, restricted }) {
+    try {
+      await recordOutcome({
+        event_key: outcomeKey("clinic_messenger_delivery_problem", route.account_id, route.location_id, pageId, deliveryKey),
+        clinic_id: route.location_id, account_id: route.account_id, location_id: route.location_id,
+        channel: "facebook_messenger", kind: "inquiry.followup_needed", status: "NEEDS_STAFF",
+        summary: restricted ? "Messenger reply failed · Meta restricted sending" : "Messenger reply failed",
+        details: { pageId, senderId, messengerRequestAction: "delivery_failed",
+          ...(bookingKey && { deliveryBookingKey: bookingKey }),
+          ...(restricted && { messengerRestriction: true }) },
+        notify_to: route.location.alert_email || null
+      });
+    } catch {
+      logger.warn("Could not record Messenger delivery follow-up");
+    }
+  }
+
+  function recentMessengerRestriction(route, pageId) {
+    // A cooldown limits background traffic. A new inbound reply is still handled normally.
+    return ledger.messengerPageSendRestricted?.(route, pageId, new Date(now() - 15 * 60_000).toISOString());
+  }
+
   function metaExplicitlyRejected(error) {
     return error?.graphStatus >= 400 && error.graphStatus < 500 && Number.isInteger(error.graphCode);
   }
@@ -3885,6 +3941,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     if (route?.status !== "connected" || route.account_id !== scope.accountId ||
         route.location_id !== scope.locationId) return { status: "unavailable" };
     if (initialBooking && await messengerPaused(scope.accountId)) return { status: "unavailable" };
+    if (await recentMessengerRestriction(route, job.page_id)) {
+      await recordMessengerDeliveryProblem(route, { pageId: job.page_id, senderId: job.sender_id,
+        deliveryKey: `staff:${job.event_key}:${job.revision}:${initialBooking}`, bookingKey: job.event_key });
+      return { status: "needs_review" };
+    }
     const pageToken = await getStoredPageToken?.(job.page_id, { ...route, selfService: true });
     if (!pageToken) return { status: "unavailable" };
     const existing = await ledger.claimStaffMessengerConfirmation(job, retry);
@@ -3904,6 +3965,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
     } catch (error) {
       if (initialBooking && metaExplicitlyRejected(error)) resultStatus = "rejected";
+      await recordMessengerDeliveryProblem(route, { pageId: job.page_id, senderId: job.sender_id,
+        deliveryKey: `staff:${job.event_key}:${job.revision}:${initialBooking}`, bookingKey: job.event_key,
+        restricted: metaPageSendRestricted(error) });
       logger.warn("Staff Messenger confirmation requires review", { status: resultStatus,
         httpStatus: error?.graphStatus ?? null, metaCode: error?.graphCode ?? null });
     } finally {
@@ -3934,13 +3998,15 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       await ledger.claimMessengerDelivery(locationId, enabledSince);
     if (!job) return;
     let state = "needs_review";
+    let route;
+    let messengerSend = false;
     try {
       const page = await resolveSelfServicePage?.(job.page_id);
       if (page?.accountId !== job.account_id || page?.locationId !== locationId) {
         state = "skipped";
         return;
       }
-      const route = await ledger.messengerLocation(job.page_id, page);
+      route = await ledger.messengerLocation(job.page_id, page);
       if (route?.status !== "connected" || await messengerPaused(route.account_id)) {
         state = "skipped";
         return;
@@ -3960,6 +4026,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         }
         const accepted = await appointmentReminders?.send({ channel, contact: consent.contact, clinicName: page.clinicName, date, job });
         if (accepted) state = "sent";
+        return;
+      }
+      if (await recentMessengerRestriction(route, job.page_id)) {
+        await recordMessengerDeliveryProblem(route, { pageId: job.page_id, senderId: job.sender_id,
+          deliveryKey: `scheduled:${job.event_key}:${job.revision}:${job.kind}`, bookingKey: job.event_key });
         return;
       }
       const pageToken = await getStoredPageToken?.(job.page_id, { ...route, selfService: true });
@@ -3998,12 +4069,16 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         state = "skipped";
         return;
       }
+      messengerSend = true;
       const result = await graph(job.page_id + "/messages", { pageToken }, {
         recipient: { id: job.sender_id }, messaging_type: "UPDATE", message
       });
       if (result.message_id) state = "sent";
     } catch (error) {
       if (job.kind === "confirmation" && metaExplicitlyRejected(error)) state = "rejected";
+      if (messengerSend) await recordMessengerDeliveryProblem(route, { pageId: job.page_id, senderId: job.sender_id,
+        deliveryKey: `scheduled:${job.event_key}:${job.revision}:${job.kind}`, bookingKey: job.event_key,
+        restricted: metaPageSendRestricted(error) });
       logger.warn("Messenger appointment delivery requires review", { status: state,
         httpStatus: error?.graphStatus ?? null, metaCode: error?.graphCode ?? null });
     } finally {
