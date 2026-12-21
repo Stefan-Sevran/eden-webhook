@@ -3642,8 +3642,17 @@ test("English, Tagalog and Cebuano acknowledgements stay read-only across the bo
           await say(acknowledgement);
           noWrite("Acknowledgement after a direct booking prompt");
 
-          await say("Can I book a skin consultation on Tuesday, December 29 at 2 PM Manila time? My name is Avery Consenttest.");
-          assert.match(latest(), /should I (?:book|send)|would you like me to (?:book|send)/i);
+          await say(feeQuestion);
+          assert.match(latest(), /24/);
+          await say(language === "Tagalog" ? "ok, thanks" : acknowledgement);
+          noWrite("Acknowledgement after a fee answer within the pending booking");
+          await say("Could you confirm the date and time before I approve the booking?");
+          assert.match(latest(), /Avery Consenttest.*(?:should I (?:go ahead and )?(?:book|send)|would you like me to (?:book|send))/is);
+          const recap = [...f.turns.values()].at(-1).draft;
+          assert.equal(recap.pendingAction, "review_booking_request");
+          assert.equal(recap.autoBookingOffered, automatic);
+          assert.match(recap.requestedTime, /December 29.*2(?::00)? PM/i);
+          noWrite("Recapping the booking does not approve it");
           const consent = await say(explicitConsent);
           const expected = automatic ? [0, 1] : [1, 0];
           assert.deepEqual(writes(), expected, JSON.stringify(f.sends.map(row => row.message.text)));

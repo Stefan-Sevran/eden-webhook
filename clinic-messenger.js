@@ -75,6 +75,7 @@ const staffSendQuestion = /\b(?:would you like me to send (?:it|(?:this|the|that
 const explicitStaffSendConsent = /^(?:(?:ye+s+|yeah|sure)[,\s]+)?(?:please[,\s]+)?send (?:it|(?:this|the|that|my) (?:booking )?request) to (?:the clinic(?: team)?|reception)(?: for confirmation)?(?:,? please)?[.!\s]*$/i;
 const localizedStaffSendQuestion = /(?:Ipapasa ko ba sa clinic (?:ang request mo|para makumpirma)|Ipadala nako sa clinic (?:ang imong hangyo|para ma-confirm))\?$/i;
 const directBookingApprovalPrompt = /(?:would you like me to book (?:that time if it[’']s available|your first available choice)|should i (?:go ahead and )?book that time(?: if it[’']s available)?|should i send that request to the clinic|want me to ask the clinic to confirm that time|ipadala nako sa clinic para ma-confirm|ipapasa ko ba sa clinic para makumpirma|i-book ko ba ang oras na iyon kung bakante pa|itutuloy ko na ba ang pag-book sa oras na iyon|i-book nako ang oras kung bakante pa|ipadayon nako ang pag-book sa maong oras|ipapasa ko ba sa clinic ang request mo|ipa-check ko ba sa clinic ang oras na iyon|ipadala nako sa clinic ang imong hangyo|ipa-check nako sa clinic ang maong oras)\?\s*$|(?:tubag og oo aron ma-book ang unang bakanteng oras sa imong mga pili|mag-reply ng oo para ma-book ang unang bakanteng oras sa mga pinili mo)\.\s*$/i;
+const asksBookingRecap = /^(?:(?:can|could|would) you (?:please )?)?(?:confirm|repeat|restate|remind me of|double[- ]check) (?:the |my )?(?:booking details|appointment details|(?:appointment )?date and time)(?: before i (?:approve(?: the booking)?|confirm|book))?[.!?\s]*$/i;
 const politeTagalogApproval = /^sige[ ,]+po[.!\s]*$/i;
 const politeCebuanoApproval = /^oo[ ,]+palihog[.!\s]*$/i;
 const briefAcknowledgement = /^k[.!\s]*$/i;
@@ -1530,7 +1531,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       service: submitted?.details.service || "", requestedTime: "", patientName: submitted?.details.patientName };
   }
 
-  function reviewRequest(request, patientName, language, timeZone) {
+  function reviewRequest(request, patientName, language, timeZone, recap = false) {
     const backup = request.backupRequestedTime;
     const automatic = request.autoBookingOffered === true;
     const displayService = request.service.replace(/^\p{L}/u, initial => initial.toUpperCase());
@@ -1542,7 +1543,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     const summary = displayService + " · " + displayTime + " · " + patientName + ".";
     const next = automatic ? (backup ? "Would you like me to book your first available choice?" : autoBookingPrompts[0]) :
       "Would you like me to send it to the clinic for confirmation?";
-    const english = backup
+    const backupRecap = backup && localizedChoice(language, " Backup: ", " Backup na oras: ", " Laing oras: ") + backup + ".";
+    const english = recap
+      ? summary + (backupRecap || "") + " " + next
+      : backup
       ? "I’ve added " + backup + " as your backup. " + next
       : (request.checkAvailability && !automatic
         ? "I can ask the clinic to check " + request.requestedTime + " for " +
@@ -1551,10 +1555,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         : summary + " " + next);
     const replies = {
       en: english,
-      ceb: (backup ? "Nadugang na ang backup nimo: " + backup + "." : summary) +
+      ceb: (recap ? summary + (backupRecap || "") : backup ? "Nadugang na ang backup nimo: " + backup + "." : summary) +
         (automatic ? " Tubag og Oo aron ma-book ang unang bakanteng oras sa imong mga pili."
           : " Ipadala nako sa clinic para ma-confirm?"),
-      tl: (backup ? "Nadagdag na ang backup mo: " + backup + "." : summary) +
+      tl: (recap ? summary + (backupRecap || "") : backup ? "Nadagdag na ang backup mo: " + backup + "." : summary) +
         (automatic ? " Mag-reply ng Oo para ma-book ang unang bakanteng oras sa mga pinili mo."
           : " Ipapasa ko ba sa clinic para makumpirma?")
     };
@@ -2137,6 +2141,15 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     let confirmedReview = false;
     if (needsReview && previous?.pendingAction === "review_booking_request") {
       const messages = bookingMessages[previous.replyLanguage];
+      if (asksBookingRecap.test(message)) {
+        if (previous.awaitingTimeChoice) {
+          return { ...previous, reply: localizedChoice(language,
+            `The original time is ${previous.requestedTime}. Should I keep it or use a different time?`,
+            `Ang orihinal na oras ay ${previous.requestedTime}. Panatilihin ba ito o palitan?`,
+            `Ang orihinal nga oras kay ${previous.requestedTime}. Ipadayon ba kini o usbon?`) };
+        }
+        return reviewRequest(previous, previous.patientName, language, timeZone, true);
+      }
       if (previous.awaitingTimeChoice && /^(?:keep (?:it|that time|the original time)|(?:the )?original time (?:works|is fine))(?:,? please)?[.!\s]*$/i.test(message)) {
         const { awaitingTimeChoice, ...retained } = previous;
         return reviewRequest(retained, retained.patientName, retained.replyLanguage, timeZone);
