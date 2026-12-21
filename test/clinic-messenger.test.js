@@ -286,6 +286,51 @@ test("questions-only keeps mixed-language FAQs and staff replies separate from b
   }
 });
 
+test("Isla separates Saturday opening hours from slot questions in English, Tagalog and Cebuano", async t => {
+  const original = clock.now;
+  for (const [language, hoursQuestion, slotQuestion, hoursReply, slotReply] of [
+    ["English", "What time does the clinic open on Saturdays?", "Do you have a slot on Saturday at 11?",
+      /Clinic hours: Monday to Saturday, 10:00 AM to 6:00 PM/, /What would you like to come in for/],
+    ["Tagalog", "Anong oras po nagbubukas ang clinic tuwing Sabado?", "May slot po ba sa Sabado ng 11 AM?",
+      /Oras ng clinic: Lunes hanggang Sabado, 10:00 AM hanggang 6:00 PM/, /Anong serbisyo/],
+    ["Cebuano", "Unsang orasa mag-abli ang clinic sa Sabado?", "Naa bay slot sa Sabado sa alas onse sa buntag?",
+      /Oras sa clinic: Lunes hangtod Sabado, 10:00 AM hangtod 6:00 PM/, /Unsang serbisyo/]
+  ]) {
+    await t.test(language, async () => {
+      const f = fixture(null, null, () => ({ intent: "answer", bookingIntent: true, reply: "The clinic team confirms available times." }));
+      f.route.status = "connected";
+      f.route.location.timezone = "Asia/Manila";
+      f.route.location.messenger_facts = { bookingMode: "request", services: "Skin consultation: ₱800.",
+        hours: "Monday to Saturday, 10:00 AM to 6:00 PM Manila time. Closed Sunday." };
+      let reservations = 0;
+      f.ledger.messengerAutoBookingAvailable = async () => true;
+      f.ledger.reserveMessengerAutoBooking = async () => { reservations++; throw Error("Unexpected reservation"); };
+      const messenger = f.make({ automaticBooking: true, pages: new Map([[pageId, { ...page, selfService: true }]]) });
+      try {
+        clock.now = Date.parse("2026-12-21T04:00:00Z");
+        await messenger.processPayload(payload("hours-saturday", hoursQuestion, ++clock.now));
+        assert.match(f.sends.at(-1).message.text, hoursReply);
+        await messenger.processPayload(payload("slot-saturday", slotQuestion, ++clock.now));
+        assert.match(f.sends.at(-1).message.text, slotReply);
+        assert.doesNotMatch(f.sends.at(-1).message.text, /10:00 AM/);
+        const slotDraft = [...f.turns.values()].at(-1).draft;
+        assert.match(slotDraft.requestedDay, /Saturday, December 26/);
+        if (language === "English") {
+          assert.equal(slotDraft.requestedClock, "");
+          assert.equal(slotDraft.clockToConfirm, "11:00");
+        } else {
+          assert.match(slotDraft.requestedClock, /^11(?::00)? AM$/);
+        }
+        await messenger.processPayload(payload("slot-acknowledged", "k", ++clock.now));
+        assert.equal(f.cases.size, 0);
+        assert.equal(reservations, 0);
+      } finally {
+        clock.now = original;
+      }
+    });
+  }
+});
+
 test("a signed Messenger setup test becomes one sample only after Meta accepts the reply", async () => {
   const recognize = text => text === "EDEN SETUP TEST signed" ? "setup-one" : null;
   const f = fixture(null, recognize);
