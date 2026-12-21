@@ -3591,6 +3591,82 @@ test("Isla uses Tagalog consent only after a direct booking prompt", async () =>
   }
 });
 
+test("English, Tagalog and Cebuano acknowledgements stay read-only across the booking lifecycle", async t => {
+  const originalTime = clock.now;
+  try {
+    for (const [language, feeQuestion, acknowledgement, explicitConsent] of [
+      ["English", "Is there a cancellation fee?", "Thanks.", "Yes, please."],
+      ["Tagalog", "May fee po ba kung mag-cancel ako?", "Sige po, salamat.", "Sige po."],
+      ["Cebuano", "Naa bay bayad kung mag-cancel ko?", "Sige, salamat.", "Oo, palihog."]
+    ]) {
+      for (const automatic of [false, true]) {
+        await t.test(language + (automatic ? " automatic booking" : " staff-confirmed request"), async () => {
+          const f = fixture(null, null, () => ({ intent: "answer", reply: "What else can I help with?", replyLanguage: "en" }));
+          f.route.status = "connected";
+          f.route.location.timezone = "Asia/Manila";
+          f.route.location.messenger_facts = { services: "Skin consultation: ₱800.", bookingMode: "requests",
+            hours: "Daily 10:00 AM to 6:00 PM.",
+            bookingRules: "Cancellation policy: Give at least 24 hours’ notice to cancel. No cancellation fee." };
+          const reservations = [];
+          f.ledger.messengerAutoBookingAvailable = async () => automatic;
+          f.ledger.reserveMessengerAutoBooking = async (_route, key, _turn, details, primary) => {
+            reservations.push({ details, primary });
+            return { status: "booked", starts_at: "2026-12-29T06:00:00Z", timezone: "Asia/Manila",
+              reference: key.slice(0, 12), version: clock.now };
+          };
+          f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+          const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+          const messenger = f.make({ automaticBooking: automatic, freshTestThread,
+            pages: new Map([[pageId, { ...page, selfService: true }]]) });
+          clock.now = Date.parse("2026-12-21T04:00:00Z");
+          let index = 0;
+          const say = async message => {
+            const event = payload("multilingual-consent-" + index++, message, ++clock.now);
+            await messenger.processPayload(event);
+            return event;
+          };
+          const latest = () => f.sends.at(-1).message.text;
+          const writes = () => [f.cases.size, reservations.length];
+          const noWrite = context => assert.deepEqual(writes(), [0, 0], context);
+
+          await say(feeQuestion);
+          assert.match(latest(), /24/);
+          await say(acknowledgement);
+          assert.match(latest(), /welcome|anuman|sapayan/i);
+          noWrite("Acknowledgement after a fee answer");
+          await say(explicitConsent);
+          noWrite("Even an affirmative without a booking proposal cannot book a visit");
+
+          await say("Can I book a skin consultation on Tuesday, December 29 at 2 PM Manila time? My name is Avery Consenttest.");
+          assert.match(latest(), /Avery Consenttest.*(?:book|send|confirm)/is);
+          await say(acknowledgement);
+          noWrite("Acknowledgement after a direct booking prompt");
+
+          await say("Can I book a skin consultation on Tuesday, December 29 at 2 PM Manila time? My name is Avery Consenttest.");
+          assert.match(latest(), /should I (?:book|send)|would you like me to (?:book|send)/i);
+          const consent = await say(explicitConsent);
+          const expected = automatic ? [0, 1] : [1, 0];
+          assert.deepEqual(writes(), expected, JSON.stringify(f.sends.map(row => row.message.text)));
+          await messenger.processPayload(consent);
+          await say(explicitConsent);
+          assert.deepEqual(writes(), expected, "Delivery replay and a new message repeating consent cannot duplicate the booking");
+          await say(acknowledgement);
+          assert.deepEqual(writes(), expected, "Acknowledgement after booking or staff submission");
+          assert.match(latest(), /welcome|anuman|sapayan/i);
+          if (automatic) assert.equal(reservations[0].primary, "2026-12-29T14:00:00");
+          else {
+            const [request] = f.cases.values();
+            assert.equal(request.kind, "booking.requested");
+            assert.match(request.details.requestedTime, /December 29.*2(?::00)? PM/i);
+          }
+        });
+      }
+    }
+  } finally {
+    clock.now = originalTime;
+  }
+});
+
 test("Isla understands spoken Tagalog and Cebuano appointment times before asking for consent", async () => {
   const examples = [
     ["Pwede po ba akong mag-book ng skin consultation sa Lunes, January 4, 2027, alas dos ng hapon? Mira Localtest ang pangalan ko.",
