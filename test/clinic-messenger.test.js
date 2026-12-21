@@ -3634,10 +3634,10 @@ test("Isla uses Tagalog consent only after a direct booking prompt", async () =>
 test("English, Tagalog and Cebuano acknowledgements stay read-only across the booking lifecycle", async t => {
   const originalTime = clock.now;
   try {
-    for (const [language, feeQuestion, acknowledgement, explicitConsent] of [
-      ["English", "Is there a cancellation fee?", "Thanks.", "Yes, please."],
-      ["Tagalog", "May fee po ba kung mag-cancel ako?", "Sige po, salamat.", "Sige po."],
-      ["Cebuano", "Naa bay bayad kung mag-cancel ko?", "Sige, salamat.", "Oo, palihog."]
+    for (const [language, feeQuestion, acknowledgement, explicitConsent, reminderCommand, reminderAcknowledgement] of [
+      ["English", "Is there a cancellation fee?", "Thanks.", "Yes, please.", "Email reminders", /Email reminders are on/],
+      ["Tagalog", "May fee po ba kung mag-cancel ako?", "Sige po, salamat.", "Sige po.", "Paalala sa email", /May paalala ka/],
+      ["Cebuano", "Naa bay bayad kung mag-cancel ko?", "Sige, salamat.", "Oo, palihog.", "Pahinumdom sa email", /Makadawat ka og pahinumdom/]
     ]) {
       for (const automatic of [false, true]) {
         await t.test(language + (automatic ? " automatic booking" : " staff-confirmed request"), async () => {
@@ -3655,8 +3655,10 @@ test("English, Tagalog and Cebuano acknowledgements stay read-only across the bo
               reference: key.slice(0, 12), version: clock.now };
           };
           f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+          const reminderOptIns = [];
+          f.ledger.setAppointmentReminder = async (...args) => { reminderOptIns.push(args); return true; };
           const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
-          const messenger = f.make({ automaticBooking: automatic, freshTestThread,
+          const messenger = f.make({ automaticBooking: automatic, freshTestThread, appointmentReminders: { channels: ["email"] },
             pages: new Map([[pageId, { ...page, selfService: true }]]) });
           clock.now = Date.parse("2026-12-21T04:00:00Z");
           let index = 0;
@@ -3696,6 +3698,8 @@ test("English, Tagalog and Cebuano acknowledgements stay read-only across the bo
           const consent = await say(explicitConsent);
           const expected = automatic ? [0, 1] : [1, 0];
           assert.deepEqual(writes(), expected, JSON.stringify(f.sends.map(row => row.message.text)));
+          assert.ok(latest().includes(`“${reminderCommand}: you@example.com”`), latest());
+          assert.deepEqual(reminderOptIns, [], "Booking approval alone does not opt in to emails");
           await messenger.processPayload(consent);
           await say(explicitConsent);
           assert.deepEqual(writes(), expected, "Delivery replay and a new message repeating consent cannot duplicate the booking");
@@ -3707,6 +3711,10 @@ test("English, Tagalog and Cebuano acknowledgements stay read-only across the bo
             const [request] = f.cases.values();
             assert.equal(request.kind, "booking.requested");
             assert.match(request.details.requestedTime, /December 29.*2(?::00)? PM/i);
+            await say(`${reminderCommand}: avery@example.test`);
+            assert.match(latest(), reminderAcknowledgement);
+            assert.deepEqual(reminderOptIns.map(args => args.slice(3, 6)), [[request.event_key, "email", "avery@example.test"]]);
+            assert.deepEqual(writes(), expected, "Opting in does not create a second booking");
           }
         });
       }
