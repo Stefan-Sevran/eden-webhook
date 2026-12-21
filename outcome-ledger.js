@@ -28,6 +28,7 @@ function parseAlertEmails(raw) {
 function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSetup = false, fetchImpl = fetch }) {
   const enabled = Boolean(url && key);
   const base = enabled ? `${url.replace(/\/$/, "")}/rest/v1` : "";
+  const islaStaging = process.env.RENDER_SERVICE_NAME === "eden-webhook-staging";
 
   async function database(path, options = {}, calendarConflicts = false) {
     const response = await fetchImpl(`${base}/${path}`, {
@@ -740,6 +741,14 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     let failed = 0;
     for (const row of rows) {
       try {
+        const workspaceUrl = new URL(islaStaging
+          ? "https://codex-harborlight-visit-foll.clinicnet-web.pages.dev/clinic/"
+          : "https://clinicnet.live/clinic/");
+        if (islaStaging && row.account_id && row.location_id) {
+          workspaceUrl.search = new URLSearchParams({
+            view: "daily", account: row.account_id, location: row.location_id
+          }).toString();
+        }
         // The body is stable across retries, as required by Resend's idempotency key.
         const email = {
           from: fromEmail,
@@ -747,7 +756,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
           subject: row.account_id ? "New activity in your Eden Clinic Workspace" :
             `Eden: ${row.kind.replaceAll(".", " ")} - ${row.clinic_id}`,
           text: row.account_id
-            ? "There is new activity for your clinic. Sign in to view it: https://clinicnet.live/clinic/"
+            ? `There is new activity for your clinic. Sign in to view it: ${workspaceUrl.href}`
             : [
             row.summary,
             `Clinic: ${row.clinic_id}`,
