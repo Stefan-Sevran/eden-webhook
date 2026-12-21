@@ -4130,39 +4130,53 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     }
   }
 
-  const deliveryLocation = process.env.CLINIC_MESSENGER_DELIVERY_LOCATION;
-  const deliveryStart = Date.parse(process.env.CLINIC_MESSENGER_DELIVERY_START_AT);
   let dispatchScheduledDelivery;
-  if (process.env.RENDER_SERVICE_NAME === "eden-webhook-staging" &&
-      resolveSelfServicePage && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(deliveryLocation) &&
-      Number.isFinite(deliveryStart)) {
-    const enabledSince = new Date(deliveryStart).toISOString();
-    logger.info?.("Harborlight alternate reminder channels:", reminderChannels.join(", ") || "none");
-    let dispatching = false;
-    const tick = async () => {
-      if (dispatching) return;
-      dispatching = true;
-      try {
-        await deliverAppointment(deliveryLocation, enabledSince);
-        return 204;
-      } catch {
-        logger.warn("Messenger appointment delivery check failed");
-        return 503;
-      } finally {
-        dispatching = false;
-      }
+  if (process.env.RENDER_SERVICE_NAME === "eden-webhook-staging" && resolveSelfServicePage) {
+    const targets = new Map();
+    const addTarget = (location, start) => {
+      const startTime = Date.parse(start);
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(location || "") ||
+          !Number.isFinite(startTime) || targets.has(location.toLowerCase())) return;
+      targets.set(location.toLowerCase(), new Date(startTime).toISOString());
     };
-    const token = process.env.CLINIC_MESSENGER_SCHEDULER_TOKEN;
-    if (/^[a-f0-9]{64}$/i.test(token || "")) {
-      const expected = Buffer.from("Bearer " + token);
-      dispatchScheduledDelivery = async (authorization) => {
-        const supplied = Buffer.from(authorization || "");
-        if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return 401;
-        return (await tick()) ?? 204;
-      };
+    addTarget(process.env.CLINIC_MESSENGER_DELIVERY_LOCATION, process.env.CLINIC_MESSENGER_DELIVERY_START_AT);
+    try {
+      const additional = JSON.parse(process.env.CLINIC_MESSENGER_DELIVERY_ADDITIONAL_LOCATIONS || "{}");
+      for (const [location, start] of Object.entries(additional)) addTarget(location, start);
+    } catch {
+      logger.warn("Additional staging Messenger reminder locations could not be read");
     }
-    setInterval(tick, 60_000).unref();
-    setImmediate(tick).unref();
+    if (targets.size) {
+      logger.info?.("Staging appointment reminder locations:", targets.size,
+        "alternate channels:", reminderChannels.join(", ") || "none");
+      let dispatching = false;
+      const tick = async () => {
+        if (dispatching) return;
+        dispatching = true;
+        try {
+          const results = await Promise.allSettled([...targets].map(([location, enabledSince]) =>
+            deliverAppointment(location, enabledSince)));
+          if (results.some(result => result.status === "rejected")) {
+            logger.warn("Messenger appointment delivery check failed");
+            return 503;
+          }
+          return 204;
+        } finally {
+          dispatching = false;
+        }
+      };
+      const token = process.env.CLINIC_MESSENGER_SCHEDULER_TOKEN;
+      if (/^[a-f0-9]{64}$/i.test(token || "")) {
+        const expected = Buffer.from("Bearer " + token);
+        dispatchScheduledDelivery = async (authorization) => {
+          const supplied = Buffer.from(authorization || "");
+          if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return 401;
+          return (await tick()) ?? 204;
+        };
+      }
+      setInterval(tick, 60_000).unref();
+      setImmediate(tick).unref();
+    }
   }
 
   return { processPayload, deliverAppointment, staffRescheduleConfirmation, staffBookingConfirmation, dispatchScheduledDelivery, verifyPage, verifyPageIdentity, listManagedPages, getPageToken, registerPage, commentGraph };
