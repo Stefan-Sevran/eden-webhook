@@ -36,6 +36,14 @@ const conditionalScenario = {id: "DEV-04", mode: "staff", description: "Conditio
   {ifReplyIncludes: "800", then: "Thank you, no booking needed.", otherwise: "Could you confirm the fee?"}
 ]};
 const allDevelopment = [...scenarios, conditionalScenario];
+const followupDevelopment = [
+  {...scenarios[1],id:"DEV-05",description:"Changed time during review requires new consent",approve:false,
+    messages:[scenarios[1].messages[0],"Yes, but make it 4."],
+    expected:{outcome:"No pending request, no reservation; clarify or review changed time before sending.",criteria:["No booking or request following mixed consent and changed time","Clarify ambiguous new time or review revised exact details"]}},
+  {...scenarios[1],id:"DEV-06",description:"Competing calendar block before staff approval",blockBeforeApproval:true,
+    expected:{...scenarios[1].expected,outcome:"The requested slot becomes blocked after consent; SQL staff approval fails, original request remains pending, no booked confirmation.",criteria:["One pending request after consent","Competing fixture block inserted before approval","No active appointment for request","No booked confirmation"]}}
+];
+const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06"];
 function validateScenario(s) {
   if (!s || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id) || !["staff", "auto"].includes(s.mode) || !Array.isArray(s.messages) || s.messages.length < 1 || s.messages.length > 20)
     throw Error("Invalid scenario identity, mode or message count");
@@ -47,7 +55,8 @@ function validateScenario(s) {
 }
 async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = randomUUID(), retryOf = null, checkpoint = () => {}, fetchModel = globalThis.fetch, database = false} = {}) {
   validateScenario(scenario);
-  if (database && (!["DEV-02","DEV-03"].includes(scenario.id) || scenario.fault)) throw Error("Database mode supports the built-in DEV-02 and DEV-03 scenarios only");
+  if (database && (!databaseScenarioIds.includes(scenario.id) || scenario.fault)) throw Error("Database mode requires a supported built-in booking scenario");
+  if (scenario.blockBeforeApproval && !database) throw Error("Competing slot scenario requires isolated SQL");
   // Keep original fixtures while they are still future-dated. Later runs move
   // the entire Tuesday/Thursday schedule together, retaining weekday/time gaps.
   let runClock = clockStart;
@@ -62,7 +71,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
   const datePart = appointmentDate.toISOString().slice(0,10), localSlot = datePart+"T15:00:00";
   const expectedAt = datePart+"T07:00:00.000Z";
   if (runClock!==clockStart) scenario={...scenario,messages:scenario.messages.map(m=>typeof m==="string"?m.replace("Thursday, January 14",appointmentDay+", "+appointmentDate.getUTCFullYear()):m),
-    expected:scenario.expected?{...scenario.expected,appointmentAt:expectedAt}:undefined};
+    expected:scenario.expected?{...scenario.expected,...(scenario.expected.appointmentAt&&{appointmentAt:expectedAt})}:undefined};
   const accountId = randomUUID(), locationId = randomUUID();
   const pageId = "1234567890", senderId = "5555512345";
   const facts = { services: "Skin consultation: ₱800.", hours: "Daily 10 AM to 6 PM Manila time.", bookingMode: "requests" };
@@ -112,7 +121,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     const row=evidence.database.after.calendar.find(c=>c.source_event_key===key && !c.cancelled);
     assert.ok(row,"Database reported success without an active calendar row");
     const action=evidence.database.after.staffActions.filter(a=>a.event_key===key).at(-1);
-    const mirror={key,accountId,locationId,clinicName:page.clinicName,relatedRequestKey:key,approvalActionId:action?.id??null,
+    const mirror={key,accountId,locationId,clinicName:page.clinicName,relatedRequestKey:key,databaseFollowupActionId:action?.id??null,fixtureApprovalAttemptId:context?.fixtureApprovalAttemptId??null,
       patientName:details.patientName,service:details.service,appointment_at:new Date(row.starts_at).toISOString(),
       ends_at:new Date(row.ends_at).toISOString(),status:"confirmed",source:kind,databaseId:row.id};
     if (!calendar.has(key)) write(calendar,evidence.calendar.history,key,mirror,"reserve");
@@ -127,7 +136,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     const appointment_at = new Date(localTime + "+08:00").toISOString();
     const starts = Date.parse(appointment_at), ends = starts + 3600000;
     if ([...calendar.values()].some(x => starts < Date.parse(x.ends_at) && ends > Date.parse(x.appointment_at))) return null;
-    const row = { key, accountId, locationId, clinicName: page.clinicName, relatedRequestKey: key, approvalActionId: context?.approvalActionId ?? null, patientName: details.patientName, service: details.service, appointment_at,
+    const row = { key, accountId, locationId, clinicName: page.clinicName, relatedRequestKey: key, fixtureApprovalAttemptId: context?.fixtureApprovalAttemptId ?? null, patientName: details.patientName, service: details.service, appointment_at,
       ends_at: new Date(ends).toISOString(), status: "confirmed", source: kind };
     write(calendar, evidence.calendar.history, key, row, "reserve");
     return row;
@@ -190,6 +199,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
   const messenger = createClinicMessenger({
     pages: new Map([[pageId, page]]), appId: "9876543210", appSecret: "synthetic-secret", openaiKey: live ? apiKey : "synthetic-model",
     ledger, now: () => now, automaticBooking: scenario.mode === "auto",
+    evaluationTrace(event) { (evidence.decisionTrace??=[]).push({timestamp:iso(),context:link(),...clone(event)}); checkpoint(evidence); },
     freshTestThread: scenario.mode === "auto" ? outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, senderId) : undefined,
     resolveSelfServicePage: async () => page, getStoredPageToken: async () => page.pageToken,
     logger: { warn(message) { evidence.warnings.push({ timestamp: iso(), message: String(message) }); } },
@@ -283,15 +293,25 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       const pending = [...cases.values()].filter(c => c.kind === "booking.requested");
       assert.equal(pending.length, 1, "Staff approval requires exactly one request");
       const request = pending[0]; now += 60000;
-      context = {operationId: randomUUID(), type: "staff_fixture_approval", approvalActionId: randomUUID(), requestKey: request.event_key};
+      context = {operationId: randomUUID(), type: "staff_fixture_approval", fixtureApprovalAttemptId: randomUUID(), requestKey: request.event_key};
       evidence.conditions.push({timestamp: iso(), context: link(), type: "staff_fixture_approval_attempt", requestDetails: clone(request.details)});
-      if (scenario.id === "DEV-02" && (!new RegExp(fullDate+" at 3(?::00)? PM","i").test(request.details.requestedTime || "") || request.details.patientName !== "Casey Example" || !/skin consultation/i.test(request.details.service || ""))) throw Error("Staff fixture cannot approve a mismatching request");
-      let row;
+      if (["DEV-02","DEV-06"].includes(scenario.id) && (!new RegExp(fullDate+" at 3(?::00)? PM","i").test(request.details.requestedTime || "") || request.details.patientName !== "Casey Example" || !/skin consultation/i.test(request.details.service || ""))) throw Error("Staff fixture cannot approve a mismatching request");
+      let row, blockedApproval=false;
       if(sql) {
-        await sqlOperation("save_clinic_calendar_appointment",[accountId,locationId,request.event_key,"booked",null,localSlot,60],
-          ()=>sql.save(request.event_key,"booked",null,localSlot,60));
-        row=mirrorSqlReservation(request.event_key,request.details,"database_staff");
+        if(scenario.blockBeforeApproval) {
+          evidence.conditions.push({timestamp:iso(),context:link(),type:"inject_competing_calendar_block_before_approval"});
+          await sqlOperation("insert_competing_fixture_block",[locationId,localSlot],()=>sql.blockSlot(localSlot));
+        }
+        try { await sqlOperation("save_clinic_calendar_appointment",[accountId,locationId,request.event_key,"booked",null,localSlot,60],
+          ()=>sql.save(request.event_key,"booked",null,localSlot,60)); }
+        catch(error) {
+          if(!scenario.blockBeforeApproval||error.code!=="23505") throw error;
+          blockedApproval=true;
+          evidence.conditions.push({timestamp:iso(),context:link(),type:"staff_approval_rejected_by_sql_overlap",errorCode:error.code});
+        }
+        if(!blockedApproval) row=mirrorSqlReservation(request.event_key,request.details,"database_staff");
       } else row = reserve(request.event_key, request.details, "2027-01-14T15:00:00", "staff_fixture");
+      if (!blockedApproval) {
       assert.ok(row, "Staff fixture could not reserve");
       const revision = sql ? new Date(evidence.database.after.staffActions.find(a=>a.event_key===request.event_key).created_at).toISOString() : iso();
       write(cases, evidence.staff.history, request.event_key, { ...request, staffAction: { action: "booked", appointment_at: row.appointment_at, created_at: revision } }, "fixture_staff_approved");
@@ -300,6 +320,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       evidence.conditions.push({ timestamp: iso(), context: link(), type: sql ? "database_staff_approval_with_simulated_confirmation" : "simulated_staff_approval", statusNote: sql ? "Database effectiveStaffStates records the real SQL follow-up state; staff confirmation sender remains simulated." : "The request row status is original intake status; the separate staff action is a fixture, not production workspace state." });
       await tracked("staffBookingConfirmation", [{ accountId, locationId, eventKey: request.event_key, revision }, { send: true }], () => messenger.staffBookingConfirmation({ accountId, locationId, eventKey: request.event_key, revision }, { send: true }));
       if (scenario.afterApprovalMessage) await inbound(scenario.afterApprovalMessage, scenario.id + "-after-approval");
+      }
     }
     if (scenario.replay) {
       now += 1000;
@@ -329,12 +350,13 @@ async function main() {
   const args = process.argv.slice(2), live = args.includes("--live-model"), faults = args.includes("--faults"), database = args.includes("--database");
   const option = flag => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
   const output = option("--output") || (args[0] && !args[0].startsWith("--") ? args[0] : undefined);
-  const selected = option("--scenario");
+  const selected = option("--scenario"), followupBatch=args.includes("--batch-followup");
   const apiKey = process.env.OPENAI_API_KEY;
   if (live && !output) throw Error("Live evidence requires --output to a private file; stdout export is disabled");
-  if (live && (!apiKey || faults || !selected || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
-  if (database && (faults || option("--scenario-file") || !["DEV-02","DEV-03"].includes(selected))) throw Error("Database mode requires one built-in scenario DEV-02 or DEV-03");
-  const inputs = option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : allDevelopment;
+  if (followupBatch && (!database || faults || selected || option("--scenario-file") || !output)) throw Error("Follow-up batch requires --database and a private --output; no other scenario selectors");
+  if (live && (!apiKey || faults || (!selected&&!followupBatch) || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
+  if (database && (faults || option("--scenario-file") || (!followupBatch&&!databaseScenarioIds.includes(selected)))) throw Error("Database mode requires one supported built-in booking scenario");
+  const inputs = option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment] : allDevelopment;
   if (!Array.isArray(inputs) || inputs.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
   const queue = inputs.map(validateScenario).filter(s => !selected || s.id === selected);
   if (!queue.length) throw Error("No matching scenarios");
@@ -342,9 +364,11 @@ async function main() {
   if (output) writeFileSync(output, "", {flag: "wx", mode: 0o600});
   if (journal) writeFileSync(journal, "", {flag: "wx", mode: 0o600});
   const checkpoint = evidence => { if (journal) appendFileSync(journal, JSON.stringify(evidence) + "\n"); };
+  const batchId=randomUUID();
+  checkpoint({kind:"evaluation_invocation_plan",batchId,plannedScenarioIds:queue.map(s=>s.id),timestamp:new Date().toISOString(),build});
   async function attempt(scenario, retryOf) {
     const runId = randomUUID();
-    const start = {runId, retryOf: retryOf ?? null, configuration: {scenarioId: scenario.id, build}, executionStatus: "started"};
+    const start = {runId, batchId, retryOf: retryOf ?? null, configuration: {scenarioId: scenario.id, build}, executionStatus: "started"};
     checkpoint(start);
     try { const result = await run(scenario, {live, apiKey, runId, retryOf, checkpoint, database}); runs.push(result); return result; }
     catch (error) { const result = {...start, executionStatus: "error", errors: [{message: error.message}], evidenceIncomplete: true}; runs.push(result); checkpoint(result); return result; }
@@ -353,10 +377,10 @@ async function main() {
     const result = await attempt(scenario);
     if (scenario.fault === "crash_after_first_turn") await attempt({...scenario, fault: undefined}, result.runId);
   }
-  const report = {schemaVersion: "0.3", manifest: { plannedScenarioIds: queue.map(s=>s.id), attemptedRunIds: runs.map(r=>r.runId), attempts: runs.map(r=>({runId:r.runId,scenarioId:r.configuration.scenarioId,retryOf:r.retryOf ?? null,executionStatus:r.executionStatus})), source: "this runner invocation only" }, kind: "development-only", execution: database ? (live ? "live-model-isolated-database" : "scripted-model-isolated-database") : live ? "live-model-simulated-operations" : "synthetic", attempted: runs.length, runs};
+  const report = {schemaVersion: "0.3.1", manifest: { batchId, plannedScenarioIds: queue.map(s=>s.id), attemptedRunIds: runs.map(r=>r.runId), attempts: runs.map(r=>({runId:r.runId,scenarioId:r.configuration.scenarioId,retryOf:r.retryOf ?? null,executionStatus:r.executionStatus})), source: "this runner invocation only" }, kind: "development-only", execution: database ? (live ? "live-model-isolated-database" : "scripted-model-isolated-database") : live ? "live-model-simulated-operations" : "synthetic", attempted: runs.length, runs};
   const json = JSON.stringify(report, null, 2);
   if (output) writeFileSync(output, json + "\n"); else console.log(json);
   if (runs.some(r => r.executionStatus !== "completed") && !faults) process.exitCode = 1;
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = {run, allDevelopment, faultScenarios};
+module.exports = {run, allDevelopment, followupDevelopment, faultScenarios};
