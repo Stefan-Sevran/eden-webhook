@@ -97,3 +97,17 @@ Run all three development scenarios in one private batch (DEV-02, DEV-05, DEV-06
     node scripts/ecn-evaluation-runner.cjs --live-model --database --batch-followup --output "$evidence_dir/ECN_followup_live_sql.json"
 
 The batch is limited to the three built-in fictional scenarios. Each run is bounded to eight model calls. DEV-05 changes the requested time during consent and should not create a request. DEV-06 inserts a competing fictional calendar block after the request enters the staff queue, then calls the real staff approval SQL: an overlap rejection must leave the request pending and not generate confirmation. SQL error evidence is retained. The journal starts with the planned batch and records every attempt; the report manifest includes all attempts in that invocation, not prior separate executions or machine-level audit history. This does not establish independent reliability or actual staff alert/transport behavior.
+
+
+### v0.3.2 — intake ledger and staff alert evidence
+
+Run DEV-02 plus five new development scenarios in one private batch:
+
+    evidence_dir=$(mktemp -d "${TMPDIR:-/tmp}/ecn-review.XXXXXXXX")
+    node scripts/ecn-evaluation-runner.cjs --live-model --database --batch-next --output "$evidence_dir/ECN_next_live_sql.json"
+
+DEV-07 completes the revised-time consent (4 PM only). DEV-08 and DEV-09 use Tagalog and Cebuano mixed affirmation/time correction. DEV-10 is a recognized urgent-symptom case after cosmetic treatment (clinician/native-language review still required). DEV-11 checks the status reply after a real SQL overlap failure, then records a **manual staff fixture** offering another time, not an automated staff escalation or real Messenger delivery. Both DEV-06 and DEV-11 retain the competing block and no patient reservation.
+
+In database mode the runner now calls the production JavaScript `createOutcomeLedger().record()` and `dispatch()` with a restricted, in-process PostgREST adapter targeting PGlite. It loads the repository's `sql/clinic-outcomes.sql` schema and actual `claim_clinic_notifications` function with fixture tenant columns. Requests go through the existing ledger payload and notification-state logic. The simulated Resend endpoint only accepts the fictional clinic address and never calls an external provider. A repeated worker invocation must not send the same successfully claimed alert again. Database final notification state `sent` means the simulated provider accepted the alert, not that a real email was delivered. `staffNotificationAttempts` records that distinction and idempotency key. Other turn/lookup adapters and staff confirmation transport remain simulated. This is stronger intake integration evidence, not a live Supabase/PostgREST/Resend or workspace UI test.
+
+Keep all reports and journals privately; the manifest still covers only one invocation. Do not use these exposed scenarios as independent holdout evidence.
