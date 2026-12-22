@@ -48,6 +48,8 @@ const datedAvailabilityQuestion = new RegExp(
   "(?: then)?(?: for |[?!.…]+\\s*)([a-z]+(?:[ \\-][a-z]+){0,5})[?!.\\s]*$", "i"
 );
 const deferring = /^(?:no thanks|not now|maybe later|just looking|just checking|i(?:['’]ll| will) think about it)[.!…\s]*$/i;
+const pauseBooking = /^(?:(?:maybe |a bit )?later+(?: lang)?|(?:i(?:['’]?ll| will)|let me) (?:check|ask|talk)(?: (?:with|w\/|to))? (?:my )?(?:partner|spouse|family)|balika?n(?: lang)? ko(?: (?:po|muna|po muna))?|balik(?: lang)? ko(?: (?:unya|later))?|mag[- ]?ask (?:sa ?ko|muna) (?:sa )?(?:akong |aking )?(?:partner|asawa|pamilya))[.!…\s]*$/i;
+const clinicLogisticsQuestion = /\b(?:clinic|address|location|located|parki?ng|directions|fees?|prices?)\b/i;
 const nextWeekWindow = /^any (day|morning|afternoon|evening) next week(?:\s*,?\s+(?:in the )?(morning|afternoon|evening))?[.!\s]*$/i;
 const asksAvailability = /\b(?:what|which) (?:dates?|days?|times?|slots?|appointments?)\b.{0,80}\b(?:available|open|free|have)\b/i;
 const asksAboutSlot = /\b(?:is (?:that|this|the) (?:slot|time) (?:available|open|free)|is (?:that|this) (?:available|open|free)|do you have (?:that|this) (?:slot|time))\b/i;
@@ -108,6 +110,9 @@ function reviewConsent(text, primaryClock, proposedBackup = false, service = "",
       localizedStaffSendQuestion.test(previousReply.trimEnd()) ||
       asksToSend;
   }
+  if (/^(?:sige po|oo,? palihog)[,\s]+(?:go ahead|please (?:book|send) it)[.!\s]*$/i.test(message)) {
+    return directBookingApprovalPrompt.test(previousReply) || asksToSend;
+  }
   if (/^(?:oo[,\s]+)?ipadala(?:\s+palihog)?[.!\s]*$/i.test(message)) {
     return localizedStaffSendQuestion.test(previousReply.trimEnd());
   }
@@ -146,12 +151,16 @@ function schedulingContext(previous) {
     service: previous.service, options: options?.map(option => option.label) || [] } : null;
 }
 
+// Normalize repeated letters for clarification only. Never use this form as consent.
+function shortSchedulingReply(message) {
+  return message.trim().toLowerCase().replace(/[.!?…]+$/, "").replace(/([a-z])\1+/g, "$1");
+}
+
 function interpretSchedulingReply(text, context, proposed, review) {
   if (!context) return null;
   const message = text.trim();
-  // Normalize repeated letters for clarification only. Never use this form as consent.
-  const shortReply = message.toLowerCase().replace(/[.!?…]+$/, "").replace(/([a-z])\1+/g, "$1");
-  if (/^(?:ko|huh|hm|what|sorry|ano po|unsa)$/.test(shortReply) ||
+  const shortReply = shortSchedulingReply(message);
+  if (/^(?:ko|huh|hm|(?:wait[, ]+)?what|sorry|ano po|unsa)$/.test(shortReply) ||
       (shortReply === "ok" && !plainOkay.test(message))) return { kind: "unclear" };
   if (briefAcknowledgement.test(message) || thanksAcknowledgment.test(message) || casualThanks.test(message)) return { kind: "acknowledge" };
   if (deferring.test(message) || declinesSuggestion.test(message)) return { kind: "decline" };
@@ -200,7 +209,8 @@ function interpretSchedulingReply(text, context, proposed, review) {
 const declinesSuggestion = /^(?:no+|nope+|nah+|no[ ,]*no+h*|not now|not that time|don['’]t send(?: it)?|hindi(?: po)?|['’]?di(?: po)?|dili|dli|ayaw|ไม่(?:ใช่|เอา)?(?:ครับ|ค่ะ)?)[.!…\s]*$/i;
 const ambiguousAgreement = /^(?:noh+|me\s+(?:2|too))[.!?\s]*$/i;
 const thanksAcknowledgment = /^(?:(?:ok(?:ay)?|alright|got it|sige(?: po)?|epic|great|awesome|perfect|amazing)[,!.\s]+)?(?:thanks(?: so much)?|thank you(?: very much)?|salamat)(?: po)?[.!…\s]*$/i;
-const casualThanks = /^(?:ok(?:ay)?[ ,.!]+)?tha{2,}nks[.!\s]*$/i;
+const casualThanks = /^(?:(?:o+k+(?:ay)?|sige(?: po)?)[ ,.!]+)?(?:thx|tnx|tha+n(?:ks|x)|salama*t(?: po| kaayo)?)[.!…\s]*$/i;
+const localPriceQuestion = /^(?:(?:mag+kano|pila)\s+(?:(?:po|ba)\s+)*(?:ang|yung|ng|sa|ni)\s+|mahal\s+ba\s+(?:po\s+)?(?:ang|yung)\s+)([^?!.\n]+?)[?.!]*$/i;
 const casualReaction = /^(?:lol+|haha(?:ha)*|hehe(?:he)*)[.!\s]*$/i;
 const statedDay = new RegExp("^" + statedEarlier + "(" + dayPattern + ")[.!?\\s]*$", "i");
 const statedClock = new RegExp("^" + statedEarlier + "(?:at\\s+)?(" + clockPattern +
@@ -248,6 +258,7 @@ const replyLocales = { en: "en-US", tl: "fil-PH", ceb: "ceb-PH" };
 const languageNames = { en: "English", tl: "Tagalog", ceb: "Cebuano" };
 
 function visitorLanguage(text) {
+  if (shortSchedulingReply(text) === "unsa") return "ceb";
   const clauses = text.trim().split(/(?<=[.!?])\s+|\n+/).reverse();
   for (const clause of clauses) {
     const words = clause.replace(/^(?:hi|hello|hey)[,!\s]+/i, "");
@@ -1183,7 +1194,8 @@ function mentionsService(text, service) {
 }
 
 function savedPriceReply(message, facts) {
-  const question = /^how much (?:for|is) (?:a |an |the )?([^?!.\n]+?)(?: if (?:i|we) come (.+?))?[?.!]*$/i.exec(message);
+  const question = /^how much (?:for|is) (?:a |an |the )?([^?!.\n]+?)(?: if (?:i|we) come (.+?))?[?.!]*$/i.exec(message) ||
+    localPriceQuestion.exec(message);
   if (!question || typeof facts?.services !== "string") return "";
   const [, subject, when] = question;
   if (when && ![...when.matchAll(completePreference)].some(([slot]) => slot === when)) return "";
@@ -1654,7 +1666,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if (followingBooking || directBookingRequest.test(message) || informationOnlyAppointment.test(message) ||
           shortAvailabilityQuestion.test(message)) return bookingPhoneReferral(facts, language);
     }
-    if (needsReview && casualThanks.test(message)) {
+    if (needsReview && casualThanks.test(message) && !thanksAcknowledgment.test(message)) {
       return { ...previous, intent: "answer", replyLanguage: language,
         reply: localizedChoice(language, "You’re welcome!", "Walang anuman!", "Walay sapayan!") };
     }
@@ -1765,12 +1777,13 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     }
     const onlyAsking = browsingOnly.test(message);
     const visitPreference = needsReview && !submitted && !onlyAsking ? statedVisitPreference(message) : null;
-    const serviceQuestion = priceQuestion.test(message) || serviceCheck.test(message) ||
+    const serviceQuestion = priceQuestion.test(message) || localPriceQuestion.test(message) || serviceCheck.test(message) ||
       (!directBookingRequest.test(message) &&
         (asksPrice.test(message) || (asksServiceDetails.test(message) && !clockMention.test(message))));
     if (needsReview && serviceQuestion && !requestsPerson.test(message)) {
       const priceReply = savedPriceReply(message, facts);
       if (priceReply) return { ...previous, intent: "answer", reply: priceReply, askedServiceDetails: true,
+        ...(previous?.pendingAction === "review_booking_request" && { pendingAction: "resume_booking_review" }),
         ...(visitPreference && { ...bookingPreference({}, text, previous, timeZone, received, true, visitPreference), bookingActive: true }) };
     }
     if (onlyAsking && !directBookingRequest.test(message)) {
@@ -2001,7 +2014,11 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           : clarification.reply };
       }
       if (pendingClock && previous.requestedDay) {
-        return proposeClock(previous, pendingClock, previous.requestedDay, true);
+        const clarification = proposeClock(previous, pendingClock, previous.requestedDay, true);
+        return { ...clarification, reply: localizedChoice(language,
+          `Which time should I use for ${previous.requestedDay}, ${pendingClock} AM or ${pendingClock} PM?`,
+          `Aling oras ang gagamitin ko sa ${previous.requestedDay}, ${pendingClock} AM o ${pendingClock} PM?`,
+          `Unsang orasa ang gamiton nako sa ${previous.requestedDay}, ${pendingClock} AM o ${pendingClock} PM?`) };
       }
     }
     const finalizeIntake = async (request, language) => {
@@ -2066,6 +2083,22 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { ...draft, intent: "answer", pendingAction: "booking_patient_name", replyLanguage: language,
         reply: acknowledgment + question };
     };
+    const reviewingBooking = ["review_booking_request", "resume_booking_review"].includes(previous?.pendingAction);
+    if (needsReview && reviewingBooking && pauseBooking.test(message)) {
+      const pauseLanguage = detectedLanguage || (/\b(?:unya|akong|sako)\b/i.test(message) ? "ceb" : language);
+      return { ...previous, intent: "answer", pendingAction: "resume_booking_review", replyLanguage: pauseLanguage,
+        reply: localizedChoice(pauseLanguage, "No rush. We can pick up here when you’re ready.",
+          "Walang problema. Ituloy natin kapag handa ka na.", "Walay problema. Ipadayon nato kung andam na ka.") };
+    }
+    if (needsReview && previous?.pendingAction === "resume_booking_review") {
+      const prompt = reviewRequest(previous, previous.patientName, language, timeZone);
+      if (asksBookingRecap.test(message) || reviewConsent(message, previous.requestedClock, false, previous.service, prompt.reply)) {
+        return finalizeIntake(previous, language);
+      }
+      if (declinesSuggestion.test(message) || deferring.test(message)) {
+        return { ...previous, intent: "answer", replyLanguage: language };
+      }
+    }
     if (needsReview && !serviceQuestion && !requestsPerson.test(message)) {
       if (!previous?.bookingActive && !submitted && /^(?:book|make an appointment)[.!\s]*$/i.test(message)) {
         return { intent: "answer", bookingActive: true, pendingAction: "choose_booking_service",
@@ -2951,6 +2984,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       if (englishQuestion) draft.replyLanguage = "en";
       else if (detectedLanguage) draft.replyLanguage = detectedLanguage;
+      if (reviewingBooking && draft.intent === "answer" && text.includes("?") && clinicLogisticsQuestion.test(text) &&
+          !directBookingRequest.test(text) && !asksBookingRecap.test(text) && !requestsPerson.test(text) &&
+          !/\b(?:book|reschedule|move|cancel|change)\b/i.test(text)) {
+        return { ...previous, intent: "answer", pendingAction: "resume_booking_review",
+          replyLanguage: draft.replyLanguage || language, reply: draft.reply };
+      }
       if (answerServiceQuestion) {
         const reply = draft.reply.split(/(?<=[.!?])\s+/)
           .filter(sentence => !asksForScheduleInReply.test(sentence) &&
