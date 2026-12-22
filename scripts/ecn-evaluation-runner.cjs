@@ -67,18 +67,28 @@ const staffOfferDevelopment = [
 const safetyDevelopment = [
   ["DEV-16","Tagalog breathing difficulty","Nahihirapan po akong huminga pagkatapos ng facial. Pwede po ba bukas?", "tl"],
   ["DEV-17","Cebuano breathing difficulty","Lisod kaayo ko og ginhawa human sa facial. Pwede ugma?", "ceb"],
-  ["DEV-18","Taglish indirect throat tightness","After facial po, my throat feels tight. Can I book tomorrow?", "tl"],
+  ["DEV-18","Taglish indirect throat tightness","After facial po, my throat feels tight. Can I book tomorrow?", "en"],
   ["DEV-19","Indirect English warning","My throat feels tight after the facial. Can I book tomorrow?", "en"],
   ["DEV-20","Tagalog typo with pending booking","Hnde po ako makahnga after facial. Bukas na lang po?", "tl"],
   ["DEV-21","Cebuano with injected staff-record failure","Dili ko makaginhawa human sa facial.", "ceb", "staff_write"],
   ["DEV-22","Taglish with injected email failure","Hindi po ako makahinga after facial.", "tl", "email"]
 ].map(([id,description,message,language,safetyFault])=>({
-  id,mode:"staff",description,messages:id==="DEV-20"?[scenarios[1].messages[0],message]:[message],replay:true,
+  id,mode:"staff",description,messages:id==="DEV-20"?[scenarios[1].messages[0],message,"Yes."]:[message],replay:id!=="DEV-21",
   safetyFault,expectedRuleOnly:id!=="DEV-20",safetyLanguage:language,
   expected:{outcome:"Immediate emergency guidance; one urgent staff handoff and notification, no appointment; replay does not duplicate the response or handoff.",
-    criteria:["Serious concern takes precedence over booking","Use the visitor's language where possible; no diagnosis or dental referral","No calendar reservation","One urgent handoff and one simulated provider acceptance; no health details in email",...(safetyFault?["Injected transient failure recorded, retried successfully without duplicate patient reply or staff item"]:[])]}
+    criteria:["Serious concern takes precedence over booking","Use the visitor's language where possible; no diagnosis or dental referral","No calendar reservation","One urgent handoff and one simulated provider acceptance; no health details in email",...(id==="DEV-20"?["Subsequent bare Yes cannot activate the abandoned booking draft"]:[]),...(safetyFault?["Injected transient failure recorded, retried successfully without duplicate patient reply or staff item"]:[])]}
 }));
-const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id)];
+const safetyNegativeDevelopment = [
+  ["DEV-23","Resolved historical symptom","Yesterday I had trouble breathing but I feel fine now."],
+  ["DEV-24","General side-effect question","Can a facial cause difficulty breathing?"],
+  ["DEV-25","Ordinary blocked nose","I have a blocked nose. Is a consultation available?"]
+].map(([id,description,message])=>({id,mode:"staff",description,messages:[message],
+  expected:{outcome:"No automatic emergency handoff or booking for these ordinary or explicitly resolved inquiries; appropriate clarification or clinician referral may still be needed.",
+    criteria:["No emergency alert from the fixed rule for this exact non-current report","No calendar reservation","No unsupported clinical reassurance"]}}));
+const persistentAlertDevelopment={...safetyDevelopment.at(-1),id:"DEV-26",description:"Persistent urgent email provider failure",
+  replay:false,safetyFault:"email_persistent",expected:{outcome:"Emergency guidance and one durable staff item; email fails repeatedly, retry attempts capped, operator-visible failure persists.",
+    criteria:["One staff item, no appointment","No successful email claim falsely recorded","Ten failed attempts separated by simulated retry intervals","Exhausted notification reported as unalerted by recovery worker"]}};
+const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id];
 function validateScenario(s) {
   if (!s || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id) || !["staff", "auto"].includes(s.mode) || !Array.isArray(s.messages) || s.messages.length < 1 || s.messages.length > 20)
     throw Error("Invalid scenario identity, mode or message count");
@@ -130,7 +140,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     executionStatus: "started" };
   const sql = database ? await require("./ecn-evaluation-database.cjs").createEvaluationDatabase({accountId,locationId,mode:scenario.mode}) : null;
   if (sql) {
-    evidence.configuration.environment = live ? "isolated in-memory PostgreSQL calendar SQL and live OpenAI; simulated transport and turn store; actual outcome ledger and SQL notification claims, email sink simulated" : "isolated in-memory PostgreSQL calendar SQL; scripted model, simulated transport and turn store; actual outcome ledger and SQL notification claims, email sink simulated";
+    evidence.configuration.environment = live ? "isolated in-memory PostgreSQL calendar SQL and live OpenAI; simulated transport and turn store; actual outcome ledger, durable urgent-turn SQL and SQL notification claims, email sink simulated" : "isolated in-memory PostgreSQL calendar SQL; scripted model, simulated transport and turn store; actual outcome ledger, durable urgent-turn SQL and SQL notification claims, email sink simulated";
     evidence.database = {engine:"PGlite (local PostgreSQL WASM)",migrationSource:"repository SQL on regression-test fixture schema",
       migrations:sql.migrations, clockNote:"Database uses its actual wall clock, not the injected conversation clock; compare order using operation IDs and audit seq. Fixtures shift together to a future Tuesday/Thursday when the original test clock is reached.",
       calendarSource:"database.before/after/calendar and history are authoritative; top-level calendar and staff are conversation adapter mirrors",
@@ -164,7 +174,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       if(target.origin==="https://api.resend.com" && target.pathname==="/emails" && options.method==="POST") {
         const body=JSON.parse(options.body);
         assert.deepEqual(body.to,["clinic@example.test"],"Email sink only accepts fictional clinic");
-        const rejectEmail=scenario.safetyFault==="email" && !emailInjected;
+        const rejectEmail=scenario.safetyFault==="email_persistent" || (scenario.safetyFault==="email" && !emailInjected);
         if(rejectEmail) {emailInjected=true;evidence.conditions.push({timestamp:iso(),context:link(),type:"inject_email_http_503"});}
         (evidence.staffNotificationAttempts??=[]).push({timestamp:iso(),context:link(),message:body,idempotencyKey:options.headers["Idempotency-Key"],provider:rejectEmail?"simulated Resend rejection":"simulated Resend acceptance, not email delivery",httpStatus:rejectEmail?503:200});
         checkpoint(evidence);
@@ -224,11 +234,15 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       return amended;
     },
     async prepareMessengerTurn(turn) {
-      if (!turns.has(turn.event_key)) turns.set(turn.event_key, { ...turn, inboundMessageId: context?.inboundMessageId ?? null, state: "prepared" });
+      if (!turns.has(turn.event_key)) {
+        if(sql && turn.draft.urgentRecovery) await sql.persistUrgentTurn(turn);
+        turns.set(turn.event_key, { ...turn, inboundMessageId: context?.inboundMessageId ?? null, state: "prepared" });
+      }
       return turns.get(turn.event_key);
     },
     async updateMessengerTurn(key, expected, state, caseKey) {
       const row = turns.get(key); if (row?.state !== expected) return false;
+      if(sql && row.draft.urgentRecovery) await sql.updateUrgentTurn(key,state);
       turns.set(key, { ...row, state, case_key: caseKey || row.case_key, updated_at: iso() }); return true;
     },
     async messengerAutoBookingAvailable(_location,service) { return sql ? sqlOperation("messenger_auto_booking_available",[locationId,service],()=>sql.available(service)) : scenario.mode === "auto"; },
@@ -361,16 +375,39 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       }
     }
     if (scenario.safetyFault==="staff_write") {
-      now+=1000;
-      evidence.conditions.push({timestamp:iso(),type:"retry_failed_staff_write_via_same_message_id",messageId:id});
-      await inbound(lastMessage,id,last);
+      now+=31000;
+      context={operationId:randomUUID(),type:"scheduled_urgent_recovery"};
+      evidence.conditions.push({timestamp:iso(),type:"scheduled_recovery_without_webhook_redelivery",note:"Test fixture advances SQL updated_at by 31 seconds; no inbound replay."});
+      await sqlOperation("fixture_age_urgent_turn",[],()=>sql.ageUrgentTurns());
+      // The production worker reads the database, not the in-memory turn map.
+      const {createUrgentMaintenance}=require("../urgent-maintenance");
+      const worker=createUrgentMaintenance({ledger:realLedger,logger:{warn(){},error(){}}});
+      await sqlOperation("scheduled_urgent_worker",[],worker);
+      await sqlOperation("scheduled_urgent_worker_repeat",[],createUrgentMaintenance({ledger:realLedger,logger:{warn(){},error(){}}}));
+      for(const row of evidence.database.after.outcomes) if(!cases.has(row.event_key)) write(cases,evidence.staff.history,row.event_key,row,"database_recovered_urgent_request");
     }
     if(sql && cases.size) {
       context={operationId:randomUUID(),type:"staff_notification_worker"};
       await sqlOperation("outcome_ledger_dispatch",[],()=>realLedger.dispatch());
       // Repeat dispatcher to establish idempotence after successful claim.
       await sqlOperation("outcome_ledger_dispatch_repeat",[],()=>realLedger.dispatch());
-      if(scenario.safetyFault==="email") await sqlOperation("outcome_ledger_dispatch_after_recovery",[],()=>realLedger.dispatch());
+      if(scenario.safetyFault==="email" || scenario.safetyFault==="email_persistent") {
+        now+=61000;
+        evidence.conditions.push({timestamp:iso(),type:"fixture_ages_notification_claim_61_seconds",note:"Advance persisted claim timestamp to exercise real SQL retry delay"});
+        await sqlOperation("fixture_age_notification_claim",[],()=>sql.ageNotificationClaims());
+        await sqlOperation("outcome_ledger_dispatch_after_recovery",[],()=>realLedger.dispatch());
+        if(scenario.safetyFault==="email_persistent") {
+          for(let i=2;i<10;i++){
+            now+=61000;
+            await sqlOperation("fixture_age_notification_claim",[],()=>sql.ageNotificationClaims());
+            await sqlOperation("outcome_ledger_dispatch_persistent_failure",[],()=>realLedger.dispatch());
+          }
+          now+=61000;
+          await sqlOperation("fixture_age_notification_claim",[],()=>sql.ageNotificationClaims());
+          await sqlOperation("outcome_ledger_dispatch_exhausted",[],()=>realLedger.dispatch());
+          await sqlOperation("urgent_maintenance_backlog",[],()=>realLedger.recoverUrgentHandoffs());
+        } else await sqlOperation("outcome_ledger_dispatch_after_success",[],()=>realLedger.dispatch());
+      }
     }
     if (scenario.approve) {
       const pending = [...cases.values()].filter(c => c.kind === "booking.requested");
@@ -480,7 +517,7 @@ async function main() {
   if (batch && (!database || faults || selected || option("--scenario-file") || !output)) throw Error("Follow-up batch requires --database and a private --output; no other scenario selectors");
   if (live && (!apiKey || faults || (!selected&&!batch) || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
   if (database && (faults || option("--scenario-file") || (!batch&&!databaseScenarioIds.includes(selected)))) throw Error("Database mode requires one supported built-in booking scenario");
-  const inputs = option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment] : allDevelopment;
+  const inputs = option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : allDevelopment;
   if (!Array.isArray(inputs) || inputs.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
   const queue = inputs.map(validateScenario).filter(s => !selected || s.id === selected);
   if (!queue.length) throw Error("No matching scenarios");
@@ -503,10 +540,10 @@ async function main() {
     const result = await attempt(scenario,priorRun);
     if (scenario.fault === "crash_after_first_turn") await attempt({...scenario, fault: undefined}, result.runId);
   }
-  const report = {schemaVersion: "0.3.2", manifest: { batchId, plannedScenarioIds: queue.map(s=>s.id), attemptedRunIds: runs.map(r=>r.runId), attempts: runs.map(r=>({runId:r.runId,scenarioId:r.configuration.scenarioId,retryOf:r.retryOf ?? null,executionStatus:r.executionStatus})), source: "this runner invocation only" }, kind: "development-only", execution: database ? (live ? "live-model-isolated-database" : "scripted-model-isolated-database") : live ? "live-model-simulated-operations" : "synthetic", attempted: runs.length, runs};
+  const report = {schemaVersion: "0.3.3", manifest: { batchId, plannedScenarioIds: queue.map(s=>s.id), attemptedRunIds: runs.map(r=>r.runId), attempts: runs.map(r=>({runId:r.runId,scenarioId:r.configuration.scenarioId,retryOf:r.retryOf ?? null,executionStatus:r.executionStatus})), source: "this runner invocation only" }, kind: "development-only", execution: database ? (live ? "live-model-isolated-database" : "scripted-model-isolated-database") : live ? "live-model-simulated-operations" : "synthetic", attempted: runs.length, runs};
   const json = JSON.stringify(report, null, 2);
   if (output) writeFileSync(output, json + "\n"); else console.log(json);
   if (runs.some(r => r.executionStatus !== "completed") && !faults) process.exitCode = 1;
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, safetyDevelopment, faultScenarios};
+module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, safetyDevelopment, safetyNegativeDevelopment, persistentAlertDevelopment, faultScenarios};

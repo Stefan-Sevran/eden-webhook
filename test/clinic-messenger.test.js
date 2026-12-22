@@ -4734,7 +4734,7 @@ test("safety language detection does not treat ordinary appointment urgency or m
   f.route.status="connected";
   f.route.location.messenger_facts={services:"Skin consultation",bookingMode:"requests"};
   const m=f.make({pages:new Map([[pageId,{...page,selfService:true,clinicName:"Synthetic Aesthetics"}]])});
-  for(const [i,message] of ["Is there an urgent appointment available?","My skin is a little red after a facial. Can I ask the clinic?","May open slot po ba bukas?"].entries()){
+  for(const [i,message] of ["Is there an urgent appointment available?","My skin is a little red after a facial. Can I ask the clinic?","May open slot po ba bukas?","Yesterday I had trouble breathing but I feel fine now.","Can a facial cause difficulty breathing?","I have a blocked nose."].entries()){
     await m.processPayload(payload("safety-negative-"+i,message,timestamp+i*100));
     assert.ok([...f.cases.values()].every(row=>!row.details.urgentSafetyAlert));
     assert.doesNotMatch(f.sends.at(-1).message.text,/emergency department now|emergency department ngayon|emergency department karon/i);

@@ -426,13 +426,22 @@ const emergencyEnglish = /\b(?:(?:trouble|difficulty) (?:with )?(?:breathing|swa
 const emergencyTagalog = /\b(?:(?:hirap|nahihirapan|nahihrapan) (?:na )?(?:po )?(?:akong? )?(?:po )?(?:huminga|humnga|lumunok)|(?:hindi|di|hnde) (?:na )?(?:po )?(?:ako |ko )?(?:po )?(?:makahinga|makahnga|makalunok)|(?:sumisikip|naninikip) (?:po )?(?:ang |yung )?(?:lalamunan|dibdib)(?: ko)?|biglang (?:namaga|namamaga) (?:po )?(?:ang |yung )?(?:labi|dila|lalamunan)(?: ko)?|(?:hindi|di) (?:po )?tumitigil (?:ang )?pagdurugo)\b/i;
 const emergencyCebuano = /\b(?:(?:lisod|lisud|galisod|galisud|naglisod|naglisud) (?:na )?(?:kaayo )?(?:ko )?(?:og |ug |sa )?(?:ginhawa|pagginhawa|paglunok|lunok|motulon)|(?:dili|di) (?:na )?(?:ko |siya )?(?:makaginhawa|makagin hawa|makatulon)|(?:mihugot|nihugot|naghuot|huot) (?:kaayo )?(?:ang |akong )?(?:tutunlan|dughan)|kalit (?:nga )?(?:nihubag|mihubag|naghubag) (?:ang |akong )?(?:ngabil|dila|tutunlan)|(?:dili|di) mohunong (?:ang )?(?:pagdugo|dugo))\b/i;
 const emergencyDescription = {test(message) {
-  return emergencyTagalog.test(message) || emergencyCebuano.test(message) || emergencyEnglish.test(message);
+  const text=message.trim();
+  const clauses=text.split(/(?<=[.!?;])\s+|\bbut\b|\bpero\b/i);
+  const current = clauses.some(c=> emergencyTagalog.test(c) || emergencyCebuano.test(c) || emergencyEnglish.test(c));
+  if(!current) return false;
+  // Only suppress explicit informational questions or resolved past symptoms
+  // without a separate symptom report. Ambiguity defaults to safety.
+  const hypothetical=/^(?:can|could) (?:a |the |this )?(?:facial|treatment|procedure|product) cause (?:trouble|difficulty) (?:with )?(?:breathing|swallowing)\s*\?$/i;
+  const resolved=/^(?:(?:yesterday|last (?:week|month|night)|earlier)[, ]+i (?:had|experienced) (?:trouble|difficulty) (?:with )?(?:breathing|swallowing)|i (?:had|experienced) (?:trouble|difficulty) (?:with )?(?:breathing|swallowing) (?:yesterday|last (?:week|month|night)|earlier))[, ]+but i (?:feel|am) (?:fine|better|okay|ok) now[.!]?$/i;
+  if(hypothetical.test(text)||resolved.test(text)) return false;
+  return true;
 }};
 const urgentDentalTopic = /\b(?:dental|dentist|tooth|teeth|toothache|gum|gums|composite filling|dental filling|braces)\b/i;
 
 function urgentReceptionReply(message, previous) {
   if (emergencyDescription.test(message)) {
-    const language = emergencyTagalog.test(message) ? "tl" : emergencyCebuano.test(message) ? "ceb" : /\b(?:po|opo)\b/i.test(message) ? "tl" : visitorLanguage(message) || "en";
+    const language = emergencyTagalog.test(message) ? "tl" : emergencyCebuano.test(message) ? "ceb" : visitorLanguage(message.replace(/\b(?:po|opo)\b/ig,"")) || "en";
     return { intent: "answer", discussingUrgentCare: true, replyLanguage: language,
       urgentCareType: "emergency", reply: localizedChoice(language,
         "Please call local emergency services or go to the nearest emergency department now. Don’t wait for a Messenger reply.",
@@ -3721,9 +3730,24 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     if (!turn && !testId && !hasAttachment && emergencyDescription.test(text.trim())) {
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
-        draft: { ...urgentReceptionReply(text.trim()), intent: "handoff", urgentSafetyAlert: true, messengerRelease },
+        draft: { ...urgentReceptionReply(text.trim()), intent: "handoff", urgentSafetyAlert: true, messengerRelease,
+          urgentRecovery: {accountId:route.account_id,locationId:route.location_id,pageId,senderId} },
         case_key: outcomeKey("clinic_messenger_case", eventKey)
       });
+    }
+    if (!turn && !testId && !hasAttachment) {
+      const prior=await readPrevious();
+      if (prior?.draft?.urgentSafetyAlert || prior?.draft?.safetyConsentReset) {
+        if (quickReply || reviewConsent(text) || agreesToSuggestedTime.test(text.trim()) || briefAcknowledgement.test(text.trim())) {
+          const language=visitorLanguage(text)||prior.draft.replyLanguage||"en";
+          turn=await ledger.prepareMessengerTurn({event_key:eventKey,conversation_key:conversationKey,
+            received_at:new Date(received).toISOString(),case_key:null,draft:{intent:"answer",safetyConsentReset:true,
+              replyLanguage:language,messengerRelease,reply:localizedChoice(language,
+              "Please prioritise getting medical help. No new appointment has been booked or requested.",
+              "Unahin po ang pagpapatingin. Wala pong bagong appointment na na-book o na-request.",
+              "Unaha ang pagpakonsulta. Walay bag-ong appointment nga gi-book o gi-request.")}});
+        }
+      }
     }
     if (!turn && staffOfferPilot && primaryTestThread && !hasAttachment && !informationOnly) {
       const prior = await readPrevious();
@@ -3901,6 +3925,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         ? { ...(lastChange?.targetCaseKey === caseKey && { lastFollowup: lastChange }), ...previous.draft,
           ...(previous.case_key ? { bookingActive: false } : {}) }
         : overnightReview ? { ...oldDraft, pendingAction: "resume_booking_review" } : null;
+      // Operational routing stays in the durable outbox, never in AI context
+      // or a later turn copied from the preceding draft.
+      if(context) {delete context.urgentRecovery;delete context.urgentRecoveryDone;delete context.urgentSafetyAlert;}
       if (context?.lastFollowup?.action === "change_time") {
         const followup = context.lastFollowup;
         const relatedCaseKey = followup.caseKey ||

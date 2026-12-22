@@ -19,7 +19,7 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
       create function auth.uid() returns uuid language sql stable
         as 'select nullif(current_setting(''request.jwt.claim.sub'', true), '''')::uuid';
       create schema extensions;
-      create table public.clinic_locations (id uuid primary key, account_id uuid not null, timezone text not null);
+      create table public.clinic_locations (id uuid primary key, account_id uuid not null, timezone text not null, alert_email text);
       create table public.clinic_memberships (account_id uuid not null, user_id uuid not null, role text);
       create table public.clinic_followup_actions (
         id uuid default gen_random_uuid() primary key,
@@ -36,7 +36,7 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
       create table public.clinic_visit_completions (
         event_key text primary key, account_id uuid, location_id uuid, appointment_at timestamptz, completed_at timestamptz
       );
-      create table public.clinic_messenger_turns (conversation_key text, received_at timestamptz);
+      create table public.clinic_messenger_turns (event_key text primary key, conversation_key text, received_at timestamptz, updated_at timestamptz default now(), state text default 'prepared', draft jsonb, case_key text);
       create view public.clinic_followup_states as
         select distinct on (event_key) event_key, account_id, location_id,
           case when action in ('rescheduled','restored') then 'booked' else action end as action,
@@ -66,6 +66,8 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
     `);
     await loadMigration("supabase/migrations/20261218083000_messenger_conversational_reschedule.sql");
     await loadMigration("supabase/migrations/20261220100000_messenger_booking_confirmation_retry.sql");
+    await loadMigration("supabase/migrations/20261222193000_urgent_handoff_recovery.sql");
+    await db.exec("grant select,insert,update on public.clinic_messenger_turns to service_role; grant select on public.clinic_locations to service_role");
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
       for each row execute function public.guard_clinic_followup_transition();`);
 
@@ -110,7 +112,7 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
     `;
     await db.exec(amendmentSql);
     migrations.push({path:"isolated-only staging amendment RPC snapshot",sha256:createHash("sha256").update(amendmentSql).digest("hex")});
-    await db.query("insert into public.clinic_locations values ($1,$2,'Asia/Manila')",[locationId,accountId]);
+    await db.query("insert into public.clinic_locations values ($1,$2,'Asia/Manila','clinic@example.test')",[locationId,accountId]);
     await db.query("insert into public.clinic_memberships values ($1,$2,'owner')",[accountId,owner]);
     async function as(role, fn) {
       await db.exec("set role " + role);
@@ -150,6 +152,7 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
       staffActions:await rows("select * from public.clinic_followup_actions order by created_at,id"),
       effectiveStaffStates:await rows("select * from public.clinic_followup_states order by event_key"),
       deliveries:await rows("select * from public.clinic_messenger_deliveries order by event_key,revision,kind"),
+      urgentTurns:await rows("select * from public.clinic_messenger_turns where draft ? 'urgentRecovery' order by event_key"),
       history:await rows("select seq::text as seq,table_name,operation,observed_at,before_row,after_row from public.ecn_eval_audit order by seq")
     });
     // Narrow PostgREST emulator: real ledger request payloads, real SQL storage,
@@ -169,6 +172,8 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
         return Response.json((await as("service_role",()=>db.query(
           "select public.amend_untouched_messenger_request($1,$2,$3,$4,$5,$6,$7,$8,$9) as result",
           [body.target_account,body.target_location,body.target_page,body.target_sender,body.target_event,body.change_event,body.change_kind,body.new_service,body.new_time]))).rows[0].result);
+      if(target.pathname==="/rest/v1/rpc/recover_urgent_messenger_handoffs" && method==="POST")
+        return Response.json((await as("service_role",()=>db.query("select public.recover_urgent_messenger_handoffs($1) as result",[body.batch_size]))).rows[0].result);
       if (target.pathname === "/rest/v1/rpc/claim_clinic_notifications" && method === "POST")
         return Response.json((await as("service_role",()=>db.query("select * from public.claim_clinic_notifications($1)",[body.batch_size]))).rows);
       if (target.pathname === "/rest/v1/clinic_outcomes" && method === "PATCH" && target.searchParams.get("notification_state")==="eq.sending") {
@@ -192,7 +197,14 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
     const finish = (key,event,sent,rejected)=>as("service_role",()=>db.query(
       "select public.finish_messenger_auto_booking_confirmation($1,$2,$3,$4,$5,$6)",
       [accountId,locationId,key,event,sent,Boolean(rejected)]));
-    return {owner,migrations,snapshot,ledgerFetch,save,blockSlot,reserve,available,finish,close:()=>db.close()};
+    // Persist the urgent turn at its normal preparation boundary. The non-urgent
+    // conversation store is still simulated; recovery itself reads only SQL.
+    const persistUrgentTurn=turn=>db.query("insert into public.clinic_messenger_turns(event_key,conversation_key,received_at,draft,case_key) values($1,$2,$3,$4,$5) on conflict(event_key) do nothing",
+      [turn.event_key,turn.conversation_key,turn.received_at,turn.draft,turn.case_key]);
+    const updateUrgentTurn=(key,state)=>db.query("update public.clinic_messenger_turns set state=$2,updated_at=now() where event_key=$1",[key,state]);
+    const ageUrgentTurns=()=>db.query("update public.clinic_messenger_turns set updated_at=now()-interval '31 seconds' where draft ? 'urgentRecovery'");
+    const ageNotificationClaims=()=>db.query("update public.clinic_outcomes set notification_claimed_at=now()-interval '61 seconds' where notification_state='retry'");
+    return {owner,migrations,snapshot,ledgerFetch,save,blockSlot,reserve,available,finish,persistUrgentTurn,updateUrgentTurn,ageUrgentTurns,ageNotificationClaims,close:()=>db.close()};
   } catch(error) { await db.close(); throw error; }
 }
 module.exports = {createEvaluationDatabase};

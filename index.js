@@ -258,6 +258,11 @@ if (messengerConnect.enabled) {
   for (const target of browserMessengerPilots.values()) clinicMessenger.registerPage(target.pageId, target);
 }
 
+// Explicit opt-in after the urgent-recovery migration is applied and verified.
+if (outcomeLedger.enabled && process.env.CLINIC_URGENT_RECOVERY_ENABLED === "true") {
+  require("./urgent-maintenance").startUrgentMaintenance({ledger:outcomeLedger});
+}
+
 async function recordClinicOutcome(event) {
   const result = await outcomeLedger.record(event);
   if (result.stored && event.notify_to) {

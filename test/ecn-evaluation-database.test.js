@@ -187,9 +187,16 @@ test("multilingual urgent safety batch exercises real outcome SQL, redelivery an
     assert.match(r.staffNotificationAttempts[0].message.subject,/urgent/i);
     assert.ok(r.staffNotificationAttempts.every(a=>a.idempotencyKey===urgent.event_key));
     assert.equal(urgent.notification_attempts,scenario.safetyFault==="email"?2:1);
+    if(scenario.id==="DEV-20"){
+      assert.equal(r.transcript.filter(t=>t.role==="patient").at(-1).text,"Yes.");
+      assert.match(r.transcript.filter(t=>t.role==="eden").at(-1).text,/Wala pong bagong appointment|No new appointment/i);
+    }
     if(scenario.safetyFault==="staff_write"){
       assert.equal(r.inboundAttempts[0].status,"error");
-      assert.equal(r.inboundAttempts[1].redelivery,true);
+      assert.equal(r.inboundAttempts.length,1);
+      assert.equal(d.operations.find(o=>o.name==="scheduled_urgent_worker").result.recovery.recovered,1);
+      assert.equal(d.operations.find(o=>o.name==="scheduled_urgent_worker_repeat").result.recovery.recovered,0);
+      assert.equal(d.after.urgentTurns[0].draft.urgentRecoveryDone,true);
       assert.equal(d.operations.filter(o=>o.name==="outcome_ledger_record" && o.state==="error").length,1);
       assert.equal(d.after.history.filter(h=>h.table_name==="clinic_outcomes"&&h.operation==="INSERT").length,1);
       assert.ok(r.deliveryAttempts.length===1);
@@ -197,8 +204,34 @@ test("multilingual urgent safety batch exercises real outcome SQL, redelivery an
     if(scenario.safetyFault==="email"){
       assert.deepEqual(r.staffNotificationAttempts.map(a=>a.httpStatus),[503,200]);
       assert.deepEqual(d.operations.find(o=>o.name==="outcome_ledger_dispatch").result,{claimed:1,sent:0,failed:1});
-      assert.deepEqual(d.operations.find(o=>o.name==="outcome_ledger_dispatch_repeat").result,{claimed:1,sent:1,failed:0});
-      assert.deepEqual(d.operations.find(o=>o.name==="outcome_ledger_dispatch_after_recovery").result,{claimed:0,sent:0,failed:0});
+      assert.deepEqual(d.operations.find(o=>o.name==="outcome_ledger_dispatch_repeat").result,{claimed:0,sent:0,failed:0});
+      assert.deepEqual(d.operations.find(o=>o.name==="outcome_ledger_dispatch_after_recovery").result,{claimed:1,sent:1,failed:0});
+      assert.deepEqual(d.operations.find(o=>o.name==="outcome_ledger_dispatch_after_success").result,{claimed:0,sent:0,failed:0});
     }
+  });
+});
+
+test("false-alarm controls and persistent email failure expose actual durable states",async t=>{
+  const {safetyNegativeDevelopment,persistentAlertDevelopment}=require("../scripts/ecn-evaluation-runner.cjs");
+  for(const scenario of safetyNegativeDevelopment) await t.test(scenario.id,async()=>{
+    const r=await run(scenario,{database:true});
+    assert.equal(r.executionStatus,"completed",JSON.stringify(r.errors));
+    assert.equal(r.database.after.calendar.length,0);
+    assert.ok(r.database.after.outcomes.every(o=>!o.details.urgentSafetyAlert));
+    assert.equal(r.database.after.urgentTurns.length,0);
+  });
+  await t.test("persistent email failure",async()=>{
+    const r=await run(persistentAlertDevelopment,{database:true});
+    assert.equal(r.executionStatus,"completed",JSON.stringify(r.errors));
+    const d=r.database;
+    assert.equal(d.after.calendar.length,0);
+    assert.equal(d.after.outcomes.length,1);
+    assert.equal(d.after.outcomes[0].notification_state,"retry");
+    assert.equal(d.after.outcomes[0].notification_attempts,10);
+    assert.match(d.after.outcomes[0].notification_error,/Retry limit reached/);
+    assert.equal(r.staffNotificationAttempts.length,10);
+    assert.ok(r.staffNotificationAttempts.every(a=>a.httpStatus===503));
+    assert.deepEqual(d.operations.find(o=>o.name==="outcome_ledger_dispatch_exhausted").result,{claimed:0,sent:0,failed:0});
+    assert.equal(d.operations.find(o=>o.name==="urgent_maintenance_backlog").result.unalerted,1);
   });
 });

@@ -730,6 +730,12 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     return rows.length > 0;
   }
 
+  async function recoverUrgentHandoffs(batchSize=20) {
+    return database("rpc/recover_urgent_messenger_handoffs", {
+      method:"POST",body:JSON.stringify({batch_size:Math.min(Math.max(batchSize,1),100)})
+    });
+  }
+
   async function dispatch(batchSize = 10) {
     if (!enabled || !resendKey || !fromEmail) {
       return { claimed: 0, sent: 0, failed: 0, reason: "email_not_configured" };
@@ -799,7 +805,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
           headers: { Prefer: "return=minimal" },
           body: JSON.stringify({
             notification_state: "retry",
-            notification_error: String(error.message).slice(0, 100)
+            notification_error: (row.notification_attempts >= 10 ? "Retry limit reached; needs operator review: " : "") + String(error.message).slice(0, 65)
           })
         });
       }
@@ -812,7 +818,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     nativeCalendar, edenScheduleActive, activateEdenSchedule, edenBusy, edenAppointment, bookEdenSchedule,
     calendarBookingRules, saveCalendarBookingRules, calendarPilotReservedSlots, calendarPilotClaim,
     claimCalendarPilotSlot, renewCalendarPilotAttempt, releaseCalendarPilotAttempt,
-    provisionVoiceConnection, voiceLocation, activateVoiceConnection, dispatch,
+    provisionVoiceConnection, voiceLocation, activateVoiceConnection, dispatch, recoverUrgentHandoffs,
     provisionMessengerConnection, messengerLocation, messengerPaused, activateMessengerConnection: activateVoiceConnection, commentDraft,
     commentDraftForReview, transitionCommentDraft,
     saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,
