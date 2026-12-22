@@ -1,6 +1,6 @@
-# ECN Evaluation Runner v0.2
+# ECN Evaluation Runner v0.3
 
-Internal engineering tool; no deployment, real calendar access, or actual Meta delivery.
+Internal engineering tool; no deployment, production database access, or actual Meta delivery.
 
 From the repository root:
 
@@ -31,3 +31,19 @@ Use Node 22 or newer and a clean checkout of the evaluator branch. With an autho
     printf 'Evidence directory: %s\n' "$evidence_dir"
 
 Keep both the JSON report and its companion journal outside the repository. The runner creates both with owner-only permissions on POSIX systems, refuses to print live evidence to stdout, and does not overwrite existing files. Do not paste API keys into chats or shell commands saved in history. Review the report for sensitive contents before sharing it privately with an authorized evaluator. Public CI may continue running bounded synthetic development scenarios with live model calls, but only its sanitized summary should leave the CI runner. These results still use simulated operations and do not establish actual calendar or delivery reliability.
+
+## v0.3: actual calendar SQL in isolated PostgreSQL
+
+Run from a clean checkout with Node 22+ and the repository dependencies installed:
+
+    npm ci
+    node --test test/ecn-evaluation-runner.test.js test/ecn-evaluation-database.test.js test/clinic-workspace-calendar-sql.test.js
+    evidence_dir=$(mktemp -d "${TMPDIR:-/tmp}/ecn-evidence.XXXXXXXX")
+    node scripts/ecn-evaluation-runner.cjs --database --scenario DEV-02 --output "$evidence_dir/DEV-02-db.json"
+    node scripts/ecn-evaluation-runner.cjs --database --scenario DEV-03 --output "$evidence_dir/DEV-03-db.json"
+
+The optional `--database` mode runs DEV-02 or DEV-03 against a fresh in-memory PGlite instance using the actual repository calendar, appointment, auto-booking and confirmation SQL migrations loaded by the existing calendar SQL test. The supporting schema, clinic, user, rules and request insertion are test fixtures. No remote database credentials or URLs are accepted. The application calls actual SQL availability, staff save, automatic reservation and automatic confirmation result functions. The staff action uses an authenticated fixture owner; automatic reservation uses the service role. Staff confirmation delivery, Messenger transport, turn storage and other ledger behavior are still simulated; the model is scripted unless `--live-model` is explicitly enabled. Actual staff delivery rows are not represented as real in this version. Fully realistic database concurrency, RLS/tenant infrastructure and self-rescheduling conversation integration are not claimed.
+
+The authoritative evidence is `database.before`, `database.after` and `database.operations`. The original calendar/staff fields are adapter mirrors. Database snapshots include calendar entries (even cancelled), outcomes, append-only follow-up actions, effective follow-up states, and automatic confirmation delivery records. Test-only audit triggers preserve each committed row change, ordered by sequence and linked to the SQL operation's sequence range and conversation context. A rolled-back write does not appear as a committed change; attempted SQL and errors appear separately. These triggers are not deployed to production. The database clock is real wall time while the conversation clock is injected; after the original fixture clock, the runner moves the Tuesday/Thursday dates forward together. Migration hashes and exact fixture identities are included.
+
+The direct SQL regression also verifies replay, overlap rejection, staff reschedule and cancellation without changing the booking identity. A cancelled item may have effective action `handled` and recorded action `cancelled`; both are exported. No database-backed development run counts toward independent 99% reliability. For a private combined live-model/SQL run, add `--live-model` and use the private export steps above. The public CI database workflow uses scripted fixtures only and publishes no raw exports.
