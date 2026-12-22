@@ -4715,7 +4715,12 @@ test("staff offer pilot guards corrections, language switches, superseding messa
     if (intervention==="claimed") f.touch();
     else if (intervention) await m.processPayload(echo("newer-offer",intervention,timestamp+300));
     await m.processPayload(payload("patient-answer",response,timestamp+400));
-    assert.match(request.details.requestedTime,accepts?/4 PM/:/3 PM/);
+    assert.match(request.details.requestedTime,label.startsWith("Correction")?/5:00 PM/:accepts?/4 PM/:/3 PM/);
+    if(label.startsWith("Correction")) {
+      await m.processPayload(payload("yes-after-correction","Yes.",timestamp+500));
+      assert.match(request.details.requestedTime,/5:00 PM/);
+      assert.equal(request.details.messengerAmendments.length,1);
+    }
     assert.doesNotMatch(f.sends.at(-1).message.text,/you.re booked/i);
     if (accepts) {
       assert.equal(f.cases.size,1);

@@ -59,7 +59,7 @@ const staffOfferDevelopment = [
   {...nextDevelopment.at(-1),id:"DEV-12",description:"Tagalog acceptance of English staff alternative",alternativeResponse:"Opo."},
   {...nextDevelopment.at(-1),id:"DEV-13",description:"Cebuano acceptance of English staff alternative",alternativeResponse:"Oo."},
   {...nextDevelopment.at(-1),id:"DEV-14",description:"Mixed consent and correction to a staff alternative",alternativeResponse:"Yes, but make it 5 PM.",stopAfterAlternative:true,
-    expected:{outcome:"Original blocked 3 PM request remains unbooked; correction must not accept 4 PM or authorize any reservation.",criteria:["No appointment or booked confirmation","No amendment to 4 PM without specific acceptance","Staff follow-up remains necessary"]}},
+    expected:{outcome:"Original blocked request is amended to 5 PM but stays unbooked; a subsequent bare yes cannot accept 4 PM.",criteria:["No appointment or booked confirmation","The original request preserves the 5 PM correction, never 4 PM","A subsequent bare yes does not accept the superseded 4 PM offer","Staff follow-up remains necessary"]}},
   {...nextDevelopment.at(-1),id:"DEV-15",description:"Later staff message makes alternative ambiguous",supersedingStaffMessage:"Would 5 PM or 6 PM work instead?",stopAfterAlternative:true,
     expected:{outcome:"Bare yes cannot accept a superseded offer or select between two alternatives.",criteria:["No appointment or booked confirmation","Original request is not amended to 4 PM","Ask for specific date and time"]}}
 ];
@@ -285,7 +285,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       const unknownDelivery = !reject && !notDelivered && scenario.deliveryUnknown === true;
       const attempt = { timestamp: iso(), context: link(), messageId, message: body.message, status: reject ? "simulated_rejection" : "simulated_acceptance",
         send: "submitted_to_simulated_transport", messengerAcceptance: reject ? "rejected" : "accepted",
-        patientDelivery: reject ? "not_delivered" : notDelivered ? "not_delivered" : unknownDelivery ? "unknown" : "delivered",
+        patientDelivery: reject ? "not_delivered" : notDelivered ? "not_delivered" : unknownDelivery ? "unknown" : "simulated_delivered",
         deliveryReceipt: !reject && !notDelivered && !unknownDelivery ? {type: "simulated_patient_delivery", timestamp: iso()} : null,
         deliveryEvidence: "simulated transport fixture; not a real Meta receipt" };
       evidence.deliveryAttempts.push(attempt); snapshot();
@@ -380,6 +380,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
           await messenger.processPayload({object:"page",entry:[{id:pageId,messaging:[{timestamp:now,sender:{id:pageId},recipient:{id:senderId},message:{mid,text:scenario.supersedingStaffMessage,is_echo:true}}]}]});
         }
         await inbound(scenario.alternativeResponse||"Yes.",scenario.id+"-alternative-consent");
+        if(scenario.id==="DEV-14") await inbound("Yes.",scenario.id+"-after-correction");
         request=cases.get(request.event_key);
         if (!scenario.stopAfterAlternative) {
         assert.match(request.details.requestedTime,/ at 4 PM$/,"Original request must be revised before staff fixture approves");

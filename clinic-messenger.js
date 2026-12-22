@@ -3621,7 +3621,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
   // can become reply context. Echoes from applications are never trusted as
   // staff offers; this pilot must not send messages or change bookings on echo.
   async function handleStaffEcho(page, {pageId, senderId, messageId, text, timestamp, echoAppId}) {
-    if (!staffOfferPilot || !page.selfService || echoAppId != null ||
+    if (!staffOfferPilot || !page.selfService ||
         !pageNumber.test(senderId) || !messageId || messageId.length > 300) return;
     const received = Number(timestamp);
     if (!Number.isFinite(received) || received <= now() - day || received > now() + 60000) return;
@@ -3630,6 +3630,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         route.location.messenger_facts?.bookingMode === "information") return;
     const conversationKey = outcomeKey("clinic_messenger_thread", route.account_id, route.location_id, pageId, senderId);
     if (conversationKey !== freshTestThread) return;
+    // Staging-only metadata, with no message content, sender ID or patient data.
+    logger.info?.("Staff echo pilot received", { source: echoAppId == null ? "native-no-app" :
+      String(echoAppId) === String(appId) ? "eden-own-app" : "other-app",
+      ...(echoAppId != null && /^\d{1,30}$/.test(String(echoAppId)) && {sourceAppId:String(echoAppId)}) });
+    if (echoAppId != null) return;
     const previous = await ledger.recentMessengerTurn(conversationKey);
     if (!previous || Date.parse(previous.received_at) >= received) return;
     const reset = await ledger.recentMessengerTurn(conversationKey, {freshTestOnly:true});
@@ -3715,7 +3720,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         const target = await ledger.messengerCase(route,offer.target,pageId,senderId);
         const exact = target && !staffActionOf(target) && target.details?.requestedTime===offer.priorTime;
         if (exact) {
-          const language = visitorLanguage(text)||target.details.replyLanguage||"en";
+          const language = visitorLanguage(text)||(/^oo[.!\s]*$/i.test(text.trim()) ? "ceb" : target.details.replyLanguage)||"en";
           turn = await ledger.prepareMessengerTurn({event_key:eventKey,conversation_key:conversationKey,
             received_at:new Date(received).toISOString(),case_key:outcomeKey("clinic_messenger_case",eventKey),
             draft:{intent:"handoff",requestAction:"change_time",targetCaseKey:offer.target,
@@ -3724,6 +3729,28 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
               reply:localizedChoice(language,"Thanks! I’ve passed your acceptance of "+offer.requestedTime+" to the clinic. Please wait for their booking confirmation.",
                 "Salamat po! Ipinaalam ko sa clinic ang pagtanggap ninyo sa "+offer.requestedTime+". Hintayin po ang kumpirmasyon.",
                 "Salamat! Gipahibalo nako ang clinic sa imong pag-uyon sa "+offer.requestedTime+". Hulata ang kumpirmasyon.")}});
+        }
+      }
+      // A clear correction to the offered clock is a new requested preference,
+      // not consent to the offered slot. Keep staff approval mandatory.
+      if (!turn && offer && received > Date.parse(prior.received_at) && received - Date.parse(prior.received_at)<day) {
+        const changed = reviewedClockChange(text);
+        const target = changed?.exact && await ledger.messengerCase(route,offer.target,pageId,senderId);
+        const dayLabel = target && savedRequestDay(target,route.location.timezone,received);
+        if (target && !staffActionOf(target) && target.details?.requestedTime===offer.priorTime &&
+            dayLabel && clockMinutes(changed.exact)!==clockMinutes(offer.clock) &&
+            !dateAlreadyPassed({dayLabel,requestedClock:changed.exact},route.location.timezone,received) &&
+            !outsideClinicHours(route.location.messenger_facts?.hours,changed.exact,dayLabel)) {
+          const requestedTime=dayLabel+" at "+changed.exact;
+          const language=visitorLanguage(text)||target.details.replyLanguage||"en";
+          turn=await ledger.prepareMessengerTurn({event_key:eventKey,conversation_key:conversationKey,
+            received_at:new Date(received).toISOString(),case_key:outcomeKey("clinic_messenger_case",eventKey),
+            draft:{intent:"handoff",requestAction:"change_time",targetCaseKey:offer.target,
+              service:target.details.service,patientName:target.details.patientName,requestedTime,
+              staffAlternativeCorrected:offer.offerKey,replyLanguage:language,messengerRelease,
+              reply:localizedChoice(language,"I’ve passed your revised request for "+requestedTime+" to the clinic. It is not booked yet; please wait for their confirmation.",
+                "Ipinaalam ko po sa clinic ang bago ninyong request para sa "+requestedTime+". Hindi pa ito kumpirmado; hintayin po ang sagot ng clinic.",
+                "Gipahibalo nako ang clinic sa imong bag-ong hangyo para sa "+requestedTime+". Wala pa kini ma-book; hulata ang kumpirmasyon.")}});
         }
       }
       if (!turn && prior?.draft?.staffPageEcho && received > Date.parse(prior.received_at) &&
@@ -4087,6 +4114,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           ...(turn.draft.staffQuestion ? { staffQuestion: turn.draft.staffQuestion } : {}),
           ...(turn.draft.urgentSafetyAlert ? { urgentSafetyAlert: true, messengerRequestAction: "urgent_safety_review" } : {}),
           ...(turn.draft.staffAlternativeAccepted ? {staffAlternativeAccepted:turn.draft.staffAlternativeAccepted} : {}),
+          ...(turn.draft.staffAlternativeCorrected ? {staffAlternativeCorrected:turn.draft.staffAlternativeCorrected} : {}),
           ...(turn.draft.reportedByPhone && { rescheduleReportedByPhone: true }),
           ...(related ? { relatedRequestKey: targetCaseKey } : {}),
           ...(commentSource ? { commentPilotPostId: commentSource.postId, commentPilotCode: commentSource.code } : {}),
