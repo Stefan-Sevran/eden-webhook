@@ -1,0 +1,135 @@
+// Test-only, ephemeral PostgreSQL. Schema bootstrap mirrors test/clinic-workspace-calendar-sql.test.js.
+const {readFileSync} = require("node:fs");
+const {resolve} = require("node:path");
+const {randomUUID, createHash} = require("node:crypto");
+async function createEvaluationDatabase({accountId,locationId,mode}) {
+  const {PGlite} = require("@electric-sql/pglite");
+  const {btree_gist} = require("@electric-sql/pglite/contrib/btree_gist");
+  const db = new PGlite({extensions:{btree_gist}});
+  const owner = randomUUID(), migrations = [];
+  const loadMigration = async path => {
+    const bytes = readFileSync(resolve(__dirname,"..",path));
+    await db.exec(bytes.toString("utf8"));
+    migrations.push({path,sha256:createHash("sha256").update(bytes).digest("hex")});
+  };
+  try {
+    await db.exec(`
+      create role anon; create role authenticated; create role service_role;
+      create schema auth;
+      create function auth.uid() returns uuid language sql stable
+        as 'select nullif(current_setting(''request.jwt.claim.sub'', true), '''')::uuid';
+      create schema extensions;
+      create table public.clinic_locations (id uuid primary key, account_id uuid not null, timezone text not null);
+      create table public.clinic_memberships (account_id uuid not null, user_id uuid not null, role text);
+      create table public.clinic_outcomes (
+        event_key text primary key, account_id uuid, location_id uuid, clinic_id text,
+        kind text, channel text, status text, summary text, details jsonb, notification_state text,
+        occurred_at timestamptz default clock_timestamp()
+      );
+      create table public.clinic_followup_actions (
+        id uuid default gen_random_uuid() primary key,
+        account_id uuid, location_id uuid, event_key text, actor_user_id uuid,
+        action text constraint clinic_followup_actions_action_check check (action in ('booked', 'handled', 'reopened', 'claimed')),
+        appointment_at timestamptz, prior_action_at timestamptz, assigned_user_id uuid,
+        created_at timestamptz,
+        constraint clinic_followup_appointment_check check (appointment_at is null or action = 'booked')
+      );
+      create table public.clinic_google_calendars (location_id uuid primary key);
+      create table public.pearlsmile_calendar_claims (
+        location_id uuid, attempt_until timestamptz, ends_at timestamptz, slot_at timestamptz
+      );
+      create table public.clinic_visit_completions (
+        event_key text primary key, account_id uuid, location_id uuid, appointment_at timestamptz, completed_at timestamptz
+      );
+      create table public.clinic_messenger_turns (conversation_key text, received_at timestamptz);
+      create view public.clinic_followup_states as
+        select distinct on (event_key) event_key, account_id, location_id,
+          case when action in ('rescheduled','restored') then 'booked' else action end as action,
+          actor_user_id, created_at, appointment_at, action as recorded_action,
+          null::timestamptz as previous_appointment_at
+        from public.clinic_followup_actions order by event_key, created_at desc, id desc;
+     `);
+    for (const path of ["sql/clinic-native-calendar.sql", "sql/clinic-shared-calendar.sql", "supabase/migrations/20261205133000_clinic_workspace_calendar.sql",
+      "supabase/migrations/20261205145000_allow_agreed_inquiry_bookings.sql",
+      "supabase/migrations/20261205174000_messenger_visit_responses.sql",
+      "supabase/migrations/20261205181000_clinic_messenger_delivery.sql",
+      "supabase/migrations/20261205190000_messenger_patient_reschedule.sql",
+      "supabase/migrations/20261206044240_harborlight_visit_followup.sql",
+      "supabase/migrations/20261206053211_messenger_patient_checkin.sql",
+      "supabase/migrations/20261206063345_save_manual_booking_in_eden_calendar.sql",
+      "supabase/migrations/20261208090000_messenger_same_day_reminder.sql",
+      "supabase/migrations/20261208100000_messenger_reminder_opt_in.sql",
+      "supabase/migrations/20261208141000_messenger_automatic_booking_beta.sql",
+      "supabase/migrations/20261209130000_messenger_reminders_after_booking.sql"]) {
+      await loadMigration(path);
+    }
+    await db.exec(`
+      alter table public.clinic_messenger_auto_booking_pilots add column if not exists self_reschedule boolean default false;
+      alter table public.clinic_messenger_auto_booking_rules add column if not exists booking_windows jsonb;
+    `);
+    await loadMigration("supabase/migrations/20261218083000_messenger_conversational_reschedule.sql");
+    await loadMigration("supabase/migrations/20261220100000_messenger_booking_confirmation_retry.sql");
+    await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
+      for each row execute function public.guard_clinic_followup_transition();`);
+
+    await db.query("insert into public.clinic_locations values ($1,$2,'Asia/Manila')",[locationId,accountId]);
+    await db.query("insert into public.clinic_memberships values ($1,$2,'owner')",[accountId,owner]);
+    async function as(role, fn) {
+      await db.exec("set role " + role);
+      try {
+        if(role==="authenticated") await db.query("select set_config('request.jwt.claim.sub',$1,false)",[owner]);
+        return await fn();
+      } finally { await db.exec("reset role"); }
+    }
+    if (mode==="auto") {
+      await db.query("insert into public.clinic_messenger_auto_booking_pilots values ($1)",[locationId]);
+      await as("authenticated",async()=>{
+        await db.query("select public.workspace_messenger_auto_booking($1,p_select_eden=>true)",[locationId]);
+        await db.query("select public.workspace_messenger_auto_booking($1,'Skin consultation',true,array[0,1,2,3,4,5,6]::smallint[],'10:00','18:00',60,0)",[locationId]);
+      });
+    }
+    // Test-only committed-row audit: same transaction as the underlying change.
+    await db.exec(`
+      create table public.ecn_eval_audit(seq bigint generated always as identity primary key,
+        table_name text, operation text, observed_at timestamptz default clock_timestamp(), before_row jsonb, after_row jsonb);
+      create function public.ecn_eval_audit_row() returns trigger language plpgsql security definer set search_path='' as $$
+      begin
+        insert into public.ecn_eval_audit(table_name,operation,before_row,after_row)
+          values (TG_TABLE_NAME,TG_OP,case when TG_OP='INSERT' then null else to_jsonb(OLD) end,
+            case when TG_OP='DELETE' then null else to_jsonb(NEW) end);
+        return null;
+      end $$;
+    `);
+    for(const table of ["clinic_native_calendar_entries","clinic_outcomes","clinic_followup_actions","clinic_messenger_deliveries"]) {
+      await db.exec("create trigger ecn_eval_audit after insert or update or delete on public."+table+
+        " for each row execute function public.ecn_eval_audit_row()");
+    }
+    const rows = async sql => (await db.query(sql)).rows;
+    const snapshot = async () => ({
+      databaseClock:(await rows("select clock_timestamp() as now"))[0].now,
+      calendar:await rows("select * from public.clinic_native_calendar_entries order by id"),
+      outcomes:await rows("select * from public.clinic_outcomes order by event_key"),
+      staffActions:await rows("select * from public.clinic_followup_actions order by created_at,id"),
+      effectiveStaffStates:await rows("select * from public.clinic_followup_states order by event_key"),
+      deliveries:await rows("select * from public.clinic_messenger_deliveries order by event_key,revision,kind"),
+      history:await rows("select seq::text as seq,table_name,operation,observed_at,before_row,after_row from public.ecn_eval_audit order by seq")
+    });
+    const recordOutcome = row=>db.query(`insert into public.clinic_outcomes
+      (event_key,account_id,location_id,clinic_id,kind,channel,status,summary,details,notification_state)
+      values($1,$2,$3,$4,$5,$6,$7,$8,$9,'not_configured') on conflict(event_key) do nothing`,
+      [row.event_key,row.account_id,row.location_id,row.clinic_id,row.kind,row.channel,row.status,row.summary,row.details]);
+    const save = (key,action,prior,slot,duration)=>as("authenticated",()=>db.query(
+      "select public.save_clinic_calendar_appointment($1,$2,$3,$4,$5,$6,$7)",
+      [accountId,locationId,key,action,prior,slot,duration]));
+    const reserve = (key,event,details,primary,backup)=>as("service_role",async()=>(await db.query(
+      "select public.reserve_messenger_auto_booking($1,$2,$3,$4,$5,$6,$7) as result",
+      [accountId,locationId,key,event,details,primary,backup])).rows[0].result);
+    const available = service=>as("service_role",async()=>(await db.query(
+      "select public.messenger_auto_booking_available($1,$2) as result",[locationId,service])).rows[0].result);
+    const finish = (key,event,sent,rejected)=>as("service_role",()=>db.query(
+      "select public.finish_messenger_auto_booking_confirmation($1,$2,$3,$4,$5,$6)",
+      [accountId,locationId,key,event,sent,Boolean(rejected)]));
+    return {owner,migrations,snapshot,recordOutcome,save,reserve,available,finish,close:()=>db.close()};
+  } catch(error) { await db.close(); throw error; }
+}
+module.exports = {createEvaluationDatabase};
