@@ -750,12 +750,13 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
           }).toString();
         }
         // The body is stable across retries, as required by Resend's idempotency key.
+        const urgent = row.kind === "inquiry.followup_needed" && row.details?.urgentSafetyAlert === true;
         const email = {
           from: fromEmail,
           to: [row.notify_to],
-          subject: row.account_id ? "New activity in your Eden Clinic Workspace" :
+          subject: urgent ? "Urgent: review Eden Clinic Workspace now" : row.account_id ? "New activity in your Eden Clinic Workspace" :
             `Eden: ${row.kind.replaceAll(".", " ")} - ${row.clinic_id}`,
-          text: row.account_id
+          text: urgent ? `An urgent patient safety concern needs staff review. Sign in promptly to review the Messenger conversation: ${workspaceUrl.href}` : row.account_id
             ? `There is new activity for your clinic. Sign in to view it: ${workspaceUrl.href}`
             : [
             row.summary,
