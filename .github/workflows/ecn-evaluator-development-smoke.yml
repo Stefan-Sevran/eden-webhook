@@ -1,0 +1,29 @@
+name: ECN evaluator development smoke
+on:
+  push:
+    branches:
+      - codex/ecn-evaluation-runner-v01
+    paths:
+      - '.github/workflows/ecn-evaluator-development-smoke.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-dev:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test test/ecn-evaluation-runner.test.js
+      - name: Bounded live-model development run (simulated operations)
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "::notice::Live model skipped: repository secret is unavailable."
+            exit 0
+          fi
+          node scripts/ecn-evaluation-runner.cjs --live-model --scenario DEV-02 --output "$RUNNER_TEMP/ecn-live-dev.json"
+          node -e 'const r=require(process.env.RUNNER_TEMP+"/ecn-live-dev.json"); const a=r.runs[0]; console.log(JSON.stringify({executionStatus:a.executionStatus,modelCalls:a.modelCalls.map(m=>({state:m.state,returnedModel:m.returnedModel,usage:m.usage})),transport:"simulated",calendar:"simulated"})); if(a.executionStatus!=="completed"||!a.modelCalls.some(x=>x.state==="responded"))process.exitCode=1'
