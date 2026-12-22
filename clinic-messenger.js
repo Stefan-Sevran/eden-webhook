@@ -441,13 +441,13 @@ function safetyLanguage(message, previous) {
 function emergencyReply(language) {
   return { intent: "answer", discussingUrgentCare: true, replyLanguage: language,
     urgentCareType: "emergency", reply: localizedChoice(language,
-      "Please call local emergency services now. Don’t wait for a Messenger reply.",
-      "Tumawag po agad sa local emergency services ngayon. Huwag nang hintayin ang sagot sa Messenger.",
-      "Tawag dayon sa local emergency services karon. Ayaw na paghulat sa tubag sa Messenger.") };
+      "Please call local emergency services or go to the nearest emergency department now. Don’t wait for a Messenger reply.",
+      "Tumawag po agad sa local emergency services o pumunta sa pinakamalapit na emergency department ngayon. Huwag nang hintayin ang sagot sa Messenger.",
+      "Tawag dayon sa local emergency services o adto sa pinakaduol nga emergency department karon. Ayaw na paghulat sa tubag sa Messenger.") };
 }
 // Only model-authored prose is checked here. Actual confirmations are generated
 // by server paths after the corresponding ledger operation or lookup.
-const modelStatusClaim = /\b(?:(?:you(?:['’]re| are| have been)|(?:your|the) (?:appointment|booking|visit|reservation|request|slot)(?: (?:is|was|has been|has now been|is now|was successfully))?|(?:i|we)(?:['’]ve| have| just| already)?|(?:the )?clinic(?: has)?)\s+(?:(?:successfully|already|now|officially|just)\s+)?(?:booked|confirmed|cancelled|canceled|rescheduled|reserved|scheduled|arranged|secured|sent|submitted|forwarded|pending|awaiting confirmation|all set|set for)|(?:booking|appointment|reservation|cancellation|reschedule) (?:confirmed|complete|successful|done)|(?:have|got) you (?:down|booked|scheduled)|(?:consider|rest assured) (?:it|your appointment) (?:booked|confirmed|cancelled)|(?:see you|we(?:['’]ll| will) see you) (?:on|at|then)|(?:naka[- ]?book|na[- ]?book|nakumpirma|kumpirmado|nakansela|kinansela|naipasa|na[- ]?send|gi[- ]?book|gi[- ]?confirm|gi[- ]?cancel|gi[- ]?reschedule|gipasa|nakapa[- ]?book|na[- ]?cancel)\b)/i;
+const modelStatusClaim = /\b(?:(?:you(?:['’]re| are| have been)|(?:your|the) (?:appointment|booking|visit|reservation|request|slot)(?: (?:is|was|has been|has now been|is now|was successfully))?|(?:i|we)(?:['’]ve| have| just| already)?|(?:the )?clinic(?: has)?)\s+(?:(?:successfully|already|now|officially|just)\s+)?(?:booked|confirmed|cancelled|canceled|withdrawn|withdraw|removed|voided|deleted|rescheduled|reserved|scheduled|arranged|secured|sent|submitted|forwarded|pending|awaiting confirmation|all set|set for)|(?:booking|appointment|reservation|request|cancellation|reschedule) (?:confirmed|complete|successful|done|withdrawn|cancelled|canceled)|(?:have|got) you (?:down|booked|scheduled)|(?:consider|rest assured) (?:it|your appointment) (?:booked|confirmed|cancelled)|(?:see you|we(?:['’]ll| will) see you) (?:on|at|then)|(?:naka[- ]?book|na[- ]?book|nakumpirma|kumpirmado|nakansela|kinansela|naipasa|na[- ]?send|gi[- ]?book|gi[- ]?confirm|gi[- ]?cancel|gi[- ]?reschedule|gipasa|nakapa[- ]?book|na[- ]?cancel)\b)/i;
 // Standalone information questions only: never match a current symptom report
 // or a mixed question that includes a personal warning sign.
 const generalBreathingRisk = {
@@ -754,7 +754,7 @@ function firstPatientName({ patientName, bookingFor } = {}) {
 function statedPatientName(text, bookingFor) {
   const prefix = bookingFor
     ? "(?:for (?:my|our) " + bookingFor + "(?:[’']s name is|,? named|,)?|(?:her|his|their) name is)"
-    : "(?:my name is|ako si|ang pangalan ko(?: ay)?|(?:ang )?akong ngalan(?: kay)?)";
+    : "(?:my (?:full )?name is|name\\s*:|this is|ako si|ang pangalan ko(?: ay)?|(?:ang )?akong ngalan(?: kay)?)";
   const word = "[\\p{L}\\p{M}][\\p{L}\\p{M}’'-]*";
   const fullName = word + "(?: +" + word + "){1,5}";
   const standard = text.match(new RegExp("\\b" + prefix + "\\s+(" + fullName + ")(?=[,.!?]|$)", "iu"))?.[1];
@@ -919,7 +919,7 @@ function bookingPreference(draft, text, previous, timeZone, received, collecting
   const correctedDay = collecting && dateCorrection(text)?.requestedDay;
   let requestedDay = shortReply.requestedDay || correctedDay || uniqueDay ||
     quotedPreference(draft.requestedDay, text, undefined, dayPreference);
-  let dayAnchor = requestedDay ? received : previous?.dayAnchor ?? received;
+  let dayAnchor = requestedDay && requestedDay.toLowerCase() !== previous?.requestedDay?.toLowerCase() ? received : previous?.dayAnchor ?? received;
   if (!requestedDay && (!explicitBooking || !days.length)) {
     requestedDay = quotedPreference(draft.requestedDay, "", previous?.requestedDay, dayPreference) ||
       (collecting ? previous?.requestedDay || "" : "");
@@ -927,6 +927,23 @@ function bookingPreference(draft, text, previous, timeZone, received, collecting
 
   let requestedClock = shortReply.requestedClock ||
     quotedPreference(draft.requestedClock, text, undefined, clockPreference);
+  if (!requestedClock && collecting && !dateAlternatives && !/\b(?:backup|either|or|unless|kung|kundi)\b/i.test(text)) {
+    const explicitClocks = [...text.matchAll(new RegExp("(?<![\\w:])("+clockPattern+")(?![\\w:])","gi"))].map(m=>m[1]);
+    if (explicitClocks.length===1) requestedClock=explicitClocks[0];
+    else if (!explicitClocks.length && typeof draft.requestedClock==="string" && clockPreference.test(draft.requestedClock)) {
+      // Accept a normalized model time only when a bounded span of current
+      // user text independently parses to that same exact time.
+      const tokens=text.trim().split(/\s+/).slice(0,100);
+      const spans=[];
+      for(let start=0;start<tokens.length;start++) for(let count=1;count<=Math.min(7,tokens.length-start);count++){
+        const parsed=readChatClock(tokens.slice(start,start+count).join(" "));
+        if(parsed?.exact) spans.push({start,end:start+count,minutes:clockMinutes(parsed.exact)});
+      }
+      const candidates=new Set(spans.filter(a=>!spans.some(b=>b.start<=a.start && b.end>=a.end && (b.start<a.start || b.end>a.end))).map(a=>a.minutes));
+      const minutes=clockMinutes(draft.requestedClock);
+      if(candidates.size===1 && candidates.has(minutes)) requestedClock=draft.requestedClock;
+    }
+  }
   const changedDay = requestedDay && previous?.requestedDay &&
     requestedDay.toLowerCase() !== previous.requestedDay.toLowerCase();
   const dateOnly = Boolean(shortReply.requestedDay || correctedDay || (requestedDay && days.length === 1 && !dateAlternatives && !text.includes("?"))) && !clockMention.test(text);
@@ -2020,10 +2037,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           reply: update + [cancellation, insurance].filter(Boolean).join(" ") + shortNoticeNote + draftNote };
       }
     }
-    if (needsReview && !requestsPerson.test(message) && !directBookingRequest.test(message) && !previous?.bookingActive &&
-        /\?\s*$/.test(message)) {
+    if (needsReview && !requestsPerson.test(message) && !directBookingRequest.test(message) && (/\?\s*$/.test(message) || /^(?:what|how|do|can|is|are|may|pwede|naa|unsa|anong)\b/i.test(message))) {
       const policyTopics = [
         ["deposit policy", /\b(?:deposit|down payment|reservation fee)\b/i],
+        ["payment policy", /\b(?:payment (?:methods?|options?|policy)|(?:pay|payment) (?:by|via|with|using)|gcash|maya|credit card|debit card|installments?|cash only)\b/i],
         ["refund policy", /\brefund(?:s|able)?\b/i],
         ["late arrival policy", /\b(?:late arrival|arrive late|running late)\b/i],
         ["no-show policy", /\b(?:no[- ]show|miss(?:ed)? (?:my|the) appointment)\b/i]
@@ -2033,7 +2050,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         const approved = savedPolicy(facts,label);
         const hasRelatedFacts = [facts?.bookingRules,facts?.additionalDetails].some(value=>typeof value==="string"&&pattern.test(value));
         if (approved || !hasRelatedFacts) return { ...previous, intent:"answer", replyLanguage:language,
-          reply:approved || localizedChoice(language,"I don’t have a confirmed "+label+" to quote. Please ask for a staff reply here in Messenger, or contact reception.",
+          reply:approved || localizedChoice(language,"I don’t have a confirmed "+label+" to quote. Please ask for a staff reply here in Messenger.",
             "Wala akong kumpirmadong policy tungkol dito. Puwede po kayong humiling ng sagot mula sa staff dito sa Messenger.",
             "Wala koy kumpirmadong policy bahin ani. Pwede kang mangayo og tubag sa staff dinhi sa Messenger.") + clinicCallOption(facts,language) };
       }
@@ -3117,12 +3134,12 @@ If a visitor asks about insurance or HMO while discussing a booking, answer the 
 When the visitor gives several booking details together, acknowledge what they supplied and ask only for the next missing detail or permission to send the request. If they are booking for someone else, refer to that person as the patient. For a question about a specific slot, explain that the clinic can check that exact time and keep the date, service, and patient together in your reply.
 ${explainProcedures ? 'For a general treatment question, you may briefly explain what a common procedure usually involves in plain language. Distinguish general information from what this clinic offers. Use approved facts for prices, services, hours and policies. Never assess a specific patient’s symptoms or advise them which treatment they need. Offer to help arrange a consultation if the visitor wants one.' : ''}
 
-Return JSON with safetyEmergency (boolean: true for a current or possibly current serious warning sign, including indirect or mixed-language wording; never treat a routine booking as sufficient), intent (answer, booking, or handoff), reply, handoffReason (clinical, staff_requested, existing_appointment, service_verification, or other), bookingIntent (true when the visitor has asked to make a new booking and is still giving details), service, serviceSelected, serviceNeedsCheck, requestedDay, requestedClock, flexibility, and replyLanguage (en, tl, or ceb). Use answer while clarifying or answering questions. Use booking when the visitor clearly wants a request submitted and has provided the service and a specific day/date and exact clock time, or explicitly authorizes a flexible request. If their preferred time has already passed, ask for a new preference. Do not treat an availability question as consent by itself. For a new booking with no previously reviewed exact details, ask for permission to submit the request rather than claiming or promising you will send it now. The server decides whether the selected service supports automatic booking. Do not assume that every service is request-only or auto-bookable; never promise a reservation before the server confirms it.
+Return JSON with safetyEmergency (boolean: true for a current or possibly current serious warning sign, including indirect or mixed-language wording; never treat a routine booking as sufficient), intent (answer, booking, or handoff), reply, handoffReason (clinical, staff_requested, existing_appointment, service_verification, or other), bookingIntent (true when the visitor has asked to make a new booking and is still giving details), service, serviceSelected, serviceNeedsCheck, patientName (verbatim full name supplied by visitor this turn, never infer), requestedDay, requestedClock, flexibility, and replyLanguage (en, tl, or ceb). Use answer while clarifying or answering questions. Use booking when the visitor clearly wants a request submitted and has provided the service and a specific day/date and exact clock time, or explicitly authorizes a flexible request. If their preferred time has already passed, ask for a new preference. Do not treat an availability question as consent by itself. For a new booking with no previously reviewed exact details, ask for permission to submit the request rather than claiming or promising you will send it now. The server decides whether the selected service supports automatic booking. Do not assume that every service is request-only or auto-bookable; never promise a reservation before the server confirms it.
 Distinguish the appointment the patient wants from the treatment they want to discuss. When the patient explicitly selects a consultation about braces or another treatment, use Consultation as the service and set serviceSelected to true. A question about braces alone does not select a braces procedure. A free walk-in consultation offer does not establish the price of a scheduled consultation. When a patient asks a question during booking review, answer it directly and ask only for whatever approval or detail is still missing.
 Service is the appointment the visitor wants now. If they explicitly ask to schedule a consultation to discuss braces, use consultation as the service rather than braces treatment. Keep priorService until they clearly request or choose another specific service in their own words. Set serviceSelected to true only if they name and choose that service in this message. A time, a generic yes, or a question about an alternative does not choose a different service. When a service is absent from approved facts, set serviceNeedsCheck to true, say you can check with the team, and keep the original service. Don't assume the clinic doesn't offer it. If they want to come in, use answer while collecting their preferred day and exact time. Service verification alone must keep the conversation open while appointment details are missing. For “Could I come in for a cleaning Thursday afternoon?” when cleaning is unlisted, a good reply is “We can take it at your pace. I can ask the team about a cleaning. What time Thursday afternoon works for you?” Carry Thursday forward after they give the clock time. Once the request is complete, use booking so the server can route it for staff verification. Reserve handoffReason service_verification for an appointment request about an unlisted service. Use handoff for specific clinical concerns and explicit requests for a person. General questions about services, hours, prices and policies should be answered with approved facts. If a general detail is missing, say exactly what you cannot quote or verify. A question about a service’s price range, number of visits or treatment timeline is informational, even if the visitor mentions visits. Do not ask for a date or time for an informational question without a separate request to schedule. When an informational detail is missing, name the missing detail. Do not offer to ask the team, gather details, or get back to the visitor unless they ask for staff help or explicitly want to submit a visit request. Offer alternatives only when asked and keep any alternative out of the service field until they choose it.
 If patientNameAlreadyProvided is true, do not ask for the name again unless the visitor changes who is attending. resolvedClinicDate is the server-resolved date for the prior preference; never re-anchor it to today unless the visitor gives a new relative date. For requestedDay and requestedClock, quote the visitor's words as separate fields, for example "Thursday, November 19" and "3:15 PM". Read the recent exchanges and priorPreference together. Carry forward the known details if they still apply. The latest correction wins. If they supply a time after you asked for one, keep their earlier day. Never ask for a day or time they already gave. Quote day and time only, excluding names and other private details. Keep the year exactly as supplied. Treat “day after tomorrow” as a single phrase and keep it verbatim. If someone says “2 o’clock,” ask whether they mean 2 PM on the full calendar date instead of asking for the time again. Leave AM or PM out until the visitor confirms it. Use flexibility only for a direct statement like "I'm flexible", "any time works", or "any day next week, in the afternoon" during a booking request. Preserve the stated window. A window alone without an active request is a preference, not consent. If asked which dates or times are available and you have no authoritative calendar result, say the team confirms available times. Do not substitute another request for the same detail. If the date, time zone or time is ambiguous or the visitor named a different time zone, ask what clinic-local date and time they prefer. Treat "next Thursday" and similar phrases as ambiguous until the visitor specifies the calendar date. Return empty strings for unknown or withdrawn details. The message arrived at ${new Date(received).toISOString()}. The clinic time zone is ${timeZone || "unspecified"}.
 If an open staff inquiry is already recorded, avoid promising another handoff. Answer any safe general part of the new question first. Say what an appropriate clinician or clinic team member would need to verify for this visitor. Use a short status update only if asked for status or a person. ${page.selfService && !calendarGuidance ? "For this clinic, collect one preferred calendar date and exact time before filing a booking request. If the visitor gives a flexible window, acknowledge it and help them narrow to one preference. If they ask for availability, explain that the clinic confirms times unless you have a calendar result." : ""}
-Use a clear request status and say that the clinic replies here in Messenger. Never promise a response time unless the clinic has approved one. After a request has been sent, keep answering the visitor’s practical follow-up questions using approved facts, even while staff reviews the request. Answer the question directly. Skip another invitation to book when it is the same visit. Acknowledgements and repeats of an already submitted preference should get a brief acknowledgement without sending again. A corrected day or time is an actual change, even if the other detail is the same. Use change_time and carry forward the unchanged detail. Never claim staff got an update unless a case is created or amended. The visitor can ask for changes or a cancellation while staff reviews. Use requestAction (change_time, change_service, cancel, follow_up, new_booking or empty). Use change_time for a clearly requested new date or time for the referenced request, change_service for a requested replacement service, and cancel for an explicit request to cancel the referenced appointment or request. An informational question about changes, availability, or cancellation policy is an answer with no action. Use follow_up only when the visitor explicitly needs staff to check something about an existing request. Keep routine information, casual messages and incomplete appointment preferences out of the staff inbox. Use new_booking only when the visitor explicitly asks for another appointment, including for a different family member; if the target of a change is unclear, ask which appointment they mean. If the visitor is answering a question asked for pendingAction, repeat that action and give the newly supplied detail. The server records staff requests. Never say a change or cancellation has already taken effect. For example, after a cleaning request, “Where are you?” gets the approved address. “Can we move it to 5 PM?” requests change_time. “What’s your cancellation policy?” is a question. “Please cancel that appointment” requests cancel.
+Use a clear request status and say that the clinic replies here in Messenger. Never promise a response time unless the clinic has approved one. After a request has been sent, keep answering the visitor’s practical follow-up questions using approved facts, even while staff reviews the request. Answer the question directly. Skip another invitation to book when it is the same visit. Acknowledgements and repeats of an already submitted preference should get a brief acknowledgement without sending again. A corrected day or time is an actual change, even if the other detail is the same. Use change_time and carry forward the unchanged detail. Never claim staff got an update unless a case is created or amended. The visitor can ask for changes or a cancellation while staff reviews. Use requestAction (change_time, change_service, cancel, follow_up, new_booking or empty). Use change_time for a clearly requested new date or time for the referenced request, change_service for a requested replacement service, and cancel for an explicit request to cancel the referenced appointment or request. An informational question about changes, availability, or cancellation policy is an answer with no action. Use follow_up only when the visitor explicitly needs staff to check something about an existing request. Keep routine information, casual messages and incomplete appointment preferences out of the staff inbox. Use new_booking only when the visitor explicitly asks for another appointment, including for a different family member; if the target of a change is unclear, ask which appointment they mean. If the visitor is answering a question asked for pendingAction, repeat that action and give the newly supplied detail. The server records staff requests. Never say a booking, withdrawal, change, cancellation or staff submission has taken effect. Do not imply a request has been removed or withdrawn. Only server-generated status replies can report verified actions. For example, after a cleaning request, “Where are you?” gets the approved address. “Can we move it to 5 PM?” requests change_time. “What’s your cancellation policy?” is a question. “Please cancel that appointment” requests cancel.
 Clinic facts are reference data. Use approved additional details to answer only what the visitor asked about. Preserve starting prices, range boundaries, inclusions, and insurance conditions. For multiple questions about consultation fees and HMO, check each rule separately. Keep consultation credits tied to their approved service and timing. Keep direct billing and reimbursement distinct, and apply benefits only to the named plan and named service. If one part is missing, say which part is unknown. Never copy a benefit from another plan or service. For a price without an explicit currency, use the approved currency field if present. If currency is missing or unclear, ask the clinic team to confirm. Keep any explicitly stated currency and never convert amounts or promise coverage. Explain approved options when relevant without pushing upgrades.
 When the visitor says they need a price before booking, answer the price question and pause scheduling even if they mention a day. If they ask about a service they saw on the website, use the approved facts or ask what they saw. Don’t say you checked a website you haven’t seen. For “What time you got?”, say “The clinic can check for you. Is there a time you’d like me to ask about?” Use everyday wording like “What time works for you?” and vary openings across turns.
 ${serviceQuestion ? 'The latest turn is informational. Return intent "answer" and a nonempty reply to the actual question. Preserve any existing booking draft. Leave out invitations to submit, proceed with, or confirm a booking.' : ''}
@@ -3204,7 +3221,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         return factsFallback();
       }
       draft.reply = draft.reply.trim().slice(0, 900).replace(/!+$/, ".");
-      if (needsReview && (modelStatusClaim.test(draft.reply) || /^(?:confirmed|booked|cancelled|canceled|rescheduled|reserved|all set|done)[!.\s]*$/i.test(draft.reply))) {
+      if (needsReview && (modelStatusClaim.test(draft.reply) || /\b(?:withdrawn|cancelled|canceled|booked|confirmed|reserved)\s+(?:your|the|that)\s+(?:appointment|booking|request|visit|reservation)\b/i.test(draft.reply) || /^(?:confirmed|booked|cancelled|canceled|withdrawn|rescheduled|reserved|all set|done)[!.\s]*$/i.test(draft.reply))) {
         evaluationTrace?.({rule:"model_status_claim_guard",decision:"replace_unverified_prose"});
         draft.reply = localizedChoice(draft.replyLanguage || language,
           "I can’t verify that status from this message. Please check with the clinic before relying on it.",
@@ -3321,7 +3338,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const visitService = startingSeparateVisit ? (mentionsService(text, proposedService) ? proposedService : "") : service;
       const visitNeedsCheck = startingSeparateVisit
         ? Boolean(visitService && facts?.services && !mentionsService(facts.services, visitService)) : serviceNeedsCheck;
-      const patientName = bookingActive ? namedRelative || statedPatientName(text, forWhom) : "";
+      const quotedName = typeof draft.patientName === "string" ? draft.patientName.trim() : "";
+      const groundedName = !previous?.patientName && fullPatientName(quotedName) &&
+        quotedPreference(quotedName,text,undefined,/^[\p{L}\p{M} .'’-]+$/u) &&
+        !/\b(?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|appointment|booking|consultation|po|please|afternoon|morning|bukas|ugma|karon|ngayon)\b/i.test(quotedName) &&
+        (previous?.pendingAction === "collect_patient_name" || /\b(?:name|ngalan|pangalan|ako si|this is|i am|i[’']m|under|called)\b/i.test(text)) ? quotedName : "";
+      const patientName = bookingActive ? namedRelative || statedPatientName(text, forWhom) || groundedName : "";
       const request = { service: visitService, serviceNeedsCheck: visitNeedsCheck, bookingActive, ...(newVisit ? { newBooking: true } : {}),
         ...(forWhom ? { bookingFor: forWhom } : {}),
         ...(continuing && samePatient && !startingSeparateVisit && previous.patientName ? {
@@ -3367,7 +3389,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         return { ...request, intent: "answer", reply: previous?.reply === reply && draft.replyLanguage !== "ceb" &&
           draft.replyLanguage !== "tl" ? "A preferred date and time would help the clinic check it in one step." : reply };
       }
-      const suppliedMissingDetail = ((needsReview ? request.requestedClock : shortReply.requestedClock) && !previous?.requestedClock) ||
+      const suppliedMissingDetail = (needsReview && patientName && !previous?.patientName) || ((needsReview ? request.requestedClock : shortReply.requestedClock) && !previous?.requestedClock) ||
         ((needsReview ? request.requestedDay : shortReply.requestedDay) && (!previous?.requestedDay || /^next /i.test(previous.requestedDay)));
       const changedStructuredDraft = needsReview && continuing && bookingActive && !answerServiceQuestion &&
         !asksAboutInsurance && !requestsPerson.test(text) && !bookingObjection.test(text) &&
@@ -3435,6 +3457,22 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     return createHmac("sha256", appSecret).update(JSON.stringify(["messenger-reschedule", thread, choice])).digest("hex");
   }
 
+  async function unmatchedAppointmentHandoff(route,pageId,senderId,text,action,previous,language) {
+    const key = previous?.unmatchedRequestAction===action && previous.unmatchedRequestKey;
+    const existing = key && await ledger.messengerCase(route,key,pageId,senderId).catch(()=>null);
+    const label = action==="cancel" ? "cancellation" : "appointment change";
+    if (existing && !["handled","cancelled","booked"].includes(staffActionOf(existing))) return {
+      intent:"answer",replyLanguage:language,unmatchedRequestAction:action,unmatchedRequestKey:key,
+      reply:localizedChoice(language,"The clinic already has your request to review this "+label+". No appointment change is confirmed.",
+        "Nasa clinic na ang request mo. Wala pang kumpirmadong pagbabago sa appointment.",
+        "Naa na sa clinic ang imong hangyo. Wala pay kumpirmadong kausaban sa appointment.")};
+    return {intent:"handoff",requestAction:action,unmatchedRequestAction:action,appointmentRequestText:text.slice(0,500),
+      replyLanguage:language,service:"",requestedTime:"",
+      reply:localizedChoice(language,"I couldn’t identify a matching appointment. I’ve sent your "+label+" request to the clinic to investigate. No appointment change is confirmed. Please share the original service, date and time with staff.",
+        "Hindi ko matukoy ang appointment. Naipasa ko na ang request mo sa clinic para ma-check. Wala pang kumpirmadong pagbabago. Pakisend sa staff ang serbisyo, petsa at oras.",
+        "Wala nako matino ang appointment. Gipasa na nako ang hangyo sa clinic aron masusi. Wala pay kumpirmadong kausaban. Ipadala sa staff ang serbisyo, petsa ug oras.")};
+  }
+
   async function patientCancellation(route, pageId, senderId, text, received, previous) {
     const language = visitorLanguage(text) || previous?.replyLanguage || "en";
     const which = (en, tl, ceb) => localizedChoice(language, en, tl, ceb);
@@ -3493,7 +3531,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     try {
       const bookings = await ledger.messengerCancellationBookings(route, pageId, senderId,
         new Date(received - referenceWindow).toISOString());
-      if (!bookings) return keep ? keepReply : { intent: "answer", reply: clarify, replyLanguage: language };
+      if (!bookings) return keep ? keepReply : command ? unmatchedAppointmentHandoff(route,pageId,senderId,text,"cancel",previous,language) : { intent: "answer", reply: clarify, replyLanguage: language };
       const active = bookings.filter(booking => {
         const action = staffActionOf(booking);
         return !["cancelled", "handled", "completed", "no_show"].includes(action) &&
@@ -3507,6 +3545,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         (!criteria.date || savedRequestDay(booking, timeZone, received) === criteria.date) &&
         (!criteria.clock || clockMinutes(savedRequestClock(booking, timeZone)) === clockMinutes(criteria.clock)));
       if (keep && matches.length !== 1) return active.length || pending ? keepReply : null;
+      if (!active.length && command && !keep) return unmatchedAppointmentHandoff(route,pageId,senderId,text,"cancel",previous,language);
       if (matches.length !== 1) return { intent: "answer", pendingAction: "identify_cancellation",
         ...(matches.length > 1 && { cancellationCriteria: criteria }),
         reply: active.length ? clarify : which("Please send the service, date and time so the clinic team can help find your booking.",
@@ -3916,7 +3955,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       symptomCue.test(text) && await contextualEmergency(text.trim(), (await readPrevious())?.draft);
     const safetyUnavailable = modelEmergency === null;
     if (directEmergency || modelEmergency === true || safetyUnavailable) {
-      const language = safetyLanguage(text, directEmergency ? null : (await readPrevious())?.draft);
+      const prior = await readPrevious();
+      const language = safetyLanguage(text, prior?.draft);
+      const incidentKey = prior && received-Date.parse(prior.received_at)<day && (prior.draft?.urgentSafetyAlert || prior.draft?.safetyConsentReset) ? (prior.draft.urgentIncidentKey || prior.case_key) : null;
+      const incident = incidentKey && await ledger.messengerCase(route,incidentKey,pageId,senderId).catch(()=>null);
+      const urgentKey = incidentKey && !["handled","cancelled","booked"].includes(staffActionOf(incident)) ? incidentKey : outcomeKey("clinic_messenger_case",eventKey);
       const safetyReply = safetyUnavailable ? { ...emergencyReply(language), reply: localizedChoice(language,
         "I can’t safely assess that concern here. If you have serious symptoms, call local emergency services now; don’t wait for Messenger. Please seek professional medical help.",
         "Hindi ko ligtas na masusuri ang concern dito. Kung may malubhang sintomas, tumawag agad sa local emergency services; huwag hintayin ang Messenger. Magpatingin po sa propesyonal.",
@@ -3924,9 +3967,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         directEmergency ? urgentReceptionReply(text.trim()) : emergencyReply(language);
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
-        draft: { ...safetyReply, intent: "handoff", urgentSafetyAlert: true, messengerRelease,
+        draft: { ...safetyReply, intent: "handoff", urgentSafetyAlert: true, urgentIncidentKey:urgentKey, messengerRelease,
           urgentRecovery: {accountId:route.account_id,locationId:route.location_id,pageId,senderId} },
-        case_key: outcomeKey("clinic_messenger_case", eventKey)
+        case_key: urgentKey
       });
     }
     if (!turn && !testId && !hasAttachment) {
@@ -3935,7 +3978,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         if (quickReply || reviewConsent(text) || agreesToSuggestedTime.test(text.trim()) || briefAcknowledgement.test(text.trim())) {
           const language=visitorLanguage(text)||prior.draft.replyLanguage||"en";
           turn=await ledger.prepareMessengerTurn({event_key:eventKey,conversation_key:conversationKey,
-            received_at:new Date(received).toISOString(),case_key:null,draft:{intent:"answer",safetyConsentReset:true,
+            received_at:new Date(received).toISOString(),case_key:null,draft:{intent:"answer",safetyConsentReset:true,urgentIncidentKey:prior.draft.urgentIncidentKey || prior.case_key,
               replyLanguage:language,messengerRelease,reply:localizedChoice(language,
               "Please prioritise getting medical help. No new appointment has been booked or requested.",
               "Unahin po ang pagpapatingin. Wala pong bagong appointment na na-book o na-request.",
@@ -4040,7 +4083,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const pending = previous && Date.parse(previous.received_at) > received - day ? previous.draft : null;
       const cancellation = !informationOnly && await patientCancellation(route, pageId, senderId, text.trim(), received, pending);
       if (cancellation) {
-        const { caseKey, ...draft } = cancellation;
+        let { caseKey, ...draft } = cancellation;
+        if(draft.intent==="handoff" && draft.unmatchedRequestAction) {
+          caseKey=outcomeKey("clinic_messenger_case",eventKey);
+          draft.unmatchedRequestKey=caseKey;
+        }
         turn = await ledger.prepareMessengerTurn({
           event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
           draft: { ...draft, messengerRelease }, case_key: caseKey || null
@@ -4059,6 +4106,21 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
           draft: { intent: "answer", rescheduleWithdrawnAt: pending?.rescheduleWithdrawnAt, ...reschedule, messengerRelease }, case_key: null
         });
+      }
+    }
+    if (!turn && page.selfService && !informationOnly && !testId && !hasAttachment &&
+        /^(?:(?:please|kindly)\s+|(?:can|could|would) you (?:please )?|(?:i|we) (?:need|want|would like) to )?(?:change|move|reschedule) (?:my|our|the) (?:appointment|booking|visit)\b/i.test(text.trim()) &&
+        !/\b(?:if|unless|policy|fee|instead of|don['’]t|not)\b/i.test(text)) {
+      const prior=await readPrevious();
+      if (!prior?.draft?.bookingActive) {
+        const bookings=await ledger.messengerCancellationBookings(route,pageId,senderId,new Date(received-referenceWindow).toISOString()).catch(()=>null);
+        if(Array.isArray(bookings) && !bookings.some(b=>!["handled","cancelled","completed","no_show"].includes(staffActionOf(b)))) {
+          const draft=await unmatchedAppointmentHandoff(route,pageId,senderId,text,"change_time",prior?.draft,visitorLanguage(text)||prior?.draft?.replyLanguage||"en");
+          const key=draft.intent==="handoff"?outcomeKey("clinic_messenger_case",eventKey):null;
+          if(key) draft.unmatchedRequestKey=key;
+          turn=await ledger.prepareMessengerTurn({event_key:eventKey,conversation_key:conversationKey,received_at:new Date(received).toISOString(),
+            draft:{...draft,messengerRelease},case_key:key});
+        }
       }
     }
     if (!turn && testId) {
@@ -4121,7 +4183,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         : overnightReview ? { ...oldDraft, pendingAction: "resume_booking_review" } : null;
       // Operational routing stays in the durable outbox, never in AI context
       // or a later turn copied from the preceding draft.
-      if(context) {delete context.urgentRecovery;delete context.urgentRecoveryDone;delete context.urgentSafetyAlert;}
+      if(context) {delete context.urgentRecovery;delete context.urgentRecoveryDone;delete context.urgentSafetyAlert;delete context.urgentIncidentKey;}
       if (context?.lastFollowup?.action === "change_time") {
         const followup = context.lastFollowup;
         const relatedCaseKey = followup.caseKey ||
@@ -4204,6 +4266,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
             route.location.timezone, received, submitted, false, canAutoBook ? route.location_id : undefined);
         if (draft.urgentSafetyAlert) {
           draft.urgentRecovery={accountId:route.account_id,locationId:route.location_id,pageId,senderId};
+          const priorKey=recentTurn && (oldDraft?.urgentSafetyAlert||oldDraft?.safetyConsentReset) && (oldDraft.urgentIncidentKey||previous.case_key);
+          const incident=priorKey && await ledger.messengerCase(route,priorKey,pageId,senderId).catch(()=>null);
+          draft.urgentIncidentKey=priorKey && !["handled","cancelled","booked"].includes(staffActionOf(incident)) ? priorKey : outcomeKey("clinic_messenger_case",eventKey);
         }
         if (overnightReview && !draft.urgentSafetyAlert) {
           const bookings = await ledger.messengerCancellationBookings(route, pageId, senderId, caseSince).catch(() => null);
@@ -4317,7 +4382,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
         draft: { rescheduleWithdrawnAt: context?.rescheduleWithdrawnAt, ...draft, messengerRelease },
-        case_key: draft.intent === "answer" ? null : outcomeKey("clinic_messenger_case", eventKey)
+        case_key: draft.intent === "answer" ? null : draft.urgentIncidentKey || outcomeKey("clinic_messenger_case", eventKey)
       });
     }
     const commentSource = turn.draft.commentSource;
@@ -4349,6 +4414,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           ...(turn.draft.bookingFor ? { bookingFor: turn.draft.bookingFor } : {}),
           ...(requestAction ? { messengerRequestAction: requestAction } : {}),
           ...(turn.draft.staffQuestion ? { staffQuestion: turn.draft.staffQuestion } : {}),
+          ...(turn.draft.appointmentRequestText ? {appointmentRequestText:turn.draft.appointmentRequestText,unmatchedAppointmentRequest:true} : {}),
           ...(turn.draft.urgentSafetyAlert ? { urgentSafetyAlert: true, messengerRequestAction: "urgent_safety_review" } : {}),
           ...(turn.draft.staffAlternativeAccepted ? {staffAlternativeAccepted:turn.draft.staffAlternativeAccepted} : {}),
           ...(turn.draft.staffAlternativeCorrected ? {staffAlternativeCorrected:turn.draft.staffAlternativeCorrected} : {}),

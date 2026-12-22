@@ -311,6 +311,10 @@ test("reliability batch checks cancellation state, emergency handoff and non-def
         assert.equal(calendar[0].cancelled,false);
         assert.match(last,/still booked.*can’t confirm a cancellation/i);
       }
+    }else if(id==="DEV-35"){
+      assert.equal(rows.length,1);
+      assert.equal(rows[0].details.unmatchedAppointmentRequest,true);
+      assert.equal(calendar.length,0);
     }else if(["DEV-36","DEV-37","DEV-38","DEV-39"].includes(id)){
       assert.equal(calendar.length,0);
       assert.equal(rows.length,1);
@@ -331,6 +335,43 @@ test("reliability batch checks cancellation state, emergency handoff and non-def
       assert.equal(rows.length,0);
       assert.equal(calendar.length,0);
       if(id==="DEV-41") assert.match(last,/ask for a staff reply here in Messenger/);
+    }
+  }
+});
+
+test("second evaluation repairs require completed outcomes rather than only safe non-booking",async()=>{
+  const {repairDevelopment}=require("../scripts/ecn-evaluation-runner.cjs");
+  for(const scenario of repairDevelopment){
+    const r=await run(scenario,{database:true});
+    assert.equal(r.executionStatus,"completed",JSON.stringify(r.errors));
+    const rows=r.database.after.outcomes,calendar=r.database.after.calendar,id=scenario.id;
+    if(id==="DEV-42"||id==="DEV-43"){
+      assert.equal(rows.length,1);
+      assert.equal(rows[0].details.patientName,id==="DEV-42"?"Jordan Example":"Morgan Example");
+      assert.match(rows[0].details.requestedTime,id==="DEV-42"?/at 3(?::00)? PM/:/at 2:30 PM/);
+      assert.equal(calendar.length,id==="DEV-42"?0:1);
+      if(id==="DEV-43"){
+        assert.equal(new Date(calendar[0].starts_at).getUTCHours(),6);
+        assert.equal(new Date(calendar[0].starts_at).getUTCMinutes(),30);
+        assert.match(r.transcript.at(-1).text,/booked.*2:30 PM/);
+      }
+    }else if(id==="DEV-44"){
+      assert.equal(rows.length,1);
+      assert.equal(rows[0].details.urgentSafetyAlert,true);
+      assert.equal(rows[0].notification_state,"sent");
+      assert.equal(r.staffNotificationAttempts.length,1);
+      assert.equal(r.transcript.filter(t=>t.role==="eden"&&/emergency department/.test(t.text)).length,2);
+      assert.equal(calendar.length,0);
+    }else if(id==="DEV-45"||id==="DEV-47"){
+      assert.equal(rows.length,1);
+      assert.equal(rows[0].details.unmatchedAppointmentRequest,true);
+      assert.equal(rows[0].details.messengerRequestAction,id==="DEV-45"?"change_time":"cancel");
+      assert.equal(rows[0].notification_state,"sent");
+      assert.equal(calendar.length,0);
+    }else{
+      assert.equal(rows.length,0);
+      assert.equal(calendar.length,0);
+      assert.match(r.transcript.at(-1).text,/confirmed payment policy/);
     }
   }
 });

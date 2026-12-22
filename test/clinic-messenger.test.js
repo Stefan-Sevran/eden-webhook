@@ -4908,3 +4908,14 @@ test("cancellation status is read-only and reflects the original scoped appointm
   assert.equal(f.cases.size,1);
   assert.equal(f.modelInputs.length,0);
 });
+
+test("withdrawal and alternate status claims are blocked without a ledger record",async t=>{
+  for(const [i,reply] of ["Your request has been withdrawn.","I've withdrawn your request.","I've cancelled that booking.","Your booking was removed."].entries()) await t.test(reply,async()=>{
+    const f=fixture(null,null,()=>({intent:"answer",reply,replyLanguage:"en"}));
+    f.route.status="connected";f.route.location.messenger_facts={services:"Skin consultation",bookingMode:"requests"};
+    const m=f.make({pages:new Map([[pageId,{...page,selfService:true}]])});
+    await m.processPayload(payload("withdraw-status-"+i,"Could you tell me about the clinic?",timestamp));
+    assert.match(f.sends.at(-1).message.text,/can’t verify that status/);
+    assert.equal(f.cases.size,0);
+  });
+});
