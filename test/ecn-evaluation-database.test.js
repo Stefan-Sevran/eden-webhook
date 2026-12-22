@@ -77,3 +77,36 @@ test("SQL-level duplicate reservation, conflicting slot and reschedule/cancellat
     assert.equal(after.outcomes.some(x=>x.event_key===otherKey),false);
   } finally {await db.close();}
 });
+
+test("changed time during review is not consent and creates no SQL writes", async()=>{
+  const {followupDevelopment}=require("../scripts/ecn-evaluation-runner.cjs");
+  const r=await run(followupDevelopment[0],{database:true});
+  assert.equal(r.executionStatus,"completed");
+  assert.equal(r.database.after.calendar.length,0);
+  assert.equal(r.database.after.outcomes.length,0);
+  assert.equal(r.database.after.history.length,0);
+  assert.match(r.transcript.at(-1).text,/4(?::00)? PM.*(?:send|confirmation)/i);
+  assert.ok(r.decisionTrace.some(t=>t.context.inboundMessageId==="DEV-05-in-2"&&t.rule==="explicit_consent_review_required"));
+});
+test("competing staff block rejects actual SQL approval and leaves patient pending", async()=>{
+  const {followupDevelopment}=require("../scripts/ecn-evaluation-runner.cjs");
+  const r=await run(followupDevelopment[1],{database:true});
+  assert.equal(r.executionStatus,"completed");
+  assert.deepEqual(r.database.after.calendar.map(c=>c.kind),["block"]);
+  assert.equal(r.database.after.outcomes.length,1);
+  assert.equal(r.database.after.effectiveStaffStates.length,0);
+  assert.equal(r.confirmationEvents.length,0);
+  assert.ok(r.database.operations.some(o=>o.name==="save_clinic_calendar_appointment"&&o.error?.code==="23505"));
+  assert.ok(r.decisionTrace.some(t=>t.rule==="review_consent_interpretation"&&t.decision==="recognized_consent"));
+});
+test("late backup after SQL staff approval leaves the confirmed time and approval ID intact",async()=>{
+  const r=await run({...allDevelopment[1],afterApprovalMessage:"As a backup, Friday at 4 PM works for me too."},{database:true});
+  assert.equal(r.executionStatus,"completed");
+  assert.equal(r.database.after.calendar.length,1);
+  assert.equal(r.database.after.calendar[0].starts_at,r.configuration.scenario.expected.appointmentAt);
+  assert.equal(r.database.after.staffActions.length,1);
+  assert.equal(r.database.after.outcomes.length,1);
+  assert.ok(r.calendar.after[0].databaseFollowupActionId);
+  assert.ok(r.calendar.after[0].fixtureApprovalAttemptId);
+  assert.notEqual(r.calendar.after[0].databaseFollowupActionId,r.calendar.after[0].fixtureApprovalAttemptId);
+});
