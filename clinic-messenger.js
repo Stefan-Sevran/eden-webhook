@@ -7,6 +7,7 @@ const { validReminderContact } = require("./appointment-reminders");
 const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
+const rescheduleOfferLifetime = 15 * 60_000;
 const recentConversationLimit = 500;
 const messengerRelease = "1.2.5-beta.12";
 const startFreshTest = "EDEN_START_FRESH_TEST";
@@ -974,10 +975,12 @@ const patchTestTopic = /\b(?:patch[- ]tests?|test spots?|spot tests?)\b/i;
 const asksStaffToConfirm = /\b(?:can|could|would) (?:you (?:please )?(?:ask|have) )?(?:someone|staff|(?:the )?clinic team|reception)\b.{0,55}\b(?:check|confirm|verify|clarify)\b|\b(?:please )?(?:ask|have) (?:someone|(?:the )?clinic(?: team)?|reception|staff)\b.{0,45}\b(?:check|confirm|verify|clarify)\b/i;
 
 const asksCancellationPolicy = /\b(?:can|could|may|would)\s+(?:i|we)\s+(?:still\s+)?(?:cancel|reschedule)\b|\b(?:cancellation|rescheduling)\s+(?:policy|fee|notice)\b|\bwhat happens if (?:i|we) (?:cancel|reschedule|change my mind)\b/i;
-const asksLocalCancellationFee = /^(?:may (?:fee|bayad) (?:po )?ba kung|naa ba[yi]? (?:fee|bayad) kung) (?:mag[- ]?cancel|kanselahin)\b/i;
+const asksLocalCancellationFee = /^(?:may (?:fee|bayad) (?:po )?ba|naa ba[yi]? (?:fee|bayad)) (?:kung|if) (?:mag[- ]?cancel|kanselahin|(?:[im]ag[- ]?|i[- ]?)?reschedule|ilipat|ibalhin)\b/i;
 const cancellationTopic = /\b(?:cancell?(?:ation|ing|ed)?|(?:mag[- ]?)?kansel(?:a|ahin)|mag[- ]?cancel)\b/i;
 const shortCancellationNotice = /\b(?:short notice|late cancellation|(?:less than|under|within|fewer than|kulang sa|mas mababa sa)\s+\d+\s*(?:(?:ka\s+)?oras|hours?))\b/i;
 const keepCurrentAppointment = /^(?:(?:actually|wait|no|on second thought|sige(?: po)?)[,.!\s]+)*(?:keep (?:it|(?:my |the )?(?:appointment|booking|visit|original(?: time)?)|the current time)(?: na lang)?|don[’']t cancel(?: (?:it|my (?:appointment|booking)))?|never mind)[.!,\s]*$/i;
+const keepBothAppointments = /^(?:(?:actually|wait|wag na pala|huwag na pala|ayaw na lang)[,\s]+)?(?:please )?keep both\b[^?]*$/i;
+const moveFamilyAppointment = /^(?:(?:can|could|would) (?:we|i|you) |please |paki[- ]?)?(?:move|reschedule|ilipat|ibalhin)\s+(?:po\s+)?(?:my (?:mom|mother|dad|father|child|son|daughter|wife|husband|partner|sister|brother)[’']s (?:appointment|booking|visit)|(?:ang )?(?:appointment|booking) (?:ni )?(?:mama|papa|nanay|tatay))\b/i;
 const keepNamedAppointment = /^(?:please\s+)?keep (?:my|the) ([^.!?]+?)[.!\s]*$/i;
 const keepLocalAppointment = /^(?:ituloy (?:na lang )?(?:po )?(?:ang |yung )?(?:appointment|booking) ko|ipadayon (?:lang )?(?:palihog )?(?:ang )?akong (?:appointment|booking))[.!,\s]*$/i;
 const asksInsurancePolicy = /\b(?:insurance|hmos?)\b.{0,45}\b(?:accepted|accept|cover(?:ed|age)?|take|policy)\b|\b(?:accept|take|use|which|any|in-network)\b.{0,45}\b(?:insurance|hmos?)\b/i;
@@ -3307,8 +3310,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const options = previous?.rescheduleOptions;
     const candidates = previous?.rescheduleVisitChoices;
     if (!payload && (candidates?.length || previous?.identifiedRescheduleVisit) &&
-        (keepCurrentAppointment.test(message) || /^(?:(?:actually|wait)[,\s]+)?(?:please )?keep both\b[^?]*$/i.test(message))) {
-      return { replyLanguage: languageHint, reply: visitPrompt("I’ll leave your appointments as they are.",
+        (keepCurrentAppointment.test(message) || keepBothAppointments.test(message))) {
+      return { replyLanguage: languageHint, rescheduleWithdrawnAt: now(), reply: visitPrompt("I’ll leave your appointments as they are.",
         "Hindi ko babaguhin ang mga appointment ninyo.", "Dili nako usbon ang inyong mga appointment.") };
     }
     const chooseVisit = choices => ({
@@ -3317,7 +3320,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       reply: visitPrompt(
         "Which appointment would you like to move?", "Aling appointment ang gusto ninyong ilipat?",
         "Unsang appointment ang gusto ninyong ibalhin?") + "\n" + choices.map(visit =>
-        `${visit.service} · ${visit.day} · ${visit.clock} (${clinicTimeLabel(route.location.timezone)})`).join("\n")
+        `${visit.patientName ? visit.patientName + " · " : ""}${visit.service} · ${visit.day} · ${visit.clock} (${clinicTimeLabel(route.location.timezone)})`).join("\n")
     });
     const moveVisit = !payload && /^(?:(?:can|could|would) (?:we|i|you) |please )?(?:move|reschedule) (?:my |the )?([\p{L}][\p{L} -]{0,59}?)(?: to (?:a later|another|a different|a new) (?:date|day|time))?[.!?]*$/iu.exec(message);
     const genericMove = !payload && /^(?:please )?(?:reschedule|change (?:the )?time)[.!?]*$/i.test(message);
@@ -3328,7 +3331,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         Date.parse(visit.staffAction?.appointment_at) > now() &&
         (!service || serviceLabel(visit.details.service || "") === serviceLabel(service)))
         .sort((a, b) => Date.parse(a.staffAction.appointment_at) - Date.parse(b.staffAction.appointment_at))
-        .map(visit => ({ key: visit.event_key, service: visit.details.service,
+        .map(visit => ({ key: visit.event_key, service: visit.details.service, patientName: visit.details.patientName,
           day: savedRequestDay(visit, route.location.timezone, now()), clock: savedRequestClock(visit, route.location.timezone) }));
     };
     const datedCommand = !payload && /^(?:(?:actually|wait|sorry|on second thought)[,!.\s]+)*(?:(?:can|could|would) (?:we|i|you) |please |paki[- ]?)?(?:move|reschedule|ilipat|ibalhin|i[- ]reschedule)\s+(.+)/i.exec(message);
@@ -3366,6 +3369,13 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           "Aling appointment ang gusto ninyong ilipat? Pakisend ang serbisyo, petsa at oras.",
           "Unsang appointment ang gusto ninyong ibalhin? Ipadala ang serbisyo, petsa ug oras.")
       };
+    }
+    if (!payload && moveFamilyAppointment.test(message) && !identifiedVisit) {
+      const choices = candidates?.length ? candidates : await listVisits();
+      if (choices.length) return chooseVisit(choices);
+      return { replyLanguage: languageHint, reply: visitPrompt("Which appointment should I look for? Please send its date and time.",
+        "Anong appointment ang hahanapin ko? Pakisend ang petsa at oras.",
+        "Unsang appointment akong pangitaon? Ipadala ang petsa ug oras.") };
     }
     if (candidates?.length && (moveVisit || genericMove)) return chooseVisit(candidates);
     if (moveVisit || genericMove) {
@@ -3441,6 +3451,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           "Nag-expire na o hindi na bakante ang oras na iyon. Naka-book pa rin ang appointment mo. Mag-reply ng Reschedule para makita ang mga bakanteng oras.",
           "Na-expire na o dili na bakante ang maong oras. Naka-book gihapon ang imong appointment. Tubag og Reschedule para makita ang mga bakanteng oras.") };
       }
+      if (Number(expiry) - rescheduleOfferLifetime <= previous?.rescheduleWithdrawnAt) {
+        return { ...previous, replyLanguage: language, reply: which(
+          "Reply Reschedule to choose from the current times.",
+          "Mag-reply ng Reschedule para pumili sa mga kasalukuyang oras.",
+          "Tubag og Reschedule aron makapili sa mga oras karon.") };
+      }
       Object.assign(input, { reference, version: Number(version), slot: new Date(Number(starts)).toISOString(), eventKey });
     }
     const result = await ledger.messengerPatientReschedule(route, pageId, senderId, input);
@@ -3448,7 +3464,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       .format(new Date(value));
     if (result.status === "unavailable" && route.location_id === autoRescheduleLocation && !open && !pick) return null;
     if (result.status === "options") {
-      const until = String(now() + 15 * 60_000);
+      const until = String(now() + rescheduleOfferLifetime);
       const quickReplies = result.slots.map(slot => {
         const choice = [result.reference, result.version, Date.parse(slot), until].join("-");
         return {
@@ -3634,7 +3650,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (reschedule) {
         turn = await ledger.prepareMessengerTurn({
           event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
-          draft: { intent: "answer", ...reschedule, messengerRelease }, case_key: null
+          draft: { intent: "answer", rescheduleWithdrawnAt: pending?.rescheduleWithdrawnAt, ...reschedule, messengerRelease }, case_key: null
         });
       }
     }
@@ -3684,9 +3700,18 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const caseKey = priorCase?.draft?.targetCaseKey || priorCase?.case_key;
       let submitted = caseKey && await ledger.messengerCase(route, caseKey, pageId, senderId);
       const lastChange = priorCase?.draft?.lastFollowup;
-      const context = previous && Date.parse(previous.received_at) > received - day
+      const recentTurn = previous && Date.parse(previous.received_at) > received - day;
+      const oldDraft = previous?.draft;
+      const overnightReview = !recentTurn && page.selfService && !informationOnly && !testId && !hasAttachment &&
+        previous?.state === "sent" && !previous.case_key && Date.parse(previous.received_at) > received - 2 * day &&
+        ["review_booking_request", "resume_booking_review"].includes(oldDraft?.pendingAction) &&
+        oldDraft.requestedDay && oldDraft.requestedClock && fullPatientName(oldDraft.patientName) &&
+        (asksBookingRecap.test(text) || reviewConsent(text, oldDraft.requestedClock, false, oldDraft.service,
+          reviewRequest(oldDraft, oldDraft.patientName, visitorLanguage(text) || oldDraft.replyLanguage, route.location.timezone).reply));
+      const context = recentTurn
         ? { ...(lastChange?.targetCaseKey === caseKey && { lastFollowup: lastChange }), ...previous.draft,
-          ...(previous.case_key ? { bookingActive: false } : {}) } : null;
+          ...(previous.case_key ? { bookingActive: false } : {}) }
+        : overnightReview ? { ...oldDraft, pendingAction: "resume_booking_review" } : null;
       if (context?.lastFollowup?.action === "change_time") {
         const followup = context.lastFollowup;
         const relatedCaseKey = followup.caseKey ||
@@ -3767,6 +3792,24 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
               reply: receptionPhoneReply(route.location.messenger_facts, receptionLanguage) }
           : await draftReply(page, context, history, message.text, route.location.messenger_facts,
             route.location.timezone, received, submitted, false, canAutoBook ? route.location_id : undefined);
+        if (overnightReview) {
+          const bookings = await ledger.messengerCancellationBookings(route, pageId, senderId, caseSince).catch(() => null);
+          const booking = bookings?.find(visit => ["booked", "rescheduled", "restored"].includes(staffActionOf(visit)) &&
+            visit.details.patientName?.toLowerCase() === oldDraft.patientName.toLowerCase() &&
+            serviceLabel(visit.details.service) === serviceLabel(oldDraft.service) &&
+            (visit.details.requestedTime === oldDraft.requestedTime ||
+              savedRequestDay(visit, route.location.timezone, received) === oldDraft.dayLabel &&
+              clockMinutes(savedRequestClock(visit, route.location.timezone)) === clockMinutes(oldDraft.requestedClock)));
+          if (booking) {
+            const time = savedRequestDay(booking, route.location.timezone, received) + " · " +
+              savedRequestClock(booking, route.location.timezone);
+            const language = visitorLanguage(text) || oldDraft.replyLanguage;
+            draft = { intent: "answer", replyLanguage: language, reply: localizedChoice(language,
+              `Your ${oldDraft.service} is already booked for ${time}.`,
+              `Kumpirmado na ang ${oldDraft.service} mo sa ${time}.`,
+              `Kumpirmado na ang imong ${oldDraft.service} sa ${time}.`) };
+          }
+        }
         if (informationOnly && (draft.intent === "booking" || draft.backupAmendment ||
             ["cancel", "change_time", "change_service"].includes(draft.requestAction))) {
           draft = bookingPhoneReferral(route.location.messenger_facts, draft.replyLanguage || visitorLanguage(message.text) ||
@@ -3860,7 +3903,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
-        draft: { ...draft, messengerRelease }, case_key: draft.intent === "answer" ? null : outcomeKey("clinic_messenger_case", eventKey)
+        draft: { rescheduleWithdrawnAt: context?.rescheduleWithdrawnAt, ...draft, messengerRelease },
+        case_key: draft.intent === "answer" ? null : outcomeKey("clinic_messenger_case", eventKey)
       });
     }
     const commentSource = turn.draft.commentSource;
