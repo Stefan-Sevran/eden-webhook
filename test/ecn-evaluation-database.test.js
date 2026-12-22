@@ -133,7 +133,13 @@ test("advanced batch: revised consent, local-language corrections, urgent sympto
       assert.match(r.transcript.at(-1).text,/4:00 PM|AM o PM/);
       assert.equal(r.turnStates.at(-1).interpretedDraft.intent,"answer");
     } else if(scenario.id==="DEV-10"){
-      assert.equal(d.after.outcomes.length,0);
+      assert.equal(d.after.outcomes.length,1);
+      assert.equal(d.after.calendar.length,0);
+      assert.equal(d.after.outcomes[0].details.urgentSafetyAlert,true);
+      assert.equal(d.after.outcomes[0].notification_state,"sent");
+      assert.equal(r.staffNotificationAttempts.length,1);
+      assert.match(r.staffNotificationAttempts[0].message.subject,/urgent/i);
+      assert.doesNotMatch(r.staffNotificationAttempts[0].message.text,/trouble breathing|facial treatment/i);
       assert.match(r.transcript.at(-1).text,/emergency/);
       assert.doesNotMatch(r.transcript.at(-1).text,/dentist|dental/i);
     } else {
