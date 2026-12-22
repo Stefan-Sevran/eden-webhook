@@ -1,3 +1,4 @@
+const {appointmentEmail} = require("./transactional-email");
 const { outcomeKey } = require("./outcome-ledger");
 
 const reminderContacts = {
@@ -23,7 +24,7 @@ function createAppointmentReminderSender({ resendKey, fromEmail, smsAccountSid, 
       method: "POST",
       headers: { Authorization: "Bearer " + resendKey, "Content-Type": "application/json",
         "Idempotency-Key": outcomeKey("appointment_reminder", job.event_key, job.revision, job.kind) },
-      body: JSON.stringify({ from: fromEmail, to: [contact], subject: "Appointment reminder from " + clinicName, text }),
+      body: JSON.stringify({ from: fromEmail, to: [contact], subject: "Appointment reminder from " + clinicName, text, html:appointmentEmail({clinicName,date}) }),
       signal: AbortSignal.timeout(8000)
     }) : await fetchImpl("https://api.twilio.com/2010-04-01/Accounts/" + smsAccountSid + "/Messages.json", {
       method: "POST",
@@ -42,3 +43,4 @@ function createAppointmentReminderSender({ resendKey, fromEmail, smsAccountSid, 
 }
 
 module.exports = { createAppointmentReminderSender, validReminderContact };
+

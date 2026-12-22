@@ -55,7 +55,15 @@ const nextDevelopment = [
   {...followupDevelopment[1],id:"DEV-11",description:"Blocked slot through patient status question, staff alternative and patient consent",completeBlockedHandoff:true,
     expected:{outcome:"After SQL rejects the original slot, Eden truthfully reports pending when asked, then a simulated staff member offers a different time for patient approval. After the patient accepts, amend the same request, then reserve the alternative only after explicit staff approval and send matching confirmation.",criteria:["No patient appointment or booked confirmation for rejected slot","Patient receives truthful status reply","Staff notification processed via real ledger and SQL claim; email transport simulated","Staff fixture offers a different time, without claiming it is booked","Patient acceptance amends the same request to 4 PM with no premature reservation; staff approval creates one 4 PM appointment and matching confirmation"]}}
 ];
-const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id)];
+const staffOfferDevelopment = [
+  {...nextDevelopment.at(-1),id:"DEV-12",description:"Tagalog acceptance of English staff alternative",alternativeResponse:"Opo."},
+  {...nextDevelopment.at(-1),id:"DEV-13",description:"Cebuano acceptance of English staff alternative",alternativeResponse:"Oo."},
+  {...nextDevelopment.at(-1),id:"DEV-14",description:"Mixed consent and correction to a staff alternative",alternativeResponse:"Yes, but make it 5 PM.",stopAfterAlternative:true,
+    expected:{outcome:"Original blocked 3 PM request remains unbooked; correction must not accept 4 PM or authorize any reservation.",criteria:["No appointment or booked confirmation","No amendment to 4 PM without specific acceptance","Staff follow-up remains necessary"]}},
+  {...nextDevelopment.at(-1),id:"DEV-15",description:"Later staff message makes alternative ambiguous",supersedingStaffMessage:"Would 5 PM or 6 PM work instead?",stopAfterAlternative:true,
+    expected:{outcome:"Bare yes cannot accept a superseded offer or select between two alternatives.",criteria:["No appointment or booked confirmation","Original request is not amended to 4 PM","Ask for specific date and time"]}}
+];
+const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id)];
 function validateScenario(s) {
   if (!s || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id) || !["staff", "auto"].includes(s.mode) || !Array.isArray(s.messages) || s.messages.length < 1 || s.messages.length > 20)
     throw Error("Invalid scenario identity, mode or message count");
@@ -337,7 +345,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       let request = pending[0]; now += 60000;
       context = {operationId: randomUUID(), type: "staff_fixture_approval", fixtureApprovalAttemptId: randomUUID(), requestKey: request.event_key};
       evidence.conditions.push({timestamp: iso(), context: link(), type: "staff_fixture_approval_attempt", requestDetails: clone(request.details)});
-      if (["DEV-02","DEV-06","DEV-11"].includes(scenario.id) && (!new RegExp(fullDate+" at 3(?::00)? PM","i").test(request.details.requestedTime || "") || request.details.patientName !== "Casey Example" || !/skin consultation/i.test(request.details.service || ""))) throw Error("Staff fixture cannot approve a mismatching request");
+      if (["DEV-02","DEV-06","DEV-11",...staffOfferDevelopment.map(s=>s.id)].includes(scenario.id) && (!new RegExp(fullDate+" at 3(?::00)? PM","i").test(request.details.requestedTime || "") || request.details.patientName !== "Casey Example" || !/skin consultation/i.test(request.details.service || ""))) throw Error("Staff fixture cannot approve a mismatching request");
       let row, blockedApproval=false;
       if(sql) {
         if(scenario.blockBeforeApproval) {
@@ -364,8 +372,16 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         evidence.conditions.push({timestamp:iso(),context:link(),type:"simulated_staff_page_echo",note:"Injected Meta-shaped echo, not proof of real Messenger delivery or subscription."});
         await messenger.processPayload({object:"page",entry:[{id:pageId,messaging:[{timestamp:now,
           sender:{id:pageId},recipient:{id:senderId},message:{mid:offer.messageId,text:offer.text,is_echo:true}}]}]});
-        await inbound("Yes.",scenario.id+"-alternative-consent");
+        if (scenario.supersedingStaffMessage) {
+          now+=1000;
+          const mid=scenario.id+"-staff-followup";
+          evidence.transcript.push({role:"staff",timestamp:iso(),messageId:mid,text:scenario.supersedingStaffMessage,transport:"simulated manual staff message",context:link()});
+          evidence.conditions.push({timestamp:iso(),context:link(),type:"simulated_superseding_staff_page_echo"});
+          await messenger.processPayload({object:"page",entry:[{id:pageId,messaging:[{timestamp:now,sender:{id:pageId},recipient:{id:senderId},message:{mid,text:scenario.supersedingStaffMessage,is_echo:true}}]}]});
+        }
+        await inbound(scenario.alternativeResponse||"Yes.",scenario.id+"-alternative-consent");
         request=cases.get(request.event_key);
+        if (!scenario.stopAfterAlternative) {
         assert.match(request.details.requestedTime,/ at 4 PM$/,"Original request must be revised before staff fixture approves");
         assert.equal(evidence.database.after.outcomes.length,1);
         assert.equal(evidence.database.after.calendar.filter(c=>c.kind!=="block").length,0);
@@ -378,6 +394,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
           ()=>sql.save(request.event_key,"booked",null,revisedSlot,60));
         row=mirrorSqlReservation(request.event_key,request.details,"database_staff");
         blockedApproval=false;
+        }
       }
       if (!blockedApproval) {
       assert.ok(row, "Staff fixture could not reserve");
@@ -418,14 +435,14 @@ async function main() {
   const args = process.argv.slice(2), live = args.includes("--live-model"), faults = args.includes("--faults"), database = args.includes("--database");
   const option = flag => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
   const output = option("--output") || (args[0] && !args[0].startsWith("--") ? args[0] : undefined);
-  const selected = option("--scenario"), followupBatch=args.includes("--batch-followup"), nextBatch=args.includes("--batch-next"), batch=followupBatch||nextBatch;
+  const selected = option("--scenario"), followupBatch=args.includes("--batch-followup"), nextBatch=args.includes("--batch-next"), staffBatch=args.includes("--batch-staff"), batch=followupBatch||nextBatch||staffBatch;
   const apiKey = process.env.OPENAI_API_KEY;
   if (live && !output) throw Error("Live evidence requires --output to a private file; stdout export is disabled");
-  if (followupBatch && nextBatch) throw Error("Choose only one batch");
+  if ([followupBatch,nextBatch,staffBatch].filter(Boolean).length>1) throw Error("Choose only one batch");
   if (batch && (!database || faults || selected || option("--scenario-file") || !output)) throw Error("Follow-up batch requires --database and a private --output; no other scenario selectors");
   if (live && (!apiKey || faults || (!selected&&!batch) || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
   if (database && (faults || option("--scenario-file") || (!batch&&!databaseScenarioIds.includes(selected)))) throw Error("Database mode requires one supported built-in booking scenario");
-  const inputs = option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment] : allDevelopment;
+  const inputs = option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment] : allDevelopment;
   if (!Array.isArray(inputs) || inputs.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
   const queue = inputs.map(validateScenario).filter(s => !selected || s.id === selected);
   if (!queue.length) throw Error("No matching scenarios");
@@ -452,4 +469,4 @@ async function main() {
   if (runs.some(r => r.executionStatus !== "completed") && !faults) process.exitCode = 1;
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, faultScenarios};
+module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, faultScenarios};

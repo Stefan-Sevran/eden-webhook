@@ -4690,3 +4690,36 @@ test("staff offer pilot binds an explicit patient acceptance to one untouched re
   assert.equal(f.cases.size,1);
   assert.equal(request.details.messengerAmendments.length,1);
 });
+
+test("staff offer pilot guards corrections, language switches, superseding messages and staff races", async t => {
+  for (const [label, response, intervention, accepts] of [
+    ["Tagalog acceptance", "Opo.", null, true],
+    ["Cebuano acceptance", "Oo.", null, true],
+    ["Correction is not consent to offered slot", "Yes, but make it 5 PM.", null, false],
+    ["Decline", "No, thank you.", null, false],
+    ["New ambiguous staff offer", "Yes.", "Would 5 PM or 6 PM work instead?", false],
+    ["Staff already claimed request", "Yes.", "claimed", false]
+  ]) await t.test(label, async () => {
+    const f=fixture(null,null,()=>({intent:"booking",service:"Skin consultation",requestedDay:"Monday, November 9, 2026",requestedClock:"3 PM",reply:"Would you like to book?"}));
+    f.route.status="connected";
+    f.route.location.timezone="Asia/Manila";
+    f.route.location.messenger_facts={services:"Skin consultation: ₱800.",hours:"Daily 10 AM to 6 PM Manila time.",bookingMode:"requests"};
+    const freshTestThread=outcomeKey("clinic_messenger_thread",accountId,locationId,pageId,sender);
+    const m=f.make({pages:new Map([[pageId,{...page,selfService:true}]]),freshTestThread,staffOfferPilot:true});
+    const echo=(mid,text,at)=>({object:"page",entry:[{id:pageId,messaging:[{timestamp:at,sender:{id:pageId},recipient:{id:sender},message:{mid,text,is_echo:true}}]}]});
+    await m.processPayload(payload("intake","Can I book a skin consultation on Monday, November 9 at 3 PM? My name is Casey Example.",timestamp));
+    await m.processPayload(payload("consent","Yes, please.",timestamp+100));
+    assert.equal(f.cases.size,1);
+    const request=[...f.cases.values()][0];
+    await m.processPayload(echo("offer","Sorry, 3 PM is no longer available. Would 4 PM Manila time work for you instead? It is not booked yet.",timestamp+200));
+    if (intervention==="claimed") f.touch();
+    else if (intervention) await m.processPayload(echo("newer-offer",intervention,timestamp+300));
+    await m.processPayload(payload("patient-answer",response,timestamp+400));
+    assert.match(request.details.requestedTime,accepts?/4 PM/:/3 PM/);
+    assert.doesNotMatch(f.sends.at(-1).message.text,/you.re booked/i);
+    if (accepts) {
+      assert.equal(f.cases.size,1);
+      assert.equal(request.details.messengerAmendments.length,1);
+    }
+  });
+});
