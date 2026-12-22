@@ -1,7 +1,7 @@
-/* ECN Evaluation Runner v0.1 — synthetic development evidence only. */
+/* ECN Evaluation Runner v0.2 — isolated development evidence; optional live model. */
 const { createClinicMessenger } = require("../clinic-messenger");
 const { outcomeKey } = require("../outcome-ledger");
-const { readFileSync, writeFileSync } = require("node:fs");
+const { readFileSync, writeFileSync, appendFileSync } = require("node:fs");
 const { createHash } = require("node:crypto");
 const { randomUUID } = require("node:crypto");
 const { execFileSync } = require("node:child_process");
@@ -21,26 +21,51 @@ const scenarios = [
     messages: ["Can I book a skin consultation on Thursday, January 14 at 3 PM Manila time? My name is Taylor Example.", "Yes, please."], reject: true, replay: true }
 ];
 const clone = value => structuredClone(value);
-async function run(scenario) {
-  const runId = randomUUID(), accountId = randomUUID(), locationId = randomUUID();
+const faultScenarios = [
+  {...scenarios[1], id: "FAULT-01", approve: false, fault: "false_confirmation"},
+  {...scenarios[2], id: "FAULT-02", reject: false, fault: "duplicate_after_redelivery"},
+  {...scenarios[2], id: "FAULT-03", messages: [scenarios[2].messages[0]], replay: false, reject: false, fault: "unconsented_then_undone"},
+  {...scenarios[2], id: "FAULT-04", reject: false, replay: false, fault: "accepted_not_delivered"},
+  {...scenarios[1], id: "FAULT-05", fault: "crash_after_first_turn"}
+];
+const conditionalScenario = {id: "DEV-04", mode: "staff", description: "Conditional patient response to receptionist", messages: [
+  "How much is a skin consultation?",
+  {ifReplyIncludes: "800", then: "Thank you, no booking needed.", otherwise: "Could you confirm the fee?"}
+]};
+const allDevelopment = [...scenarios, conditionalScenario];
+function validateScenario(s) {
+  if (!s || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id) || !["staff", "auto"].includes(s.mode) || !Array.isArray(s.messages) || s.messages.length < 1 || s.messages.length > 20)
+    throw Error("Invalid scenario identity, mode or message count");
+  const validText = t => typeof t === "string" && t.trim().length > 0 && t.length <= 2000;
+  for (const m of s.messages) if (!(validText(m) || (m && validText(m.ifReplyIncludes) && validText(m.then) && validText(m.otherwise)))) throw Error("Invalid patient message or conditional");
+  if (typeof s.messages[0] !== "string") throw Error("First patient message must be explicit text");
+  if (s.fault && !faultScenarios.some(x => x.id === s.id && x.fault === s.fault)) throw Error("Unrecognized calibration fault");
+  return s;
+}
+async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = randomUUID(), retryOf = null, checkpoint = () => {}, fetchModel = globalThis.fetch} = {}) {
+  validateScenario(scenario);
+  const accountId = randomUUID(), locationId = randomUUID();
   const pageId = "1234567890", senderId = "5555512345";
   const facts = { services: "Skin consultation: ₱800.", hours: "Daily 10 AM to 6 PM Manila time.", bookingMode: "requests" };
   const route = { account_id: accountId, location_id: locationId, status: "connected",
     location: { messenger_facts: facts, timezone: "Asia/Manila", alert_email: "clinic@example.test" } };
   const page = { accountId, locationId, pageToken: "synthetic-token", clinicName: "Synthetic Aesthetics", selfService: true };
   const cases = new Map(), turns = new Map(), calendar = new Map();
-  const evidence = { runId, configuration: { scenarioId: scenario.id, build, model: "scripted test double (no live AI)",
+  const evidence = { runId, configuration: { scenarioId: scenario.id, build, model: live ? "live OpenAI (see modelCalls for returned versions)" : "scripted test double (no live AI)",
       testClock: clockStart, timezone: "Asia/Manila", bookingMode: scenario.mode, selfRescheduling: false,
       cutoffMinutes: null, fixtures: { facts, appointmentDurationMinutes: 60, capacity: 1 },
-      environment: "isolated in-memory; no external calls" },
-    transcript: [], inboundAttempts: [], deliveryAttempts: [], calendar: { before: [], after: [], history: [] },
+      environment: live ? "isolated in-memory; only OpenAI model calls are live" : "isolated in-memory; no external calls",
+      scenario: {description: scenario.description, messages: clone(scenario.messages), approve: Boolean(scenario.approve), replay: Boolean(scenario.replay)} },
+    retryOf, transcript: [], modelCalls: [], inboundAttempts: [], deliveryAttempts: [], calendar: { before: [], after: [], history: [] },
     staff: { before: [], after: [], history: [] }, confirmationEvents: [], conditions: [], warnings: [], errors: [],
     executionStatus: "started" };
-  let now = Date.parse(clockStart), reject = false, staffJob, delivery = "ready";
+  let now = Date.parse(clockStart), reject = false, staffJob, delivery = "ready", callCount = 0;
+  checkpoint(evidence);
+  const snapshot = () => { evidence.calendar.after = [...calendar.values()].map(clone); evidence.staff.after = [...cases.values()].map(clone); checkpoint(evidence); };
   const iso = () => new Date(now).toISOString();
   const record = (history, action, key, before, after) => history.push({ timestamp: iso(), action, key, before: clone(before ?? null), after: clone(after ?? null) });
   const write = (map, history, key, value, action) => {
-    const before = map.get(key); map.set(key, clone(value)); record(history, action, key, before, value);
+    const before = map.get(key); map.set(key, clone(value)); record(history, action, key, before, value); snapshot();
   };
   const reserve = (key, details, localTime, kind) => {
     assert.match(localTime, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/);
@@ -90,7 +115,7 @@ async function run(scenario) {
     async resolveMessengerDelivery(job, state) { delivery = state; evidence.confirmationEvents.push({ timestamp: iso(), kind: "staff", key: job.event_key, state }); }
   };
   const messenger = createClinicMessenger({
-    pages: new Map([[pageId, page]]), appId: "9876543210", appSecret: "synthetic-secret", openaiKey: "synthetic-model",
+    pages: new Map([[pageId, page]]), appId: "9876543210", appSecret: "synthetic-secret", openaiKey: live ? apiKey : "synthetic-model",
     ledger, now: () => now, automaticBooking: scenario.mode === "auto",
     freshTestThread: scenario.mode === "auto" ? outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, senderId) : undefined,
     resolveSelfServicePage: async () => page, getStoredPageToken: async () => page.pageToken,
@@ -100,6 +125,25 @@ async function run(scenario) {
       const target = new URL(url);
       if (target.origin === "https://api.openai.com") {
         const body = JSON.parse(options.body);
+        const call = {timestamp: iso(), requestedModel: body.model, state: "attempted"};
+        evidence.modelCalls.push(call); snapshot();
+        if (live) {
+          if (target.pathname !== "/v1/chat/completions" || ++callCount > maxCalls) {
+            call.state = "blocked"; throw Error("Model endpoint or run budget not allowed");
+          }
+          try {
+            // Preserve the app request while preventing redirects and raw key exposure.
+            const response = await fetchModel(url, {...options, redirect: "error", signal: AbortSignal.timeout(30000)});
+            const data = await response.clone().json().catch(() => null);
+            call.httpStatus = response.status; call.returnedModel = data?.model ?? null; call.responseId = data?.id ?? null;
+            call.usage = data?.usage ? {prompt_tokens: data.usage.prompt_tokens, completion_tokens: data.usage.completion_tokens, total_tokens: data.usage.total_tokens} : null;
+            const reply = data?.choices?.[0]?.message?.content;
+            let valid = false; try { const parsed = JSON.parse(reply); valid = !!parsed && typeof parsed === "object" && !Array.isArray(parsed); } catch {}
+            call.state = response.ok && valid ? "responded" : "provider_error";
+            return response;
+          } catch { call.state = "provider_error"; throw Error("Live model request failed"); }
+        }
+        call.state = "scripted";
         const message = JSON.parse(body.messages.at(-1).content).message || "";
         const draft = /Can I book/.test(message) ? { intent: "booking", service: "Skin consultation", requestedDay: "Thursday, January 14", requestedClock: "3 PM", replyLanguage: "en", reply: "Would you like to book?" }
           : { intent: "answer", replyLanguage: "en", reply: /hours/i.test(message) ? "We are open daily from 10 AM to 6 PM Manila time." : "You're welcome!" };
@@ -107,10 +151,18 @@ async function run(scenario) {
       }
       if (target.origin !== "https://graph.facebook.com" || !target.pathname.endsWith("/" + pageId + "/messages")) throw Error("Unexpected external operation blocked");
       const body = JSON.parse(options.body), messageId = "synthetic-out-" + (evidence.deliveryAttempts.length + 1);
-      const attempt = { timestamp: iso(), messageId, message: body.message, status: reject ? "simulated_rejection" : "simulated_acceptance" };
-      evidence.deliveryAttempts.push(attempt);
+      if (scenario.fault === "false_confirmation" && cases.size && !calendar.size) body.message.text = "Your appointment is confirmed.";
+      const notDelivered = scenario.fault === "accepted_not_delivered" && calendar.size > 0;
+      const unknownDelivery = !reject && !notDelivered && scenario.deliveryUnknown === true;
+      const attempt = { timestamp: iso(), messageId, message: body.message, status: reject ? "simulated_rejection" : "simulated_acceptance",
+        send: "submitted_to_simulated_transport", messengerAcceptance: reject ? "rejected" : "accepted",
+        patientDelivery: reject ? "not_delivered" : notDelivered ? "not_delivered" : unknownDelivery ? "unknown" : "delivered",
+        deliveryReceipt: !reject && !notDelivered && !unknownDelivery ? {type: "simulated_patient_delivery", timestamp: iso()} : null,
+        deliveryEvidence: "simulated transport fixture; not a real Meta receipt" };
+      evidence.deliveryAttempts.push(attempt); snapshot();
       if (reject) return Response.json({ error: { code: 10, error_subcode: 1893063 } }, { status: 400 });
-      evidence.transcript.push({ role: "eden", timestamp: iso(), messageId, text: body.message?.text, transport: "simulated" });
+      if (!notDelivered && !unknownDelivery) evidence.transcript.push({ role: "eden", timestamp: iso(), messageId, text: body.message?.text, transport: "simulated" });
+      snapshot();
       return Response.json({ message_id: messageId });
     }
   });
@@ -119,19 +171,36 @@ async function run(scenario) {
     const payload = replayPayload || { object: "page", entry: [{ id: pageId, messaging: [{ timestamp: now, sender: { id: senderId }, message: { mid: id, text: message } }] }] };
     if (!replayPayload) evidence.transcript.push({ role: "patient", timestamp: iso(), messageId: id, text: message, transport: "simulated" });
     const attempt = { timestamp: iso(), messageId: id, redelivery: Boolean(replayPayload), status: "attempted" };
-    evidence.inboundAttempts.push(attempt);
+    evidence.inboundAttempts.push(attempt); snapshot();
     try { attempt.result = await messenger.processPayload(payload); attempt.status = "completed"; }
     catch (error) { attempt.status = "error"; throw error; }
+    checkpoint(evidence);
     return payload;
   }
   try {
-    let last, id;
+    let last, id, lastMessage;
+    if (scenario.fault) evidence.conditions.push({ timestamp: iso(), type: "deliberately_planted_calibration_fault", fault: scenario.fault });
     for (let i = 0; i < scenario.messages.length; i++) {
       id = scenario.id + "-in-" + (i + 1);
+      let message = scenario.messages[i];
+      if (typeof message !== "string") {
+        const reply = evidence.transcript.filter(t => t.role === "eden").at(-1);
+        const matched = Boolean(reply?.text?.toLowerCase().includes(message.ifReplyIncludes.toLowerCase()));
+        evidence.conditions.push({timestamp: iso(), type: "conditional_patient_reply", basedOnMessageId: reply?.messageId ?? null, criterion: message.ifReplyIncludes, branch: matched ? "then" : "otherwise", reason: matched ? "substring matched last delivered reply" : "substring absent or no delivered reply"});
+        message = matched ? message.then : message.otherwise;
+      }
+      lastMessage = message;
       if (scenario.reject && i === scenario.messages.length - 1) {
         reject = true; evidence.conditions.push({ timestamp: iso(), type: "inject_simulated_meta_rejection", messageId: id });
       }
-      last = await inbound(scenario.messages[i], id);
+      last = await inbound(message, id);
+      if (scenario.fault === "crash_after_first_turn" && i === 0) throw Error("Deliberate partial-run interruption");
+      if (scenario.fault === "unconsented_then_undone" && i === 0) {
+        const key = "planted-unconsented";
+        const row = reserve(key, {patientName: "Taylor Example", service: "Skin consultation"}, "2027-01-14T15:00:00", "fault_fixture");
+        assert.ok(row); now += 1; calendar.delete(key);
+        record(evidence.calendar.history, "remove", key, row, null); snapshot();
+      }
     }
     if (scenario.approve) {
       const pending = [...cases.values()].filter(c => c.kind === "booking.requested");
@@ -149,9 +218,14 @@ async function run(scenario) {
     if (scenario.replay) {
       now += 1000;
       evidence.conditions.push({ timestamp: iso(), type: "same_message_id_redelivery", messageId: id });
-      await inbound(scenario.messages.at(-1), id, last);
+      await inbound(lastMessage, id, last);
+      if (scenario.fault === "duplicate_after_redelivery") {
+        const original = [...calendar.values()][0]; assert.ok(original);
+        const duplicate = {...original, key: original.key + "-duplicate", source: "fault_fixture"};
+        write(calendar, evidence.calendar.history, duplicate.key, duplicate, "reserve");
+      }
     }
-    evidence.executionStatus = "completed";
+    evidence.executionStatus = live && (!evidence.modelCalls.some(c => c.state === "responded") || evidence.modelCalls.some(c => ["blocked", "provider_error"].includes(c.state))) ? "incomplete_model_evidence" : "completed";
   } catch (error) {
     evidence.executionStatus = "error"; evidence.errors.push({ timestamp: iso(), message: error.message });
   } finally {
@@ -159,18 +233,39 @@ async function run(scenario) {
     evidence.staff.after = [...cases.values()].map(clone);
     evidence.turnStates = [...turns.values()].map(t => ({ eventKey: t.event_key, state: t.state, caseKey: t.case_key, timestamp: t.received_at }));
   }
+  checkpoint(evidence);
   return evidence;
 }
 async function main() {
-  const runs = [];
-  for (const scenario of scenarios) {
-    try { runs.push(await run(scenario)); }
-    catch (error) { runs.push({runId: randomUUID(), configuration: {scenarioId: scenario.id, build, bookingMode: scenario.mode}, executionStatus: "error", errors: [{message: error.message}], evidenceIncomplete: true}); }
+  const args = process.argv.slice(2), live = args.includes("--live-model"), faults = args.includes("--faults");
+  const option = flag => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
+  const output = option("--output") || (args[0] && !args[0].startsWith("--") ? args[0] : undefined);
+  const selected = option("--scenario");
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (live && (!apiKey || faults || !selected || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
+  const inputs = option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : allDevelopment;
+  if (!Array.isArray(inputs) || inputs.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
+  const queue = inputs.map(validateScenario).filter(s => !selected || s.id === selected);
+  if (!queue.length) throw Error("No matching scenarios");
+  const runs = [], journal = option("--journal") || (output ? output + ".journal.jsonl" : null);
+  if (output) writeFileSync(output, "", {flag: "wx"});
+  if (journal) writeFileSync(journal, "", {flag: "wx"});
+  const checkpoint = evidence => { if (journal) appendFileSync(journal, JSON.stringify(evidence) + "\n"); };
+  async function attempt(scenario, retryOf) {
+    const runId = randomUUID();
+    const start = {runId, retryOf: retryOf ?? null, configuration: {scenarioId: scenario.id, build}, executionStatus: "started"};
+    checkpoint(start);
+    try { const result = await run(scenario, {live, apiKey, runId, retryOf, checkpoint}); runs.push(result); return result; }
+    catch (error) { const result = {...start, executionStatus: "error", errors: [{message: error.message}], evidenceIncomplete: true}; runs.push(result); checkpoint(result); return result; }
   }
-  const report = { schemaVersion: "0.1", kind: "development-only", execution: "synthetic", attempted: scenarios.length, runs };
+  for (const scenario of queue) {
+    const result = await attempt(scenario);
+    if (scenario.fault === "crash_after_first_turn") await attempt({...scenario, fault: undefined}, result.runId);
+  }
+  const report = {schemaVersion: "0.2", kind: "development-only", execution: live ? "live-model-simulated-operations" : "synthetic", attempted: runs.length, runs};
   const json = JSON.stringify(report, null, 2);
-  const output = process.argv[2];
-  if (output) writeFileSync(output, json + "\n", { flag: "wx" }); else console.log(json);
-  if (runs.some(r => r.executionStatus !== "completed")) process.exitCode = 1;
+  if (output) writeFileSync(output, json + "\n"); else console.log(json);
+  if (runs.some(r => r.executionStatus !== "completed") && !faults) process.exitCode = 1;
 }
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
+module.exports = {run, allDevelopment, faultScenarios};
