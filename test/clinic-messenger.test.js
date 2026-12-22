@@ -4831,3 +4831,62 @@ test("safety model failure suspends booking and retains an urgent staff item",as
   assert.equal([...f.cases.values()][0].details.urgentSafetyAlert,true);
   assert.equal([...f.cases.values()][0].kind,"inquiry.followup_needed");
 });
+
+test("split intake survives process restart and a fee question, then uses model-extracted time in a fresh review",async()=>{
+  const f=fixture(null,null,input=>{
+    if(input.message.includes("Ako si")) return {intent:"answer",bookingIntent:true,service:"Skin consultation",requestedDay:"Thursday",reply:"What day works?"};
+    if(input.message.includes("afternoon")) {
+      assert.equal(input.priorPreference.requestedDay,"Thursday");
+      assert.equal(input.patientNameAlreadyProvided,true);
+      return {intent:"answer",bookingIntent:true,service:"Skin consultation",requestedClock:"3 PM",reply:"What is your full name?"};
+    }
+    return {intent:"answer",reply:"What would you like to check?"};
+  });
+  f.route.status="connected";f.route.location.timezone="Asia/Manila";
+  f.route.location.messenger_facts={services:"Skin consultation: ₱800.",bookingMode:"requests",hours:"Daily 10 AM to 6 PM."};
+  const options={pages:new Map([[pageId,{...page,selfService:true}]])};
+  const say=async(text,i)=>{await f.make(options).processPayload(payload("split-memory-"+i,text,timestamp+i*100));return f.sends.at(-1).message.text;};
+  await say("Can I book a skin consultation Thursday? Ako si Casey Example.",0);
+  assert.equal([...f.turns.values()].at(-1).draft.patientName,"Casey Example");
+  await say("How much is a skin consultation?",1);
+  const review=await say("In the afternoon I'd prefer 3 PM please.",2);
+  assert.match(review,/Casey Example/);
+  assert.match(review,/November 12.*3 PM/);
+  assert.equal(f.cases.size,0);
+  await say("Yes, please.",3);
+  assert.equal(f.cases.size,1);
+  assert.equal([...f.cases.values()][0].details.patientName,"Casey Example");
+  assert.match([...f.cases.values()][0].details.requestedTime,/November 12.*3 PM/);
+});
+
+test("known 60-minute appointment must finish before closing; corrected latest start still needs consent",async()=>{
+  const f=fixture(null,null,()=>({intent:"booking",service:"Skin consultation",requestedDay:"Thursday",requestedClock:"5:30 PM",reply:"Would you like to book?"}));
+  f.route.status="connected";f.route.location.timezone="Asia/Manila";
+  f.route.location.messenger_facts={services:"Skin consultation: ₱800.",appointmentDurationsMinutes:{"Skin consultation":60},hours:"Daily 10 AM to 6 PM.",bookingMode:"requests"};
+  const m=f.make({pages:new Map([[pageId,{...page,selfService:true}]])});
+  await m.processPayload(payload("late-duration","Can I book a skin consultation Thursday at 5:30 PM? My name is Casey Example.",timestamp));
+  assert.match(f.sends.at(-1).message.text,/latest start.*5:00 PM/i);
+  assert.equal(f.cases.size,0);
+  await m.processPayload(payload("late-duration-correct","5 PM",timestamp+100));
+  assert.equal(f.cases.size,0);
+  // A corrected weekday may require its own clarification, never a write.
+  if([...f.turns.values()].at(-1).draft.pendingAction==="confirm_revised_booking_date")
+    await m.processPayload(payload("late-duration-date","Yes.",timestamp+200));
+  assert.equal(f.cases.size,0);
+  assert.match(f.sends.at(-1).message.text,/Casey Example/);
+  await m.processPayload(payload("late-duration-consent","Yes, please.",timestamp+300));
+  assert.equal(f.cases.size,1);
+  assert.match([...f.cases.values()][0].details.requestedTime,/5 PM/);
+});
+
+test("unverified deposit and refund policy is not invented by the model",async()=>{
+  const f=fixture(null,null,()=>({intent:"answer",reply:"A ₱500 deposit is required and non-refundable."}));
+  f.route.status="connected";f.route.location.messenger_facts={services:"Skin consultation: ₱800.",bookingMode:"requests"};
+  const m=f.make({pages:new Map([[pageId,{...page,selfService:true}]])});
+  await m.processPayload(payload("deposit-policy","Do you require a deposit?",timestamp));
+  assert.match(f.sends.at(-1).message.text,/don’t have a confirmed deposit policy/i);
+  assert.doesNotMatch(f.sends.at(-1).message.text,/500/);
+  f.route.location.messenger_facts.bookingRules="Deposit policy: A ₱200 deposit is required.";
+  await m.processPayload(payload("approved-deposit","Do you require a deposit?",timestamp+100));
+  assert.equal(f.sends.at(-1).message.text,"A ₱200 deposit is required.");
+});

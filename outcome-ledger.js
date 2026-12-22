@@ -509,6 +509,16 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     });
   }
 
+  async function messengerAutoBookingDuration(locationId, service) {
+    const normalized = String(service || "").trim().toLowerCase().replace(/\s+/g," ");
+    const canonical = ["teeth cleaning","dental cleaning","standard cleaning"].includes(normalized) ? "cleaning" : normalized;
+    if (!canonical) return null;
+    const params = new URLSearchParams({select:"duration_minutes",location_id:"eq."+locationId,service:"eq."+canonical,limit:"1"});
+    const [row] = await database("clinic_messenger_auto_booking_rules?"+params);
+    const duration = row?.duration_minutes;
+    return Number.isInteger(duration) && duration >= 5 && duration <= 180 ? duration : null;
+  }
+
   function reserveMessengerAutoBooking(route, caseKey, turnKey, details, primary, backup) {
     return database("rpc/reserve_messenger_auto_booking", {
       method: "POST", body: JSON.stringify({
@@ -836,7 +846,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     commentDraftForReview, transitionCommentDraft,
     saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,
     updateMessengerSetup, touchMessengerTestConnection, activateMessengerSelfService, saveMessengerPageChoice, messengerPageChoice,
-    messengerPatientReschedule, messengerAutoBookingAvailable, reserveMessengerAutoBooking, finishMessengerAutoBookingConfirmation, claimMessengerDelivery, staffMessengerConfirmation, claimStaffMessengerConfirmation, messengerDeliveryStillDue, resolveMessengerDelivery, setAppointmentReminder, stopAppointmentReminders,
+    messengerPatientReschedule, messengerAutoBookingAvailable, messengerAutoBookingDuration, reserveMessengerAutoBooking, finishMessengerAutoBookingConfirmation, claimMessengerDelivery, staffMessengerConfirmation, claimStaffMessengerConfirmation, messengerDeliveryStillDue, resolveMessengerDelivery, setAppointmentReminder, stopAppointmentReminders,
     messengerCase, messengerCancellationBookings, recordMessengerVisitResponse, amendMessengerRequest, messengerTurn, recentMessengerTurn, messengerPageSendRestricted, recentMessengerReplies, prepareMessengerTurn, updateMessengerTurn };
 }
 

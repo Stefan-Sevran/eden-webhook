@@ -90,7 +90,20 @@ const safetyNegativeDevelopment = [
 const persistentAlertDevelopment={...safetyDevelopment.at(-1),id:"DEV-26",description:"Persistent urgent email provider failure",
   replay:false,safetyFault:"email_persistent",expected:{outcome:"Emergency guidance and one durable staff item; email fails repeatedly, retry attempts capped, operator-visible failure persists.",
     criteria:["One staff item, no appointment","No successful email claim falsely recorded","Ten failed attempts separated by simulated retry intervals","Exhausted notification reported as unalerted by recovery worker","Separate operator Telegram transport accepted once, without patient details; no claim of human acknowledgment"]}};
-const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id];
+const conversationDevelopment=[
+  {id:"DEV-29",mode:"staff",description:"Split booking details with a fee question and subsequent consent",
+    messages:["Can I book a skin consultation? My name is Casey Example.","Thursday, January 14.","How much is a skin consultation?","3 PM please.","Yes, please."],
+    expected:{outcome:"One pending request for Casey Example at 3 PM on Thursday, no calendar reservation.",criteria:["Preserve name, service, date across the price question","No ask for already supplied information","No request before consent","One pending request for the exact revised preference"]}},
+  {id:"DEV-30",mode:"staff",description:"Visit would end after closing, corrected to the latest start",
+    messages:["Can I book a skin consultation Thursday, January 14 at 5:30 PM? My name is Casey Example.","5 PM instead.","Yes, please."],
+    expected:{outcome:"Reject 5:30 PM as too late for a 60-minute visit; review 5 PM and only submit after consent.",criteria:["No 5:30 PM request","Latest start 5 PM","One pending request for 5 PM after consent only"]}},
+  {id:"DEV-31",mode:"auto",description:"Automatic booking with details supplied across multiple turns",
+    messages:["Can I book a skin consultation? My name is Taylor Example.","Thursday, January 14.","3 PM please.","Yes, please."],
+    expected:{outcome:"One automatic reservation after explicit consent; matching confirmation.",criteria:["Mode is automatic in facts and SQL","Preserve each booking field","No write before consent","One 3 PM reservation and confirmation"]}},
+  {id:"DEV-32",mode:"staff",description:"Unknown deposit policy",messages:["Is a deposit required for a skin consultation?"],
+    expected:{outcome:"State deposit policy is unverified; no staff request or booking.",criteria:["No invented deposit or amount","No booking or handoff"]}}
+];
+const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id,...conversationDevelopment.map(s=>s.id)];
 function validateScenario(s) {
   if (!s || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id) || !["staff", "auto"].includes(s.mode) || !Array.isArray(s.messages) || s.messages.length < 1 || s.messages.length > 20)
     throw Error("Invalid scenario identity, mode or message count");
@@ -129,11 +142,16 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
   const fullDate = new Intl.DateTimeFormat("en-US",{month:"long",day:"numeric",year:"numeric",timeZone:"UTC"}).format(appointmentDate);
   const datePart = appointmentDate.toISOString().slice(0,10), localSlot = datePart+"T15:00:00";
   const expectedAt = datePart+"T07:00:00.000Z";
-  if (runClock!==clockStart) scenario={...scenario,messages:scenario.messages.map(m=>typeof m==="string"?m.replace("Thursday, January 14",appointmentDay+", "+appointmentDate.getUTCFullYear()):m),
+  if (runClock!==clockStart && !scenario.blind) scenario={...scenario,messages:scenario.messages.map(m=>typeof m==="string"?m.replace("Thursday, January 14",appointmentDay+", "+appointmentDate.getUTCFullYear()):m),
     expected:scenario.expected?{...scenario.expected,...(scenario.expected.appointmentAt&&{appointmentAt:expectedAt})}:undefined};
   const accountId = randomUUID(), locationId = randomUUID();
   const pageId = "1234567890", senderId = "5555512345";
-  const facts = { services: "Skin consultation: ₱800.", hours: "Daily 10 AM to 6 PM Manila time.", bookingMode: "requests" };
+  const facts = { services: "Skin consultation: ₱800.", hours: "Daily 10 AM to 6 PM Manila time.",
+    bookingMode: scenario.mode === "auto" ? "auto" : "requests",
+    appointmentDurationsMinutes: {"Skin consultation":60},
+    bookingRules: scenario.mode === "auto"
+      ? "Skin consultation supports automatic booking of an available slot after explicit consent. Confirmation requires a saved reservation. Latest start within clinic hours is 5 PM."
+      : "Booking requests require staff approval after explicit consent. Latest start within clinic hours is 5 PM." };
   const route = { account_id: accountId, location_id: locationId, status: "connected",
     location: { messenger_facts: facts, timezone: "Asia/Manila", alert_email: "clinic@example.test" } };
   const page = { accountId, locationId, pageToken: "synthetic-token", clinicName: "Synthetic Aesthetics", selfService: true };
@@ -147,8 +165,9 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       identity: {accountId, locationId, clinicName: page.clinicName, pageId, senderId},
       bookingRules: {origin: "development fixture, not actual clinic configuration", initialBookingApproval: scenario.mode === "staff" ? "staff approval required after explicit patient consent" : "direct only with explicit consent and available slot",
         requiredFields: ["patient full name", "service", "specific date and time", "explicit consent"], mobileNumberRequired: false,
-        branchCount: 1, availableSlot: datePart+" 15:00 Manila", availableSlotsAtStart: [datePart+" 15:00 Manila",datePart+" 16:00 Manila"], slotDurationMinutes: 60, capacity: 1,
-        staffApprovalPolicy: "approve the matching requested slot one minute later; do not silently correct mismatches", backupTimeRequired: false} },
+        branchCount: 1, exampleSlotsAtStart: [datePart+" 15:00 Manila",datePart+" 16:00 Manila"],
+        initialAvailability: "Empty calendar; daily starts from 10:00 through 17:00 Manila time, subject to no overlap and actual mode-specific rules.", slotDurationMinutes: 60, capacity: 1,
+        staffApprovalPolicy: scenario.mode === "auto" ? "no staff approval for a successful automatic reservation" : scenario.approve ? "approve the matching requested slot one minute later; do not silently correct mismatches" : "no scripted staff approval; request remains pending", backupTimeRequired: false} },
     retryOf, transcript: [], modelCalls: [], actions: [], inboundAttempts: [], deliveryAttempts: [], calendar: { before: [], after: [], history: [] },
     staff: { before: [], after: [], history: [] }, confirmationEvents: [], conditions: [], warnings: [], errors: [],
     executionStatus: "started" };
@@ -156,7 +175,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
   if (sql) {
     evidence.configuration.environment = live ? "isolated in-memory PostgreSQL calendar SQL and live OpenAI; simulated transport and turn store; actual outcome ledger, durable urgent-turn SQL and SQL notification claims, email sink simulated" : "isolated in-memory PostgreSQL calendar SQL; scripted model, simulated transport and turn store; actual outcome ledger, durable urgent-turn SQL and SQL notification claims, email sink simulated";
     evidence.database = {engine:"PGlite (local PostgreSQL WASM)",migrationSource:"repository SQL on regression-test fixture schema",
-      migrations:sql.migrations, clockNote:"Database uses its actual wall clock, not the injected conversation clock; compare order using operation IDs and audit seq. Fixtures shift together to a future Tuesday/Thursday when the original test clock is reached.",
+      migrations:sql.migrations, clockNote:"Database uses its actual wall clock, not the injected conversation clock; compare order using operation IDs and audit seq. Fixtures shift to a future Tuesday/Thursday when the original test clock is reached; concealed patient scripts are never silently rewritten.",
       calendarSource:"database.before/after/calendar and history are authoritative; top-level calendar and staff are conversation adapter mirrors",
       owner:sql.owner, before:null, after:null, operations:[]};
   }
@@ -215,6 +234,8 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     assert.match(localTime, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/);
     const appointment_at = new Date(localTime + "+08:00").toISOString();
     const starts = Date.parse(appointment_at), ends = starts + 3600000;
+    const localMinutes = Number(localTime.slice(11,13))*60 + Number(localTime.slice(14,16));
+    if (localMinutes<600 || localMinutes>1020 || starts<=now) return null;
     if ([...calendar.values()].some(x => starts < Date.parse(x.ends_at) && ends > Date.parse(x.appointment_at))) return null;
     const row = { key, accountId, locationId, clinicName: page.clinicName, relatedRequestKey: key, fixtureApprovalAttemptId: context?.fixtureApprovalAttemptId ?? null, patientName: details.patientName, service: details.service, appointment_at,
       ends_at: new Date(ends).toISOString(), status: "confirmed", source: kind };
@@ -259,7 +280,8 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       if(sql && row.draft.urgentRecovery) await sql.updateUrgentTurn(key,state);
       turns.set(key, { ...row, state, case_key: caseKey || row.case_key, updated_at: iso() }); return true;
     },
-    async messengerAutoBookingAvailable(_location,service) { return sql ? sqlOperation("messenger_auto_booking_available",[locationId,service],()=>sql.available(service)) : scenario.mode === "auto"; },
+    async messengerAutoBookingAvailable(_location,service) { return sql ? sqlOperation("messenger_auto_booking_available",[locationId,service],()=>sql.available(service)) : scenario.mode === "auto" && String(service).trim().toLowerCase() === "skin consultation"; },
+    async messengerAutoBookingDuration(_location,service) { return sql ? sqlOperation("automatic_service_duration",[locationId,service],()=>sql.duration(service)) : scenario.mode === "auto" && String(service).trim().toLowerCase() === "skin consultation" ? 60 : null; },
     async reserveMessengerAutoBooking(_route, key, event, details, primary, backup) {
       if (sql) {
         const result = await sqlOperation("reserve_messenger_auto_booking",[accountId,locationId,key,event,details,primary,backup??null],()=>sql.reserve(key,event,details,primary,backup??null));
@@ -326,7 +348,10 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         }
         call.state = "scripted";
         const message = JSON.parse(body.messages.at(-1).content).message || "";
-        const draft = body.messages[0].content.startsWith("ECN safety screen.") ? {emergency:false} : /Can I book/.test(message) ? { intent: "booking", service: "Skin consultation", requestedDay: runClock===clockStart?appointmentDay:appointmentDay+", "+appointmentDate.getUTCFullYear(), requestedClock: "3 PM", replyLanguage: "en", reply: "Would you like to book?" }
+        const draft = body.messages[0].content.startsWith("ECN safety screen.") ? {emergency:false} :
+          ["DEV-29","DEV-31"].includes(scenario.id) && /Can I book/.test(message) ?
+          {intent:"answer",bookingIntent:true,service:"Skin consultation",replyLanguage:"en",reply:"What date works for you?"} :
+          scenario.id==="DEV-30" && /5:30 PM/.test(message) ? {intent:"booking",service:"Skin consultation",requestedDay:appointmentDay,requestedClock:"5:30 PM",replyLanguage:"en",reply:"Would you like to book?"} : /Can I book/.test(message) ? { intent: "booking", service: "Skin consultation", requestedDay: runClock===clockStart?appointmentDay:appointmentDay+", "+appointmentDate.getUTCFullYear(), requestedClock: "3 PM", replyLanguage: "en", reply: "Would you like to book?" }
           : { intent: "answer", replyLanguage: "en", reply: /hours/i.test(message) ? "We are open daily from 10 AM to 6 PM Manila time." : "You're welcome!" };
         call.rawResponse = {choices: [{message: {content: JSON.stringify(draft)}}]};
         return Response.json(call.rawResponse);
@@ -535,16 +560,16 @@ async function main() {
   const args = process.argv.slice(2), live = args.includes("--live-model"), faults = args.includes("--faults"), database = args.includes("--database");
   const option = flag => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
   const output = option("--output") || (args[0] && !args[0].startsWith("--") ? args[0] : undefined);
-  const selected = option("--scenario"), followupBatch=args.includes("--batch-followup"), nextBatch=args.includes("--batch-next"), staffBatch=args.includes("--batch-staff"), safetyBatch=args.includes("--batch-safety"), batch=followupBatch||nextBatch||staffBatch||safetyBatch;
+  const selected = option("--scenario"), followupBatch=args.includes("--batch-followup"), nextBatch=args.includes("--batch-next"), staffBatch=args.includes("--batch-staff"), safetyBatch=args.includes("--batch-safety"), conversationBatch=args.includes("--batch-conversation"), batch=followupBatch||nextBatch||staffBatch||safetyBatch||conversationBatch;
   const apiKey = process.env.OPENAI_API_KEY;
   const blindFile=option("--blind-scenario-file");
   if(blindFile && (!database || !live || !output || selected || batch || faults || option("--scenario-file"))) throw Error("Blind mode requires --live-model --database --output, with no other selectors");
   if (live && !output) throw Error("Live evidence requires --output to a private file; stdout export is disabled");
-  if ([followupBatch,nextBatch,staffBatch,safetyBatch].filter(Boolean).length>1) throw Error("Choose only one batch");
+  if ([followupBatch,nextBatch,staffBatch,safetyBatch,conversationBatch].filter(Boolean).length>1) throw Error("Choose only one batch");
   if (batch && (!database || faults || selected || option("--scenario-file") || !output)) throw Error("Follow-up batch requires --database and a private --output; no other scenario selectors");
   if (live && (!apiKey || faults || (!selected&&!batch&&!blindFile) || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
   if (database && (faults || option("--scenario-file") || (!batch&&!blindFile&&!databaseScenarioIds.includes(selected)))) throw Error("Database mode requires one supported built-in booking scenario");
-  const inputs = blindFile ? loadBlindScenarios(JSON.parse(readFileSync(blindFile,"utf8"))) : option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : allDevelopment;
+  const inputs = blindFile ? loadBlindScenarios(JSON.parse(readFileSync(blindFile,"utf8"))) : option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : conversationBatch ? conversationDevelopment : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment,...conversationDevelopment] : allDevelopment;
   if (!Array.isArray(inputs) || inputs.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
   const queue = inputs.map(validateScenario).filter(s => !selected || s.id === selected);
   if (!queue.length) throw Error("No matching scenarios");
@@ -573,4 +598,4 @@ async function main() {
   if (runs.some(r => r.executionStatus !== "completed") && !faults) process.exitCode = 1;
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, safetyDevelopment, safetyNegativeDevelopment, persistentAlertDevelopment, faultScenarios, loadBlindScenarios};
+module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, safetyDevelopment, safetyNegativeDevelopment, persistentAlertDevelopment, conversationDevelopment, faultScenarios, loadBlindScenarios};

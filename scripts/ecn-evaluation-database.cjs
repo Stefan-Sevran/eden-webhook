@@ -149,6 +149,7 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
     const snapshot = async () => ({
       databaseClock:(await rows("select clock_timestamp() as now"))[0].now,
       calendar:await rows("select * from public.clinic_native_calendar_entries order by id"),
+      automaticBookingRules:await rows("select location_id,service,weekday_hours,opens_at,closes_at,duration_minutes,minimum_notice_minutes from public.clinic_messenger_auto_booking_rules order by location_id,service"),
       outcomes:await rows("select * from public.clinic_outcomes order by event_key"),
       staffActions:await rows("select * from public.clinic_followup_actions order by created_at,id"),
       effectiveStaffStates:await rows("select * from public.clinic_followup_states order by event_key"),
@@ -199,6 +200,7 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
       [accountId,locationId,key,event,details,primary,backup])).rows[0].result);
     const available = service=>as("service_role",async()=>(await db.query(
       "select public.messenger_auto_booking_available($1,$2) as result",[locationId,service])).rows[0].result);
+    const duration = service=>as("service_role",async()=>(await db.query("select duration_minutes from public.clinic_messenger_auto_booking_rules where location_id=$1 and service=public.messenger_auto_booking_service($2)",[locationId,service])).rows[0]?.duration_minutes ?? null);
     const finish = (key,event,sent,rejected)=>as("service_role",()=>db.query(
       "select public.finish_messenger_auto_booking_confirmation($1,$2,$3,$4,$5,$6)",
       [accountId,locationId,key,event,sent,Boolean(rejected)]));
@@ -209,7 +211,7 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
     const updateUrgentTurn=(key,state)=>db.query("update public.clinic_messenger_turns set state=$2,updated_at=now() where event_key=$1",[key,state]);
     const ageUrgentTurns=()=>db.query("update public.clinic_messenger_turns set updated_at=now()-interval '31 seconds' where draft ? 'urgentRecovery'");
     const ageNotificationClaims=()=>db.query("update public.clinic_outcomes set notification_claimed_at=now()-interval '61 seconds' where notification_state='retry'");
-    return {owner,migrations,snapshot,ledgerFetch,save,blockSlot,reserve,available,finish,persistUrgentTurn,updateUrgentTurn,ageUrgentTurns,ageNotificationClaims,close:()=>db.close()};
+    return {owner,migrations,snapshot,ledgerFetch,save,blockSlot,reserve,available,duration,finish,persistUrgentTurn,updateUrgentTurn,ageUrgentTurns,ageNotificationClaims,close:()=>db.close()};
   } catch(error) { await db.close(); throw error; }
 }
 module.exports = {createEvaluationDatabase};

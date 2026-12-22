@@ -260,3 +260,35 @@ test("concealed scenarios accept only patient scripts; database run does not imp
   assert.equal(r.database.after.calendar.length,0);
   assert.equal(r.modelEvidenceStatus,"no_model_call_observed");
 });
+
+test("split conversation intake preserves fields; closing time and actual auto rules constrain requests", async()=>{
+  const {conversationDevelopment}=require("../scripts/ecn-evaluation-runner.cjs");
+  for(const scenario of conversationDevelopment){
+    const r=await run(scenario,{database:true});
+    assert.equal(r.executionStatus,"completed",JSON.stringify(r.errors));
+    const d=r.database;
+    const facts=r.configuration.fixtures.facts;
+    const rules=d.before.automaticBookingRules;
+    assert.equal(facts.bookingMode,scenario.mode==="auto"?"auto":"requests");
+    assert.equal(rules.length,scenario.mode==="auto"?1:0);
+    if(scenario.id==="DEV-32"){
+      assert.equal(d.after.outcomes.length,0);
+      assert.equal(d.after.calendar.length,0);
+      assert.match(r.transcript.at(-1).text,/confirmed deposit policy/i);
+      continue;
+    }
+    assert.equal(d.after.outcomes.length,1);
+    const details=d.after.outcomes[0].details;
+    assert.equal(details.patientName,scenario.mode==="auto"?"Taylor Example":"Casey Example");
+    assert.match(details.requestedTime,scenario.id==="DEV-30"?/at 5:00 PM/:/at 3(?::00)? PM/);
+    assert.equal(d.after.calendar.length,scenario.mode==="auto"?1:0);
+    if(scenario.mode==="auto"){
+      assert.equal(rules[0].duration_minutes,60);
+      assert.equal(d.after.effectiveStaffStates[0].action,"booked");
+      assert.match(r.transcript.at(-1).text,/booked/i);
+    }else{
+      assert.match(r.transcript.at(-1).text,/wait for the clinic/i);
+    }
+    if(scenario.id==="DEV-30") assert.match(r.transcript[1].text,/latest start.*5:00 PM/i);
+  }
+});
