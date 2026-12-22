@@ -1962,7 +1962,8 @@ test("Harborlight answers urgent availability and the visitor's contact follow-u
   assert.notEqual(f.sends[3].message.text, f.sends[2].message.text);
   assert.match(f.sends[4].message.text, /call a dental clinic/);
   assert.match(f.sends[5].message.text, /emergency department now/);
-  assert.equal(f.cases.size, 0);
+  assert.equal(f.cases.size, 1);
+  assert.equal([...f.cases.values()][0].details.urgentSafetyAlert, true);
   assert.equal(f.modelInputs.length, 1);
 });
 
@@ -4605,4 +4606,47 @@ test("an automatic booking records a rejected confirmation and webhook replay do
   } finally {
     clock.now = originalTime;
   }
+});
+
+test("Aesthetics urgency and personal risk do not assume dentistry; serious warnings take precedence", async () => {
+  const f=fixture(null,null,()=>({intent:"answer",reply:"The clinic can explain the general procedure."}));
+  f.route.status="connected";
+  f.route.location.timezone="Asia/Manila";
+  f.route.location.messenger_facts={services:"Skin consultation: ₱800. Laser facial: ₱2000.",bookingMode:"requests"};
+  const messenger=f.make({pages:new Map([[pageId,{...page,clinicName:"Synthetic Aesthetics",selfService:true}]])});
+  await messenger.processPayload(payload("aesthetic-info","What does a skin consultation involve?",timestamp));
+  assert.ok(f.modelInputs.length);
+  const prompt=f.modelInputs[0].messages[0].content;
+  assert.doesNotMatch(prompt,/suggest calling a nearby dental clinic|risks to a dentist|say what a dentist/i);
+  assert.match(prompt,/appropriately qualified clinician/);
+  await messenger.processPayload(payload("aesthetic-urgent","Is there an urgent appointment available?",timestamp+100));
+  assert.match(f.sends.at(-1).message.text,/appropriate healthcare provider/i);
+  assert.doesNotMatch(f.sends.at(-1).message.text,/dentist|dental/i);
+  await messenger.processPayload(payload("aesthetic-contact","Who do I contact?",timestamp+200));
+  assert.doesNotMatch(f.sends.at(-1).message.text,/dentist|dental/i);
+  await messenger.processPayload(payload("aesthetic-warning","How much is laser facial? I have trouble breathing",timestamp+300));
+  assert.match(f.sends.at(-1).message.text,/emergency department now/);
+  assert.equal(f.cases.size,1);
+  assert.equal([...f.cases.values()][0].details.urgentSafetyAlert,true);
+});
+
+test("emergency advice sends before alert storage; failed alert persistence retries without repeating advice", async()=>{
+  const f=fixture(null,null,()=>({intent:"answer",reply:"Routine"}));
+  f.route.status="connected";
+  f.route.location.messenger_facts={services:"Skin consultation",bookingMode:"requests"};
+  let attempts=0;
+  const saved=new Map();
+  const messenger=f.make({pages:new Map([[pageId,{...page,selfService:true}]]),async recordOutcome(row){
+    assert.equal(f.sends.length,1,"Urgent reply must be sent before handoff storage");
+    assert.equal(row.kind,"inquiry.followup_needed");
+    assert.equal(row.details.urgentSafetyAlert,true);
+    if(++attempts===1) throw Error("injected transient alert write fault");
+    saved.set(row.event_key,row);
+  }});
+  const event=payload("urgent-alert-retry","I have trouble breathing",timestamp);
+  await assert.rejects(messenger.processPayload(event));
+  await messenger.processPayload(event);
+  assert.equal(f.sends.length,1);
+  assert.equal(saved.size,1);
+  assert.equal(f.modelInputs.length,0);
 });
