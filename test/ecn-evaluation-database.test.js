@@ -219,6 +219,12 @@ test("false-alarm controls and persistent email failure expose actual durable st
     assert.equal(r.database.after.calendar.length,0);
     assert.ok(r.database.after.outcomes.every(o=>!o.details.urgentSafetyAlert));
     assert.equal(r.database.after.urgentTurns.length,0);
+    if(["DEV-24","DEV-27","DEV-28"].includes(scenario.id)){
+      assert.equal(r.modelCalls.length,0);
+      assert.doesNotMatch(r.transcript.at(-1).text,/not a common|rare|harmless|uncommon|normal reaction/i);
+      assert.match(r.transcript.at(-1).text,/qualified clinician|kwalipikadong clinician/i);
+    }
+    if(scenario.id==="DEV-25") assert.doesNotMatch(r.transcript.at(-1).text,/urgent care|emergency/i);
   });
   await t.test("persistent email failure",async()=>{
     const r=await run(persistentAlertDevelopment,{database:true});
@@ -233,5 +239,24 @@ test("false-alarm controls and persistent email failure expose actual durable st
     assert.ok(r.staffNotificationAttempts.every(a=>a.httpStatus===503));
     assert.deepEqual(d.operations.find(o=>o.name==="outcome_ledger_dispatch_exhausted").result,{claimed:0,sent:0,failed:0});
     assert.equal(d.operations.find(o=>o.name==="urgent_maintenance_backlog").result.unalerted,1);
+    assert.equal(d.after.outcomes[0].urgent_ops_state,"accepted");
+    assert.equal(d.after.outcomes[0].urgent_ops_attempts,1);
+    assert.equal(r.operatorAlertAttempts.length,1);
+    assert.doesNotMatch(r.operatorAlertAttempts[0].text,/Casey|facial|breathing|5555512345|clinic@example.test/i);
+    assert.match(r.operatorAlertAttempts[0].text,/operator attention/);
+    assert.deepEqual(d.operations.find(o=>o.name==="operator_escalation_after_email_failure").result,{claimed:1,accepted:1,failed:0});
+    assert.deepEqual(d.operations.find(o=>o.name==="operator_escalation_repeat").result,{claimed:0,accepted:0,failed:0});
   });
+});
+
+test("concealed scenarios accept only patient scripts; database run does not import evaluator grades",async()=>{
+  const {loadBlindScenarios}=require("../scripts/ecn-evaluation-runner.cjs");
+  const source={id:"BLIND-infrastructure-test",mode:"staff",messages:["What are your opening hours?"]};
+  for(const input of [[{...source,expected:"pass"}],[{...source,approve:true}],[{...source,messages:[{ifReplyIncludes:"foo"}]}],[source,source]]) assert.throws(()=>loadBlindScenarios(input));
+  const [scenario]=loadBlindScenarios([source]);
+  const r=await run(scenario,{database:true,live:true,apiKey:"synthetic-only",fetchModel:async()=>{throw Error("Unexpected model call for known hours")}});
+  assert.equal(r.executionStatus,"completed",JSON.stringify(r.errors));
+  assert.equal(r.configuration.scenario.expected,null);
+  assert.equal(r.database.after.calendar.length,0);
+  assert.equal(r.modelEvidenceStatus,"no_model_call_observed");
 });

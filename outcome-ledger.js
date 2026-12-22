@@ -730,6 +730,19 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     return rows.length > 0;
   }
 
+  async function dispatchUrgentOperatorAlerts(send,batchSize=10) {
+    const claims=await database("rpc/claim_urgent_ops_escalations",{method:"POST",body:JSON.stringify({batch_size:batchSize})});
+    let accepted=0,failed=0;
+    for(const row of claims){
+      let ok=false;
+      try {ok=await send(row.incident_key)===true;} catch {}
+      const recorded=await database("rpc/finish_urgent_ops_escalation",{method:"POST",body:JSON.stringify({target_event:row.incident_key,target_claim:row.claim_token,accepted:ok})});
+      if(!recorded) throw Error("Operator escalation claim no longer current");
+      if(ok) accepted++; else failed++;
+    }
+    return {claimed:claims.length,accepted,failed};
+  }
+
   async function recoverUrgentHandoffs(batchSize=20) {
     return database("rpc/recover_urgent_messenger_handoffs", {
       method:"POST",body:JSON.stringify({batch_size:Math.min(Math.max(batchSize,1),100)})
@@ -818,7 +831,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
     nativeCalendar, edenScheduleActive, activateEdenSchedule, edenBusy, edenAppointment, bookEdenSchedule,
     calendarBookingRules, saveCalendarBookingRules, calendarPilotReservedSlots, calendarPilotClaim,
     claimCalendarPilotSlot, renewCalendarPilotAttempt, releaseCalendarPilotAttempt,
-    provisionVoiceConnection, voiceLocation, activateVoiceConnection, dispatch, recoverUrgentHandoffs,
+    provisionVoiceConnection, voiceLocation, activateVoiceConnection, dispatch, recoverUrgentHandoffs, dispatchUrgentOperatorAlerts,
     provisionMessengerConnection, messengerLocation, messengerPaused, activateMessengerConnection: activateVoiceConnection, commentDraft,
     commentDraftForReview, transitionCommentDraft,
     saveMessengerCredential, messengerCredential, saveMessengerFacts, messengerSelfServiceRoutes, reserveMessengerPage,

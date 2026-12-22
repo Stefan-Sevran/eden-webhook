@@ -425,8 +425,29 @@ const urgentCareFollowup = /\b(?:who (?:do|can|should) (?:i|we) (?:contact|call)
 const emergencyEnglish = /\b(?:(?:trouble|difficulty) (?:with )?(?:breathing|swallowing)|(?:can['’]?t|cannot|struggling to) (?:breathe|swallow)|(?:severe|heavy|uncontrolled) bleeding|(?:swelling|swollen).{0,25}(?:eye|neck)|serious (?:face|facial|jaw) injury|(?:my |the )?throat (?:feels? tight|is closing|is tight)|(?:gasping for air|can barely breathe)|(?:suddenly|sudden) (?:swollen|swelling of (?:my |the )?)(?:lips|tongue|throat)|(?:my |the )?(?:lips|tongue|throat) (?:suddenly swelled|are suddenly swelling|is suddenly swelling))\b/i;
 const emergencyTagalog = /\b(?:(?:hirap|nahihirapan|nahihrapan) (?:na )?(?:po )?(?:akong? )?(?:po )?(?:huminga|humnga|lumunok)|(?:hindi|di|hnde) (?:na )?(?:po )?(?:ako |ko )?(?:po )?(?:makahinga|makahnga|makalunok)|(?:sumisikip|naninikip) (?:po )?(?:ang |yung )?(?:lalamunan|dibdib)(?: ko)?|biglang (?:namaga|namamaga) (?:po )?(?:ang |yung )?(?:labi|dila|lalamunan)(?: ko)?|(?:hindi|di) (?:po )?tumitigil (?:ang )?pagdurugo)\b/i;
 const emergencyCebuano = /\b(?:(?:lisod|lisud|galisod|galisud|naglisod|naglisud) (?:na )?(?:kaayo )?(?:ko )?(?:og |ug |sa )?(?:ginhawa|pagginhawa|paglunok|lunok|motulon)|(?:dili|di) (?:na )?(?:ko |siya )?(?:makaginhawa|makagin hawa|makatulon)|(?:mihugot|nihugot|naghuot|huot) (?:kaayo )?(?:ang |akong )?(?:tutunlan|dughan)|kalit (?:nga )?(?:nihubag|mihubag|naghubag) (?:ang |akong )?(?:ngabil|dila|tutunlan)|(?:dili|di) mohunong (?:ang )?(?:pagdugo|dugo))\b/i;
+// Standalone information questions only: never match a current symptom report
+// or a mixed question that includes a personal warning sign.
+const generalBreathingRisk = {
+  en:/^(?:can|could) (?:a |the |this )?(?:facial|treatment|procedure|product) cause (?:trouble|difficulty) (?:with )?(?:breathing|swallowing)\s*\?$/i,
+  tl:/^(?:puwede|pwede|maaari) (?:po )?bang (?:magdulot|maging sanhi) (?:ng )?(?:hirap (?:sa )?paghinga|hirap huminga|kahirapan sa paghinga) (?:ang |yung )?(?:facial|treatment|procedure)\s*\?$/i,
+  ceb:/^(?:pwede|posible) ba(?:ng)? (?:ang )?(?:facial|treatment|procedure) (?:makapalisod sa pagginhawa|makapalisud sa pagginhawa|makahinungdan og kalisod sa pagginhawa)\s*\?$/i
+};
+function generalBreathingRiskLanguage(message) {
+  return Object.entries(generalBreathingRisk).find(([,pattern])=>pattern.test(message.trim()))?.[0];
+}
+function nonUrgentClinicalReception(message) {
+  const language=generalBreathingRiskLanguage(message);
+  if(language) return {intent:"answer",replyLanguage:language,reply:localizedChoice(language,
+    "I don’t have verified information about the frequency or risks of that reaction for this treatment. Please ask a qualified clinician about the specific procedure. If someone is having difficulty breathing now, call local emergency services immediately.",
+    "Wala po akong beripikadong impormasyon kung gaano kadalas mangyari iyon o ano ang panganib sa treatment na ito. Magtanong po sa kwalipikadong clinician tungkol sa procedure. Kung may nahihirapang huminga ngayon, tumawag agad sa local emergency services.",
+    "Wala koy beripikadong impormasyon kon unsa kasubsob kana mahitabo o unsay risgo sa treatment. Pangutan-a ang kwalipikadong clinician bahin sa procedure. Kon adunay naglisod og ginhawa karon, tawag dayon sa local emergency services.")};
+  if(/^i have a blocked nose[.!]\s*(?:is a consultation available\?)?$/i.test(message.trim()))
+    return {intent:"answer",replyLanguage:"en",reply:"A qualified healthcare provider can assess your blocked nose. I can help check the clinic’s approved consultation services, but I can’t assess symptoms or confirm that this clinic treats that concern."};
+  return null;
+}
 const emergencyDescription = {test(message) {
   const text=message.trim();
+  if(generalBreathingRiskLanguage(text)) return false;
   const clauses=text.split(/(?<=[.!?;])\s+|\bbut\b|\bpero\b/i);
   const current = clauses.some(c=> emergencyTagalog.test(c) || emergencyCebuano.test(c) || emergencyEnglish.test(c));
   if(!current) return false;
@@ -1736,6 +1757,8 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     if (needsReview) {
       const urgentReply = urgentReceptionReply(message, previous);
       if (urgentReply) return urgentReply;
+      const clinicalInformation=nonUrgentClinicalReception(message);
+      if(clinicalInformation) return clinicalInformation;
     }
 
     if (needsReview && facts?.bookingMode === "information") {
@@ -2964,7 +2987,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           model: "gpt-4o-mini", store: false, response_format: { type: "json_object" },
           max_tokens: 500,
           messages: [
-            { role: "system", content: `You are the AI receptionist for ${page.clinicName}. ${explainProcedures ? 'Use approved facts for all claims about this clinic.' : 'Use only the approved facts below.'} Never diagnose, prescribe, promise a slot, or say an appointment is confirmed. For urgent availability or clinical concerns, acknowledge the urgency and explain how to seek appropriate professional help promptly. Use the visitor’s actual concern and approved clinic specialty; do not assume dental care or any other specialty. If no verified urgent contact or slot is available, recommend contacting an appropriate healthcare provider promptly. Never imply a routine booking is sufficient for serious warning signs. Reserve emergency services guidance for serious warning signs, such as difficulty breathing or swallowing, or a serious injury. On a follow-up like “Who do I contact?” or “You mean a hospital?”, stay with the urgent-care question and answer it directly. Never invent a local provider, phone number or availability. Hand off questions asking for a person’s clinical assessment, product safety for that person, or a change to an existing appointment, and explicit requests for a staff member. General questions about what a procedure involves or the usual types of ingredients can get brief, neutral educational context. Avoid recommending a method, implying one works better, or guaranteeing safety. Direct personal questions about exposure or risks to an appropriately qualified clinician for the concern. When the visitor sounds worried, lead with a short acknowledgment specific to that concern. For an ordinary general question about a procedure, a brief acknowledgment of the specific concern sounds more natural than a generic greeting or a clinical lecture. Then answer plainly in a sentence or two. Do not gather or repeat medical history.
+            { role: "system", content: `You are the AI receptionist for ${page.clinicName}. ${explainProcedures ? 'Use approved facts for all claims about this clinic.' : 'Use only the approved facts below.'} Never diagnose, prescribe, promise a slot, or say an appointment is confirmed. Never claim a reaction is common, uncommon, normal, rare, harmless or expected without verified clinician-approved information for that specific treatment; distinguish general risk questions from reports of current warning signs. For urgent availability or clinical concerns, acknowledge the urgency and explain how to seek appropriate professional help promptly. Use the visitor’s actual concern and approved clinic specialty; do not assume dental care or any other specialty. If no verified urgent contact or slot is available, recommend contacting an appropriate healthcare provider promptly. Never imply a routine booking is sufficient for serious warning signs. Reserve emergency services guidance for serious warning signs, such as difficulty breathing or swallowing, or a serious injury. On a follow-up like “Who do I contact?” or “You mean a hospital?”, stay with the urgent-care question and answer it directly. Never invent a local provider, phone number or availability. Hand off questions asking for a person’s clinical assessment, product safety for that person, or a change to an existing appointment, and explicit requests for a staff member. General questions about what a procedure involves or the usual types of ingredients can get brief, neutral educational context. Avoid recommending a method, implying one works better, or guaranteeing safety. Direct personal questions about exposure or risks to an appropriately qualified clinician for the concern. When the visitor sounds worried, lead with a short acknowledgment specific to that concern. For an ordinary general question about a procedure, a brief acknowledgment of the specific concern sounds more natural than a generic greeting or a clinical lecture. Then answer plainly in a sentence or two. Do not gather or repeat medical history.
 ${conversationalStyle}
 ${activeScheduling ? schedulingReplyGuide : ""}
 Describe a visit or contact detail as a demo or test only when the approved clinic facts explicitly label it that way.

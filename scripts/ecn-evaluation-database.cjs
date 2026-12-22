@@ -67,6 +67,7 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
     await loadMigration("supabase/migrations/20261218083000_messenger_conversational_reschedule.sql");
     await loadMigration("supabase/migrations/20261220100000_messenger_booking_confirmation_retry.sql");
     await loadMigration("supabase/migrations/20261222193000_urgent_handoff_recovery.sql");
+    await loadMigration("supabase/migrations/20261222200000_urgent_operator_escalation.sql");
     await db.exec("grant select,insert,update on public.clinic_messenger_turns to service_role; grant select on public.clinic_locations to service_role");
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
       for each row execute function public.guard_clinic_followup_transition();`);
@@ -172,6 +173,10 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
         return Response.json((await as("service_role",()=>db.query(
           "select public.amend_untouched_messenger_request($1,$2,$3,$4,$5,$6,$7,$8,$9) as result",
           [body.target_account,body.target_location,body.target_page,body.target_sender,body.target_event,body.change_event,body.change_kind,body.new_service,body.new_time]))).rows[0].result);
+      if(target.pathname==="/rest/v1/rpc/claim_urgent_ops_escalations" && method==="POST")
+        return Response.json((await as("service_role",()=>db.query("select * from public.claim_urgent_ops_escalations($1)",[body.batch_size]))).rows);
+      if(target.pathname==="/rest/v1/rpc/finish_urgent_ops_escalation" && method==="POST")
+        return Response.json((await as("service_role",()=>db.query("select public.finish_urgent_ops_escalation($1,$2,$3) as result",[body.target_event,body.target_claim,body.accepted]))).rows[0].result);
       if(target.pathname==="/rest/v1/rpc/recover_urgent_messenger_handoffs" && method==="POST")
         return Response.json((await as("service_role",()=>db.query("select public.recover_urgent_messenger_handoffs($1) as result",[body.batch_size]))).rows[0].result);
       if (target.pathname === "/rest/v1/rpc/claim_clinic_notifications" && method === "POST")

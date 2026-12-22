@@ -1,6 +1,6 @@
 // Periodic recovery independent of Meta webhook delivery. Safe across
 // instances through SQL row locks and idempotent outcome keys.
-function createUrgentMaintenance({ledger,logger=console}) {
+function createUrgentMaintenance({ledger,logger=console,sendOperatorAlert}) {
   let running=false;
   return async function tick() {
     if(running) return {skipped:true};
@@ -17,6 +17,10 @@ function createUrgentMaintenance({ledger,logger=console}) {
         if(result.notifications.reason==="email_not_configured") logger.warn("Clinic notification maintenance: email not configured");
         if(result.notifications.failed) logger.warn("Urgent maintenance: notification retry pending",{failed:result.notifications.failed});
       } catch {result.notificationError=true;logger.error("Clinic notification maintenance failed");}
+      if(sendOperatorAlert) try {
+        result.operatorAlerts=await ledger.dispatchUrgentOperatorAlerts(sendOperatorAlert);
+        if(result.operatorAlerts.failed) logger.warn("Urgent operator alert retry pending",{failed:result.operatorAlerts.failed});
+      } catch {result.operatorAlertError=true;logger.error("Urgent operator alert dispatch failed");}
       return result;
     } finally {running=false;}
   };

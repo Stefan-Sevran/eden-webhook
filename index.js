@@ -260,7 +260,10 @@ if (messengerConnect.enabled) {
 
 // Explicit opt-in after the urgent-recovery migration is applied and verified.
 if (outcomeLedger.enabled && process.env.CLINIC_URGENT_RECOVERY_ENABLED === "true") {
-  require("./urgent-maintenance").startUrgentMaintenance({ledger:outcomeLedger});
+  const sendOperatorAlert=require("./urgent-operator-alert").createUrgentOperatorSender({
+    token:TELEGRAM_BOT_TOKEN,chatId:process.env.ECN_URGENT_OPS_TELEGRAM_CHAT_ID
+  });
+  require("./urgent-maintenance").startUrgentMaintenance({ledger:outcomeLedger,sendOperatorAlert});
 }
 
 async function recordClinicOutcome(event) {
