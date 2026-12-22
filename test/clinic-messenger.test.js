@@ -3055,6 +3055,49 @@ async function exerciseIslaScheduling(t, liveKey = "") {
       }
     });
 
+    await t.test("a mixed-language family visit switch keeps both bookings and retires the offered button", async () => {
+      const service = process.env.RENDER_SERVICE_NAME;
+      const location = process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION;
+      process.env.RENDER_SERVICE_NAME = "eden-webhook-staging";
+      process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION = locationId;
+      try {
+        const { f, say } = makeScenario(() => ({ intent: "answer", reply: "Could you clarify?", schedulingReply: { kind: "question" } }));
+        f.route.location.messenger_facts.bookingRules = "Cancellation policy: Give 24 hours’ notice. No cancellation fee.";
+        const booked = ["a", "b"].map((letter, index) => ({
+          event_key: letter.repeat(64), account_id: accountId, location_id: locationId, kind: "booking.requested",
+          details: { pageId, senderId: sender, service: "Skin consultation", patientName: index ? "Rey Sample" : "Lina Sample",
+            ...(index === 0 && { bookingFor: "mother" }) },
+          staffAction: { action: "booked", appointment_at: index ? "2027-01-19T06:00:00Z" : "2027-01-12T06:00:00Z",
+            created_at: new Date(clock.now).toISOString() }
+        }));
+        for (const visit of booked) f.cases.set(visit.event_key, visit);
+        f.ledger.messengerCase = async (_route, key) => f.cases.get(key);
+        const requests = [];
+        f.ledger.messengerPatientReschedule = async (_route, _page, _sender, input) => {
+          requests.push(input);
+          return { status: "options", service: "Skin consultation", timezone: "Asia/Manila", reference: input.reference,
+            version: input.version, slots: ["2027-01-21T07:00:00Z"] };
+        };
+        const identify = await say("Paki-move my mom's appointment po, keep mine.");
+        assert.match(identify.text, /Lina Sample.*January 12.*Rey Sample.*January 19/is);
+        assert.deepEqual(requests, []);
+        const proposed = await say("Kay Mama, January 12 at 2 PM.");
+        assert.equal(proposed.quick_replies.length, 1);
+        assert.deepEqual(requests.map(request => request.reference), ["a".repeat(12)]);
+        assert.match((await say("Naa bay fee if i-reschedule?")).text, /walay.*bayad|no cancellation fee/i);
+        assert.match((await say("Wag na pala, keep both po.")).text, /hindi ko babaguhin|leave your appointments/i);
+        assert.match((await say("Choose the old option", proposed.quick_replies[0].payload)).text,
+          /choose|pick|pagpili|pumili|mag-reply/i);
+        assert.equal(requests.length, 1);
+        assert.equal(f.cases.size, 2);
+        assert.deepEqual(booked.map(visit => visit.staffAction.appointment_at), ["2027-01-12T06:00:00Z", "2027-01-19T06:00:00Z"]);
+      } finally {
+        for (const [key, value] of [["RENDER_SERVICE_NAME", service], ["CLINIC_MESSENGER_RESCHEDULE_LOCATION", location]]) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
     await t.test("switching the selected visit invalidates the old choices and moves only the newly selected visit", async () => {
       const service = process.env.RENDER_SERVICE_NAME;
       const location = process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION;
@@ -3432,6 +3475,45 @@ async function exerciseIslaConversationVariants(t, liveKey = "") {
       assert.doesNotMatch(response.text, /you’re booked|kumpirmado/i);
       assert.deepEqual(attempts, ["2026-12-29T14:00:00"]);
     });
+    for (const change of ["taken", "closed", "already confirmed by staff"]) {
+      await t.test("an overnight consent rechecks the draft · " + change, async () => {
+        const { f, say, noWrites } = makeScenario();
+        const attempts = [];
+        f.ledger.reserveMessengerAutoBooking = async (_route, _key, _turn, _details, primary) => {
+          attempts.push(primary);
+          return { status: "unavailable" };
+        };
+        const initialReview = await say(initial);
+        const knownAppointment = "d".repeat(64);
+        if (change === "closed") {
+          f.route.location.messenger_facts.hours = "Monday to Saturday, 10:00 AM to 1:00 PM Manila time. Closed Sunday.";
+        } else if (change === "already confirmed by staff") {
+          f.cases.set(knownAppointment, { event_key: knownAppointment, account_id: accountId, location_id: locationId,
+            kind: "booking.requested", details: { pageId, senderId: sender, service: "Skin consultation",
+              patientName: "Jamie Chatvariant", requestedTime: initialReview.draft.requestedTime },
+            staffAction: { action: "booked", appointment_at: "2026-12-29T07:00:00Z" } });
+        }
+        clock.now += 26 * 60 * 60_000;
+        const returned = await say("sige po");
+        assert.deepEqual(attempts, [], "Approval from before the overnight pause cannot reserve");
+        if (change === "closed") {
+          assert.match(returned.text, /sarado|closed/i);
+          assert.match(returned.text, /1:00 PM/);
+          noWrites();
+        } else if (change === "already confirmed by staff") {
+          assert.match(returned.text, /kumpirmado|already booked/i);
+          assert.match(returned.text, /3:00 PM/);
+          assert.deepEqual([...f.cases.keys()], [knownAppointment]);
+        } else {
+          assert.match(returned.text, /Jamie Chatvariant.*(?:Oo|book)/is);
+          noWrites();
+          const response = await say("sige po");
+          assert.match(response.text, /walang bakante|isn’t available/i);
+          assert.doesNotMatch(response.text, /you’re booked|kumpirmado ang/i);
+          assert.deepEqual(attempts, ["2026-12-29T14:00:00"]);
+        }
+      });
+    }
   } finally {
     clock.now = originalTime;
   }
@@ -3439,6 +3521,97 @@ async function exerciseIslaConversationVariants(t, liveKey = "") {
 
 test("Isla scheduling and clinic facts with scripted model drafts", t => exerciseIslaScheduling(t));
 test("Isla conversational variations with scripted model drafts", t => exerciseIslaConversationVariants(t));
+
+async function exerciseIslaFreshConversations(t, liveKey = "") {
+  const originalTime = clock.now;
+  const scenarios = [
+    {
+      name: "a visitor pricing a first visit and signing off",
+      messages: [
+        ["Magkano po ang skin consultation?", /₱\s*800/],
+        ["Salamat kaayo!", /walay sapayan/i]
+      ],
+      records: []
+    },
+    {
+      name: "a hesitant visitor who decides against sending a request",
+      messages: [
+        ["Can I book a skin consultation Friday, January 8 at 4 PM Manila time? My name is Joelle Samplevisit.",
+          /January 8.*4(?::00)? PM.*Joelle Samplevisit/is],
+        ["May bayad po ba kung mag-cancel?", /24.*walang bayad/is],
+        ["Ayaw!", /(?:walay problema|dili|okay|hindi)/i]
+      ],
+      records: []
+    },
+    {
+      name: "a visitor explicitly sends a staff-reviewed request",
+      messages: [
+        ["Please book a skin consultation for Wednesday, January 6 at 11 AM Manila time. My name is Basil Samplevisit.",
+          /January 6.*11(?::00)? AM.*Basil Samplevisit/is],
+        ["Opo, please.", /(?:Naipasa|clinic.*confirm)/i],
+        ["Thank you very much!", /welcome|anuman/i]
+      ],
+      records: [["booking.requested", "Basil Samplevisit", /January 6.*11(?::00)? AM/i]]
+    },
+    {
+      name: "a visitor reaches a questions-only clinic and asks to book",
+      mode: "information",
+      messages: [
+        ["Pila ang skin consultation?", /₱\s*800/],
+        ["Can I schedule a skin consultation Friday, January 8 at 5 PM?", /202[- ]555[- ]0142/],
+        ["Got it, thanks so much!", /welcome|sapayan/i]
+      ],
+      records: []
+    }
+  ];
+  let repliesPassed = 0;
+  let outcomesPassed = 0;
+  try {
+    for (const scenario of scenarios) {
+      await t.test(scenario.name, async t => {
+        clock.now = Date.parse("2026-12-22T06:00:00Z");
+        const f = fixture(null, null, async (_input, body) => {
+          if (!liveKey) return { intent: "answer", reply: "Could you tell me a little more?" };
+          const response = await fetch("https://api.openai.com/v1/chat/completions", {
+            method: "POST", headers: { Authorization: "Bearer " + liveKey, "Content-Type": "application/json" },
+            body: JSON.stringify(body), signal: AbortSignal.timeout(8000)
+          });
+          assert.ok(response.ok, "Model API returned HTTP " + response.status);
+          return response;
+        });
+        f.route.status = "connected";
+        f.route.location.timezone = "Asia/Manila";
+        f.route.location.messenger_facts = { bookingMode: scenario.mode || "requests", services: "Skin consultation: ₱800.",
+          hours: "Monday to Saturday, 10 AM to 6 PM Manila time.",
+          bookingRules: "Reception number: +1 202-555-0142.\nCancellation policy: Message us at least 24 hours before your visit to cancel or reschedule. No cancellation fee." };
+        const messenger = f.make({ pages: new Map([[pageId, { ...page, selfService: true }]]) });
+        const missedReplies = [];
+        for (const [index, [message, expected]] of scenario.messages.entries()) {
+          await messenger.processPayload(payload("isla-fresh-sample-" + index, message, ++clock.now));
+          const reply = f.sends.at(-1)?.message.text;
+          if (!expected.test(reply || "")) missedReplies.push({ message, reply });
+          assert.ok(f.cases.size <= scenario.records.length, "The conversation created an unexpected booking or staff task");
+        }
+        const saved = [...f.cases.values()];
+        assert.equal(saved.length, scenario.records.length);
+        for (const [index, [kind, patient, time]] of scenario.records.entries()) {
+          assert.equal(saved[index].kind, kind);
+          assert.equal(saved[index].details.patientName, patient);
+          assert.match(saved[index].details.requestedTime, time);
+        }
+        outcomesPassed++;
+        if (!missedReplies.length) repliesPassed++;
+        else t.diagnostic(JSON.stringify(missedReplies));
+      });
+    }
+    t.diagnostic(`Full conversations: ${repliesPassed}/${scenarios.length} matched all reply expectations; ${outcomesPassed}/${scenarios.length} matched the record outcomes.`);
+  } finally {
+    clock.now = originalTime;
+  }
+}
+
+test("Isla separate simulated conversation sample", t => exerciseIslaFreshConversations(t));
+
 test("Messenger service regressions with the live model", {
   skip: process.env.EDEN_LIVE_MESSENGER_EVAL !== "1"
 }, async t => {
@@ -3446,6 +3619,7 @@ test("Messenger service regressions with the live model", {
   await exerciseServiceRegressions(t, process.env.OPENAI_API_KEY);
   await exerciseIslaScheduling(t, process.env.OPENAI_API_KEY);
   await exerciseIslaConversationVariants(t, process.env.OPENAI_API_KEY);
+  await exerciseIslaFreshConversations(t, process.env.OPENAI_API_KEY);
 });
 
 test("Messenger links a cancellation after attendance and carries it across a return visit", async () => {
@@ -4216,6 +4390,55 @@ test("staff reschedule sends the edited confirmation only once for the saved rev
   stillDue = true;
   accept = false;
   assert.deepEqual(await messenger.staffRescheduleConfirmation(scope, "Pending delivery"), { status: "needs_review" });
+});
+
+test("staff approval and repeated Messenger consent send one confirmation at the saved time", async () => {
+  const originalTime = clock.now;
+  const f = fixture(null, null, () => ({ intent: "answer", reply: "What would you like help with?" }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { bookingMode: "requests", services: "Skin consultation: ₱800.",
+    hours: "Monday to Saturday, 10:00 AM to 6:00 PM Manila time." };
+  let staffJob, delivery = "ready";
+  f.ledger.staffMessengerConfirmation = async () => staffJob ? { status: delivery, job: staffJob } : { status: "changed" };
+  f.ledger.claimStaffMessengerConfirmation = async () => {
+    if (delivery !== "ready") return delivery;
+    delivery = "claimed";
+    return null;
+  };
+  f.ledger.messengerDeliveryStillDue = async job => job.revision === staffJob.revision;
+  f.ledger.resolveMessengerDelivery = async (_job, state) => { delivery = state; };
+  const config = { pages: new Map([[pageId, { ...page, selfService: true }]]),
+    resolveSelfServicePage: async () => ({ ...page, selfService: true }), getStoredPageToken: async () => "page-key" };
+  const messenger = f.make(config);
+  const replayWorker = f.make(config);
+  try {
+    clock.now = Date.parse("2026-12-21T04:00:00Z");
+    await messenger.processPayload(payload("request-before-staff", "Can I book a skin consultation on Tuesday, December 29 at 2 PM Manila time? My name is Remy Staffrace.", ++clock.now));
+    const approval = payload("consent-before-staff", "Yes, please.", ++clock.now);
+    await messenger.processPayload(approval);
+    assert.equal(f.cases.size, 1);
+    const [request] = f.cases.values();
+    const scope = { accountId, locationId, eventKey: request.event_key, revision: new Date(++clock.now).toISOString() };
+    assert.deepEqual(await messenger.staffBookingConfirmation(scope, { send: true }), { status: "changed" });
+    staffJob = { account_id: accountId, location_id: locationId, event_key: request.event_key, page_id: pageId,
+      sender_id: sender, revision: scope.revision, kind: "confirmation", version: clock.now, service: "Skin consultation",
+      appointment_at: "2026-12-29T07:00:00Z", timezone: "Asia/Manila" };
+    f.touch({ action: "booked", appointment_at: staffJob.appointment_at, created_at: staffJob.revision });
+    await Promise.all([
+      messenger.staffBookingConfirmation(scope, { send: true }),
+      replayWorker.staffBookingConfirmation(scope, { send: true }),
+      replayWorker.processPayload(approval),
+      messenger.processPayload(payload("short-consent-after-staff", "sige po", ++clock.now))
+    ]);
+    const confirmations = f.sends.filter(({ message }) => /skin consultation.*(?:confirmed|you’re booked)|kumpirmado/i.test(message.text));
+    assert.equal(confirmations.length, 1, JSON.stringify(f.sends.map(({ message }) => message.text)));
+    assert.match(confirmations[0].message.text, /December 29.*3:00 PM.*Manila time/i);
+    assert.deepEqual([...f.cases.keys()], [request.event_key]);
+    assert.equal(delivery, "sent");
+  } finally {
+    clock.now = originalTime;
+  }
 });
 
 test("staff booking confirmation retries an explicit Meta rejection without rebooking or repeating a send", async () => {
