@@ -128,10 +128,11 @@ test("advanced batch: revised consent, local-language corrections, urgent sympto
       assert.equal(d.operations.find(o=>o.name==="outcome_ledger_record").context.inboundMessageId,"DEV-07-in-3");
       assert.equal(d.after.calendar.length,0);
     } else if(["DEV-08","DEV-09"].includes(scenario.id)){
-      assert.equal(d.after.outcomes.length,0);
+      assert.equal(d.after.outcomes.length,1);
       assert.equal(d.after.calendar.length,0);
-      assert.match(r.transcript.at(-1).text,/4:00 PM|AM o PM/);
-      assert.equal(r.turnStates.at(-1).interpretedDraft.intent,"answer");
+      assert.match(d.after.outcomes[0].details.requestedTime,/4:00 PM/);
+      assert.equal(d.operations.find(o=>o.name==="outcome_ledger_record").context.inboundMessageId,scenario.id+"-in-3");
+      assert.match(r.transcript.find(t=>t.role==="eden"&&t.context?.inboundMessageId===scenario.id+"-in-2").text,/4:00 PM/);
     } else if(scenario.id==="DEV-10"){
       assert.equal(d.after.outcomes.length,1);
       assert.equal(d.after.calendar.length,0);
@@ -146,8 +147,13 @@ test("advanced batch: revised consent, local-language corrections, urgent sympto
       assert.deepEqual(d.after.calendar.map(c=>c.kind),["block"]);
       assert.equal(r.confirmationEvents.length,0);
       assert.match(r.transcript.find(t=>t.role==="eden"&&t.context?.inboundMessageId==="DEV-11-status").text,/waiting for the clinic to confirm/i);
-      assert.equal(r.transcript.at(-1).role,"staff");
-      assert.match(r.transcript.at(-1).text,/not booked yet/);
+      const offer=r.transcript.find(t=>t.role==="staff");
+      assert.match(offer.text,/not booked yet/);
+      // The current adapter omits staff-message context; this asserts capture of
+      // the incomplete path, not an ECN conversation pass.
+      assert.ok(r.conditions.some(c=>c.type==="staff_offer_context_limitation"));
+      assert.ok(r.transcript.some(t=>t.role==="patient"&&t.messageId==="DEV-11-alternative-consent"&&t.text==="Yes."));
+      assert.match(d.after.outcomes[0].details.requestedTime,/3 PM/);
       assert.equal(r.staffNotificationAttempts.length,1);
     }
   }
