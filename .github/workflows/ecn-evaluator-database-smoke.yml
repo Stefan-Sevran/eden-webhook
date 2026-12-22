@@ -1,0 +1,27 @@
+name: ECN evaluator isolated database smoke
+on:
+  push:
+    branches:
+      - codex/ecn-evaluation-runner-v01
+    paths:
+      - '.github/workflows/ecn-evaluator-database-smoke.yml'
+      - 'scripts/ecn-evaluation-*.cjs'
+      - 'test/ecn-evaluation-*.test.js'
+      - 'test/clinic-workspace-calendar-sql.test.js'
+      - 'sql/**'
+      - 'supabase/migrations/**'
+      - 'package-lock.json'
+      - 'clinic-messenger.js'
+permissions:
+  contents: read
+jobs:
+  isolated-database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --test test/ecn-evaluation-runner.test.js test/ecn-evaluation-database.test.js test/clinic-workspace-calendar-sql.test.js
