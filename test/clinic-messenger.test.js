@@ -3098,6 +3098,56 @@ async function exerciseIslaScheduling(t, liveKey = "") {
         }
       }
     });
+    await t.test("a crowded visit list narrows by first name or date without offering unrelated visits", async () => {
+      const service = process.env.RENDER_SERVICE_NAME;
+      const location = process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION;
+      process.env.RENDER_SERVICE_NAME = "eden-webhook-staging";
+      process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION = locationId;
+      try {
+        for (const [filter, followup, matched, excluded, reference] of [
+          ["Kay Taylor po.", "January 13", /Taylor Reed.*January 12.*Taylor Chen.*January 13/is, /Mira|Rowan|Dani/, "b"],
+          ["January 12", "Taylor", /Taylor Reed.*January 12.*Mira Ramos.*January 12/is, /Taylor Chen|Rowan|Dani/, "a"]
+        ]) {
+          const { f, say } = makeScenario(() => assert.fail("Visit identification should use scoped records"));
+          const visits = [
+            ["a", "Taylor Reed", "12", "03"], ["b", "Taylor Chen", "13", "03"], ["c", "Mira Ramos", "12", "05"],
+            ["d", "Rowan Tan", "14", "03"], ["e", "Dani Cruz", "15", "03"], ["f", undefined, "16", "03"]
+          ];
+          for (const [letter, patientName, date, hour] of visits) {
+            const key = letter.repeat(64);
+            f.cases.set(key, { event_key: key, account_id: accountId, location_id: locationId, kind: "booking.requested",
+              details: { pageId, senderId: sender, service: "Skin consultation", patientName },
+              staffAction: { action: "booked", appointment_at: `2027-01-${date}T${hour}:00:00Z`,
+                created_at: new Date(clock.now).toISOString() } });
+          }
+          f.ledger.messengerCase = async (_route, key) => f.cases.get(key);
+          const requests = [];
+          f.ledger.messengerPatientReschedule = async (_route, _page, _sender, input) => {
+            requests.push(input);
+            return { status: "options", service: "Skin consultation", timezone: "Asia/Manila", reference: input.reference,
+              version: input.version, slots: ["2027-01-21T07:00:00Z"] };
+          };
+          const initial = await say("Paki-move my mom’s appointment po, keep mine.");
+          assert.match(initial.text, /unang pangalan.*petsa/is);
+          assert.doesNotMatch(initial.text, /Taylor|Mira|Rowan|Dani|January/);
+          assert.equal(initial.quick_replies, undefined);
+          assert.match((await say("January 30")).text, /first name|unang pangalan/i);
+          const narrowed = await say(filter);
+          assert.match(narrowed.text, matched);
+          assert.doesNotMatch(narrowed.text, excluded);
+          assert.deepEqual(requests, []);
+          const selected = await say(followup);
+          assert.equal(selected.quick_replies.length, 1);
+          assert.deepEqual(requests.map(({ reference, slot }) => [reference, slot]), [[reference.repeat(12), undefined]]);
+          assert.equal(f.cases.size, visits.length);
+        }
+      } finally {
+        for (const [key, value] of [["RENDER_SERVICE_NAME", service], ["CLINIC_MESSENGER_RESCHEDULE_LOCATION", location]]) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
     await t.test("switching the selected visit invalidates the old choices and moves only the newly selected visit", async () => {
       const service = process.env.RENDER_SERVICE_NAME;
       const location = process.env.CLINIC_MESSENGER_RESCHEDULE_LOCATION;
