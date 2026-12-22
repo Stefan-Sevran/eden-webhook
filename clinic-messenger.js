@@ -8,6 +8,7 @@ const day = 24 * 60 * 60 * 1000;
 const recentExchangeLimit = 8;
 const referenceWindow = 30 * day;
 const rescheduleOfferLifetime = 15 * 60_000;
+const rescheduleVisitListLimit = 3;
 const recentConversationLimit = 500;
 const messengerRelease = "1.2.5-beta.12";
 const startFreshTest = "EDEN_START_FRESH_TEST";
@@ -3335,7 +3336,15 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       return { replyLanguage: languageHint, rescheduleWithdrawnAt: now(), reply: visitPrompt("I’ll leave your appointments as they are.",
         "Hindi ko babaguhin ang mga appointment ninyo.", "Dili nako usbon ang inyong mga appointment.") };
     }
-    const chooseVisit = choices => ({
+    const narrowVisit = choices => ({
+      replyLanguage: languageHint,
+      rescheduleVisitChoices: choices,
+      reply: visitPrompt(
+        "Which appointment should I look for? Send the patient’s first name or appointment date.",
+        "Aling appointment ang hahanapin ko? Ipadala ang unang pangalan ng pasyente o ang petsa ng appointment.",
+        "Unsang appointment akong pangitaon? Ipadala ang unang ngalan sa pasyente o ang petsa sa appointment.")
+    });
+    const chooseVisit = choices => choices.length > rescheduleVisitListLimit ? narrowVisit(choices) : ({
       replyLanguage: languageHint,
       rescheduleVisitChoices: choices,
       reply: visitPrompt(
@@ -3368,11 +3377,18 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const dates = [...selectionText.matchAll(dayMention)];
       const date = dates.length === 1 && concreteChangeDay(dates[0][1], route.location.timezone, now());
       const clock = dates[0] && selectionText.slice(dates[0].index + dates[0][0].length).match(clockMention)?.[0];
+      const nameReply = !switchTarget && !dates.length &&
+        /^(?:(?:it(?:'s|’s| is)|for|kay|si|para (?:kay|ni))\s+)?([\p{L}][\p{L}'’ -]{0,59}?)(?:\s+po)?[.!\s]*$/iu.exec(selectionText);
+      const name = nameReply && !agreesToSuggestedTime.test(selectionText) &&
+        !interpretSchedulingReply(selectionText, { stage: "identify_visit" }) && serviceLabel(nameReply[1]);
       const namedServices = new Set(choices.filter(visit => visit.service &&
         selectionText.toLowerCase().includes(visit.service.toLowerCase())).map(visit => serviceLabel(visit.service)));
       const matches = date ? choices.filter(visit => visit.day === date &&
         (!namedServices.size || namedServices.has(serviceLabel(visit.service))) &&
-        (!clock || clockMinutes(visit.clock) === clockMinutes(clock))) : [];
+        (!clock || clockMinutes(visit.clock) === clockMinutes(clock))) : name ? choices.filter(visit => {
+        const patient = serviceLabel(visit.patientName || "");
+        return patient && (patient === name || patient.split(" ")[0] === name);
+      }) : [];
       if (matches.length === 1) {
         const [visit] = matches;
         const record = await ledger.messengerCase(route, visit.key, pageId, senderId);
@@ -3384,12 +3400,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           payload = "RESCHEDULE " + visit.key.slice(0, 12) + "-" + version;
         }
       }
-      if (!identifiedVisit && dates.length) return choices.length ? chooseVisit(choices) : {
-        replyLanguage: languageHint, rescheduleVisitChoices: [],
-        reply: visitPrompt("Which existing appointment should I move? Please send its service, date and time.",
-          "Aling appointment ang gusto ninyong ilipat? Pakisend ang serbisyo, petsa at oras.",
-          "Unsang appointment ang gusto ninyong ibalhin? Ipadala ang serbisyo, petsa ug oras.")
-      };
+      if (!identifiedVisit && (matches.length || dates.length)) {
+        return matches.length > 1 ? chooseVisit(matches) : narrowVisit(choices);
+      }
     }
     if (!payload && moveFamilyAppointment.test(message) && !identifiedVisit) {
       const choices = candidates?.length ? candidates : await listVisits();
