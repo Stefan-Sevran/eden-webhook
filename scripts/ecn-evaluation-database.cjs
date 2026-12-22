@@ -121,6 +121,7 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
     const save = (key,action,prior,slot,duration)=>as("authenticated",()=>db.query(
       "select public.save_clinic_calendar_appointment($1,$2,$3,$4,$5,$6,$7)",
       [accountId,locationId,key,action,prior,slot,duration]));
+    const blockSlot = (slot)=>db.query("insert into public.clinic_native_calendar_entries (location_id,id,kind,title,starts_at,ends_at) values ($1,gen_random_uuid(),'block','Competing fixture block',$2::timestamp at time zone 'Asia/Manila',($2::timestamp at time zone 'Asia/Manila')+interval '60 minutes')",[locationId,slot]);
     const reserve = (key,event,details,primary,backup)=>as("service_role",async()=>(await db.query(
       "select public.reserve_messenger_auto_booking($1,$2,$3,$4,$5,$6,$7) as result",
       [accountId,locationId,key,event,details,primary,backup])).rows[0].result);
@@ -129,7 +130,7 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
     const finish = (key,event,sent,rejected)=>as("service_role",()=>db.query(
       "select public.finish_messenger_auto_booking_confirmation($1,$2,$3,$4,$5,$6)",
       [accountId,locationId,key,event,sent,Boolean(rejected)]));
-    return {owner,migrations,snapshot,recordOutcome,save,reserve,available,finish,close:()=>db.close()};
+    return {owner,migrations,snapshot,recordOutcome,save,blockSlot,reserve,available,finish,close:()=>db.close()};
   } catch(error) { await db.close(); throw error; }
 }
 module.exports = {createEvaluationDatabase};
