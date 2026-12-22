@@ -86,3 +86,14 @@ Then send the prescribed fictional test messages in normal Messenger and perform
     node scripts/ecn-evaluation-messenger.cjs finish /private/scope.json /private/staging-evidence.json /private/baseline.json
 
 Use fresh owner-only files in an owner-only directory. The observer checks the exact conversation participants before requesting messages, hashes real inbound IDs using the application's turn-key algorithm, and extracts Page text and scoped DB turn, outcome, calendar, follow-up and delivery records. It separates observed checks from independent quality verdicts. Graph Page-message text is not proof of author identity or recipient delivery; matching is only corroboration and ambiguous/missing matches are incomplete. A Page message may be visible in Graph without reaching the patient device. Raw model traces are not available in the staging observer. Scope is current records associated with the test conversation; this does not detect arbitrary unrelated calendar changes, nor undone transient writes without an audit log. Before/after reads are not atomic. For this reason the observer cannot independently certify 99% conversation accuracy or full E2E delivery. Mocked-provider tests verify bounded reads, scope, missing evidence and correlation; real credentialed staging activation is pending.
+
+## Claude development review follow-up (v0.3.1 evidence)
+
+The evaluator branch contains a clinic-neutral safety prompt, an explicit dental-topic check for urgent care responses, and an early recognized serious-warning guard before booking/cancellation/rescheduling. These are development candidates only; they require further multilingual and clinician-approved safety testing before pilot deployment. The optional evaluator decision trace records actual review and consent rules invoked, not private model reasoning. The unique fixture approval attempt ID is distinct from the actual database follow-up action ID.
+
+Run all three development scenarios in one private batch (DEV-02, DEV-05, DEV-06):
+
+    evidence_dir=$(mktemp -d "${TMPDIR:-/tmp}/ecn-review.XXXXXXXX")
+    node scripts/ecn-evaluation-runner.cjs --live-model --database --batch-followup --output "$evidence_dir/ECN_followup_live_sql.json"
+
+The batch is limited to the three built-in fictional scenarios. Each run is bounded to eight model calls. DEV-05 changes the requested time during consent and should not create a request. DEV-06 inserts a competing fictional calendar block after the request enters the staff queue, then calls the real staff approval SQL: an overlap rejection must leave the request pending and not generate confirmation. SQL error evidence is retained. The journal starts with the planned batch and records every attempt; the report manifest includes all attempts in that invocation, not prior separate executions or machine-level audit history. This does not establish independent reliability or actual staff alert/transport behavior.
