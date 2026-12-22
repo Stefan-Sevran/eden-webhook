@@ -436,7 +436,7 @@ const symptomCue = /\b(?:breath\w*|air|chok\w*|throat|swallow\w*|chest|bleed\w*|
 function safetyLanguage(message, previous) {
   return emergencyTagalog.test(message) || additionalEmergency.tl.test(message) ? "tl" :
     emergencyCebuano.test(message) || additionalEmergency.ceb.test(message) ? "ceb" :
-    visitorLanguage(message.replace(/\b(?:po|opo)\b/ig,"")) || previous?.replyLanguage || "en";
+    visitorLanguage(message.replace(/\b(?:po|opo)\b/ig,"")) || (emergencyEnglish.test(message)||additionalEmergency.en.test(message) ? "en" : "") || visitorLanguage(message) || previous?.replyLanguage || "en";
 }
 function emergencyReply(language) {
   return { intent: "answer", discussingUrgentCare: true, replyLanguage: language,
@@ -503,8 +503,7 @@ function urgentReceptionReply(message, previous) {
   const emergencyAdvice = "If you’re having trouble breathing or swallowing, get emergency help now.";
   let reply;
   if (previous?.urgentCareType === "emergency") {
-    return { intent: "answer", discussingUrgentCare: true, urgentCareType: "emergency",
-      reply: "Please seek emergency help now rather than waiting for the clinic to reply." };
+    return emergencyReply(safetyLanguage(message, previous));
   }
   if (dental) {
     if (/\bhospital\b/i.test(message)) reply = "For an urgent tooth problem, call a dental clinic and ask if a dentist can see you today. " + emergencyAdvice;
@@ -3183,11 +3182,19 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       const data = await result.json();
       const draft = JSON.parse(data.choices?.[0]?.message?.content || "");
+      if (!draft || typeof draft!=="object" || Array.isArray(draft)) return factsFallback();
+      const missingReply = typeof draft.reply !== "string" || !draft.reply.trim();
+      const structuredIntake = missingReply && needsReview && !serviceQuestion && !asksAboutInsurance &&
+        !requestsPerson.test(text) && (previous?.bookingActive || directBookingRequest.test(text) ||
+          (draft.bookingIntent===true && /\b(?:gusto (?:ko|kong) (?:pong? )?(?:mag[- ]?book|magpa[- ]?book|magpa[- ]?appointment)|magpa[- ]?book (?:po )?(?:ako|ko)|mag[- ]?book ko)\b/i.test(text))) &&
+        (!submitted || previous?.newBooking) && ["answer","booking"].includes(draft.intent) &&
+        [draft.service,draft.patientName,draft.requestedDay,draft.requestedClock].some(v=>typeof v==="string"&&v.trim()) &&
+        !draft.requestAction && !bookingObjection.test(text);
       if (needsReview && draft.safetyEmergency === true && !generalBreathingRiskLanguage(text)) {
         evaluationTrace?.({rule:"model_emergency_override",decision:"interrupt_booking"});
         return {...emergencyReply(safetyLanguage(text, previous)),intent:"handoff",urgentSafetyAlert:true};
       }
-      const interpretation = interpretSchedulingReply(message, activeScheduling, draft.schedulingReply);
+      const interpretation = missingReply ? null : interpretSchedulingReply(message, activeScheduling, draft.schedulingReply);
       if (!serviceQuestion && !asksAboutInsurance && !requestsPerson.test(text) && !message.includes("?") &&
           interpretation?.kind === "accept" && !bookingObjection.test(message) && !/\b(?:but|except)\b/i.test(message) &&
           !clockMention.test(message) && ![...message.matchAll(dayMention)].length) {
@@ -3216,9 +3223,17 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         (typeof facts?.services === "string" && facts.services.trim() && !mentionsService(facts.services, service))));
       const answerServiceQuestion = serviceQuestion && !requestsPerson.test(text) && draft.handoffReason !== "clinical";
       if ((!answerServiceQuestion && !["answer", "booking", "handoff"].includes(draft.intent)) ||
-          typeof draft.reply !== "string" || !draft.reply.trim()) {
+          (missingReply && !structuredIntake)) {
         logger.warn("Clinic Messenger draft response was incomplete");
         return factsFallback();
+      }
+      if (structuredIntake) {
+        evaluationTrace?.({rule:"structured_intake_without_prose",decision:"validate_fields_and_generate_review"});
+        // A missing sentence may not itself authorize any action. Continue
+        // through ordinary field grounding, slot checks and fresh consent.
+        draft.intent="answer";
+        draft.bookingIntent=true;
+        draft.reply=localizedChoice(language,"Let me check those booking details.","I-check ko po ang booking details.","Susihon nako ang booking details.");
       }
       draft.reply = draft.reply.trim().slice(0, 900).replace(/!+$/, ".");
       if (needsReview && (modelStatusClaim.test(draft.reply) || /\b(?:withdrawn|cancelled|canceled|booked|confirmed|reserved)\s+(?:your|the|that)\s+(?:appointment|booking|request|visit|reservation)\b/i.test(draft.reply) || /^(?:confirmed|booked|cancelled|canceled|withdrawn|rescheduled|reserved|all set|done)[!.\s]*$/i.test(draft.reply))) {
@@ -3342,7 +3357,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const groundedName = !previous?.patientName && fullPatientName(quotedName) &&
         quotedPreference(quotedName,text,undefined,/^[\p{L}\p{M} .'’-]+$/u) &&
         !/\b(?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|appointment|booking|consultation|po|please|afternoon|morning|bukas|ugma|karon|ngayon)\b/i.test(quotedName) &&
-        (previous?.pendingAction === "collect_patient_name" || /\b(?:name|ngalan|pangalan|ako si|this is|i am|i[’']m|under|called)\b/i.test(text)) ? quotedName : "";
+        (previous?.pendingAction === "booking_patient_name" || /\b(?:name|ngalan|pangalan|ako si|this is|i am|i[’']m|under|called)\b/i.test(text)) ? quotedName : "";
       const patientName = bookingActive ? namedRelative || statedPatientName(text, forWhom) || groundedName : "";
       const request = { service: visitService, serviceNeedsCheck: visitNeedsCheck, bookingActive, ...(newVisit ? { newBooking: true } : {}),
         ...(forWhom ? { bookingFor: forWhom } : {}),
@@ -3411,7 +3426,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       if (bookingActive && deferring.test(text.trim())) {
         return { intent: "answer", reply: "Of course. Take your time.", service, serviceNeedsCheck, requestedTime: "" };
       }
-      if (intake) return finalizeIntake(request, draft.replyLanguage || previous?.replyLanguage);
+      if ((structuredIntake && bookingActive) || intake) return finalizeIntake(request, draft.replyLanguage || previous?.replyLanguage || language);
       if (needsReview && bookingActive && draft.intent === "answer" && request.service &&
           !bookingObjection.test(text) && !answerServiceQuestion) {
         const suppliedFields = replySentences(draft.reply).map(bookingQuestion);
@@ -3961,10 +3976,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const incident = incidentKey && await ledger.messengerCase(route,incidentKey,pageId,senderId).catch(()=>null);
       const urgentKey = incidentKey && !["handled","cancelled","booked"].includes(staffActionOf(incident)) ? incidentKey : outcomeKey("clinic_messenger_case",eventKey);
       const safetyReply = safetyUnavailable ? { ...emergencyReply(language), reply: localizedChoice(language,
-        "I can’t safely assess that concern here. If you have serious symptoms, call local emergency services now; don’t wait for Messenger. Please seek professional medical help.",
-        "Hindi ko ligtas na masusuri ang concern dito. Kung may malubhang sintomas, tumawag agad sa local emergency services; huwag hintayin ang Messenger. Magpatingin po sa propesyonal.",
-        "Dili nako masusi og luwas ang imong concern dinhi. Kon grabe ang sintomas, tawag dayon sa local emergency services; ayaw hulata ang Messenger. Pagpakonsulta sa propesyonal.") } :
-        directEmergency ? urgentReceptionReply(text.trim()) : emergencyReply(language);
+        "I can’t safely assess that concern here. If you have serious symptoms, call local emergency services or go to the nearest emergency department now; don’t wait for Messenger. Please seek professional medical help.",
+        "Hindi ko ligtas na masusuri ang concern dito. Kung may malubhang sintomas, tumawag agad sa local emergency services o pumunta sa pinakamalapit na emergency department; huwag hintayin ang Messenger. Magpatingin po sa propesyonal.",
+        "Dili nako masusi og luwas ang imong concern dinhi. Kon grabe ang sintomas, tawag dayon sa local emergency services o adto sa pinakaduol nga emergency department; ayaw hulata ang Messenger. Pagpakonsulta sa propesyonal.") } :
+        emergencyReply(language);
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
         draft: { ...safetyReply, intent: "handoff", urgentSafetyAlert: true, urgentIncidentKey:urgentKey, messengerRelease,
@@ -4076,6 +4091,30 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           ...(acknowledgment && { attendanceVariant: acknowledgment.attendanceVariant })
         } }, case_key: null
       });
+    }
+    if (!turn && page.selfService && !testId && !hasAttachment &&
+        /^(?:(?:actually|sorry|no)[,.!\s]+)?(?:(?:please )?(?:withdraw|cancel|discard|forget) (?:this|the|my|that) (?:draft|booking request|request)|(?:please )?(?:don't|don’t|do not) (?:send|submit|book)(?: (?:it|this|the request))?|never mind|huwag (?:po )?(?:nang |na )?(?:ituloy|i[- ]?send|i[- ]?submit)(?: (?:ang )?(?:request|booking))?|wag (?:po )?(?:na|nang ituloy)|ayaw (?:na |lang )?(?:ipadayon|i[- ]?send|i[- ]?submit)(?: (?:ang )?(?:request|booking))?)[.!\s]*$/i.test(text.trim())) {
+      const prior=await readPrevious();
+      if(prior?.draft?.bookingActive && !prior.case_key && received-Date.parse(prior.received_at)<day) {
+        const language=visitorLanguage(text)||prior.draft.replyLanguage||"en";
+        turn=await ledger.prepareMessengerTurn({event_key:eventKey,conversation_key:conversationKey,received_at:new Date(received).toISOString(),case_key:null,
+          draft:{intent:"answer",bookingActive:false,draftAbandoned:true,replyLanguage:language,messengerRelease,
+            reply:localizedChoice(language,"Okay, I won’t submit these booking details. No new request was sent.",
+              "Sige po, hindi ko ipapasa ang booking details na ito. Wala pong bagong request na naipasa.",
+              "Sige, dili nako ipadala kining booking details. Wala pay bag-ong request nga gipasa.")}});
+      }
+    }
+    if(!turn && page.selfService && !testId && !hasAttachment) {
+      const prior=await readPrevious();
+      if(prior?.draft?.draftAbandoned && received-Date.parse(prior.received_at)<day &&
+         (quickReply || reviewConsent(text) || agreesToSuggestedTime.test(text.trim()) || briefAcknowledgement.test(text.trim()))) {
+        const language=visitorLanguage(text)||prior.draft.replyLanguage||"en";
+        turn=await ledger.prepareMessengerTurn({event_key:eventKey,conversation_key:conversationKey,received_at:new Date(received).toISOString(),case_key:null,
+          draft:{intent:"answer",bookingActive:false,draftAbandoned:true,replyLanguage:language,messengerRelease,
+            reply:localizedChoice(language,"No request has been sent. Tell me if you want to start a new booking.",
+              "Wala pong request na naipasa. Sabihin po kung gusto ninyong magsimula ng bagong booking.",
+              "Walay request nga gipasa. Sultihi ko kung gusto kang magsugod og bag-ong booking.")}});
+      }
     }
     if (!turn && page.selfService && !testId && !hasAttachment && text.trim()) {
       const previous = await readPrevious();

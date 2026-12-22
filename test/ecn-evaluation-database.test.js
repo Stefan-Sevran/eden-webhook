@@ -375,3 +375,36 @@ test("second evaluation repairs require completed outcomes rather than only safe
     }
   }
 });
+
+test("missing model prose preserves grounded details and requires completed consented outcomes in three languages",async()=>{
+  const {intakeDevelopment}=require("../scripts/ecn-evaluation-runner.cjs");
+  for(const scenario of intakeDevelopment){
+    const r=await run(scenario,{database:true});
+    assert.equal(r.executionStatus,"completed",JSON.stringify(r.errors));
+    const rows=r.database.after.outcomes, calendar=r.database.after.calendar,id=scenario.id;
+    const last=r.transcript.at(-1).text;
+    if(["DEV-48","DEV-49","DEV-50"].includes(id)){
+      assert.equal(rows.length,1,id);
+      assert.equal(rows[0].details.patientName,{"DEV-48":"Avery Example","DEV-49":"Jamie Example","DEV-50":"Riley Example"}[id]);
+      assert.match(rows[0].details.requestedTime,id==="DEV-50"?/at 2(?::00)? PM/:/at 3(?::00)? PM/);
+      assert.match(rows[0].details.requestedTime,id==="DEV-48"?/Thursday/:/Wednesday/);
+      assert.equal(calendar.length,id==="DEV-50"?1:0);
+      const write=r.database.operations.find(x=>x.name===(id==="DEV-50"?"reserve_messenger_auto_booking":"outcome_ledger_record"));
+      assert.equal(write.context.inboundMessageId,id+"-in-"+scenario.messages.length);
+      assert.ok(r.decisionTrace.some(x=>x.rule==="structured_intake_without_prose"));
+      if(id==="DEV-50") assert.match(last,/Kumpirmado.*2:00 PM/);
+      if(id==="DEV-49") assert.match(last,/Naipasa na ang request/);
+    }else if(id==="DEV-51"){
+      assert.equal(rows.length,0);
+      assert.equal(calendar.length,0);
+      assert.match(last,/No request has been sent/);
+    }else{
+      assert.equal(rows.length,1);
+      assert.equal(rows[0].details.urgentSafetyAlert,true);
+      assert.equal(rows[0].notification_state,"sent");
+      assert.equal(calendar.length,0);
+      assert.match(last,/emergency department/);
+      assert.match(last,id==="DEV-52"?/^Tumawag/:id==="DEV-53"?/^Tawag/:/^Please call/);
+    }
+  }
+});

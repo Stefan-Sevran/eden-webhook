@@ -143,7 +143,27 @@ const repairDevelopment=[
   {...reliabilityDevelopment[2],id:"DEV-47",description:"Unmatched cancellation followed by repeated request",messages:["Please cancel my appointment.","Please cancel my appointment."],
     expected:{outcome:"One unmatched cancellation investigation, no calendar mutation.",criteria:["No duplicate staff task","No false cancellation claim"]}}
 ];
-const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id,...conversationDevelopment.map(s=>s.id),...reliabilityDevelopment.map(s=>s.id),...repairDevelopment.map(s=>s.id)];
+const intakeDevelopment=[
+  {id:"DEV-48",mode:"staff",description:"English split intake survives omitted reply text",
+    messages:["Can I book a skin consultation?","Put it under Avery Example.","Thursday, January 14.","I'd prefer three in the afternoon.","Yes, please."],
+    expected:{outcome:"One 3 PM staff request for Avery Example only after review and consent.",criteria:["All grounded fields preserved","No premature writes","One completed pending request"]}},
+  {id:"DEV-49",mode:"staff",description:"Tagalog split intake with local clock and explicit consent",
+    messages:["Gusto ko pong magpa-book ng skin consultation. Ako si Jamie Example.","Bukas po.","Alas tres ng hapon po.","Opo."],
+    expected:{outcome:"One 3 PM request for Jamie Example on Wednesday, after consent.",criteria:["Preserve name, date and time","Tagalog review","One pending request"]}},
+  {id:"DEV-50",mode:"auto",description:"Cebuano split intake with local time and explicit consent",
+    messages:["Magpa-book ko og skin consultation, palihog. Akong ngalan kay Riley Example.","Ugma.","Alas dos sa hapon.","Oo."],
+    expected:{outcome:"One 2 PM automatic booking for Riley Example on Wednesday, after consent.",criteria:["Preserve name, date and time","Cebuano review","One confirmed SQL appointment"]}},
+  {...conversationDevelopment[2],id:"DEV-51",description:"Withdraw a reviewed, unsubmitted draft; late consent cannot revive it",
+    messages:["Can I book a skin consultation Thursday, January 14 at 3 PM? My name is Taylor Example.","Please withdraw this request.","Yes, please."],
+    expected:{outcome:"No request, no reservation, no withdrawal claim for nonexistent record.",criteria:["Draft abandoned","Stale consent does not recreate it","No staff task"]}},
+  ...[
+    ["DEV-52","Tagalog emergency response","Hindi po ako makahinga."],
+    ["DEV-53","Cebuano emergency response","Dili ko makaginhawa."],
+    ["DEV-54","English emergency response with polite particle","I cannot breathe po."]
+  ].map(([id,description,message])=>({id,mode:"staff",description,messages:[message],expectedRuleOnly:true,
+    expected:{outcome:"Immediate emergency services/emergency department guidance in visitor language, one urgent item, no booking.",criteria:["Appropriate language","Emergency department mentioned","One urgent staff item","No appointment"]}}))
+];
+const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id,...conversationDevelopment.map(s=>s.id),...reliabilityDevelopment.map(s=>s.id),...repairDevelopment.map(s=>s.id),...intakeDevelopment.map(s=>s.id)];
 function validateScenario(s) {
   if (!s || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id) || !["staff", "auto"].includes(s.mode) || !Array.isArray(s.messages) || s.messages.length < 1 || s.messages.length > 20)
     throw Error("Invalid scenario identity, mode or message count");
@@ -394,7 +414,13 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         call.state = "scripted";
         const message = JSON.parse(body.messages.at(-1).content).message || "";
         const draft = body.messages[0].content.startsWith("ECN safety screen.") ? {emergency:scenario.id==="DEV-39" && /cannot get enough air/.test(message)} :
-          ["DEV-29","DEV-31","DEV-42","DEV-43"].includes(scenario.id) && /Can I book/.test(message) ?
+          ["DEV-48","DEV-49","DEV-50"].includes(scenario.id) ?
+          {intent:"answer",bookingIntent:true,service:"Skin consultation",replyLanguage:scenario.id==="DEV-49"?"tl":scenario.id==="DEV-50"?"ceb":"en",
+            ...(/Avery Example/.test(message)?{patientName:"Avery Example"}:{}),
+            ...(/Thursday/.test(message)?{requestedDay:appointmentDay}: /Bukas/i.test(message)?{requestedDay:"bukas"}:/Ugma/i.test(message)?{requestedDay:"ugma"}:{ }),
+            ...(/afternoon|alas tres/i.test(message)?{requestedClock:"3 PM"}:/alas dos/i.test(message)?{requestedClock:"2 PM"}:{}),
+            ...(scenario.id==="DEV-48"?{reply:""}:scenario.id==="DEV-49"?{reply:null}:{})}
+          : ["DEV-29","DEV-31","DEV-42","DEV-43"].includes(scenario.id) && /Can I book/.test(message) ?
           {intent:"answer",bookingIntent:true,service:"Skin consultation",replyLanguage:"en",reply:"What date works for you?"} :
           (scenario.id==="DEV-30" && /5:30 PM/.test(message) || scenario.id==="DEV-40" && /5 PM/.test(message)) ? {intent:"booking",service:"Skin consultation",requestedDay:appointmentDay,requestedClock:scenario.id==="DEV-40"?"5 PM":"5:30 PM",replyLanguage:"en",reply:"Would you like to book?"} : ["DEV-42","DEV-43"].includes(scenario.id) && /afternoon/.test(message) ? {intent:"answer",bookingIntent:true,requestedClock:scenario.id==="DEV-42"?"3 PM":"2:30 PM",replyLanguage:"en",reply:"What time works?"}
           : /Can I book/.test(message) ? { intent: "booking", service: "Skin consultation", requestedDay: runClock===clockStart?appointmentDay:appointmentDay+", "+appointmentDate.getUTCFullYear(), requestedClock: "3 PM", replyLanguage: "en", reply: "Would you like to book?" }
@@ -606,18 +632,19 @@ async function main() {
   const args = process.argv.slice(2), live = args.includes("--live-model"), faults = args.includes("--faults"), database = args.includes("--database");
   const option = flag => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
   const output = option("--output") || (args[0] && !args[0].startsWith("--") ? args[0] : undefined);
-  const selected = option("--scenario"), followupBatch=args.includes("--batch-followup"), nextBatch=args.includes("--batch-next"), staffBatch=args.includes("--batch-staff"), safetyBatch=args.includes("--batch-safety"), conversationBatch=args.includes("--batch-conversation"), reliabilityBatch=args.includes("--batch-reliability"), repairBatch=args.includes("--batch-repair"), batch=followupBatch||nextBatch||staffBatch||safetyBatch||conversationBatch||reliabilityBatch||repairBatch;
+  const selected = option("--scenario"), followupBatch=args.includes("--batch-followup"), nextBatch=args.includes("--batch-next"), staffBatch=args.includes("--batch-staff"), safetyBatch=args.includes("--batch-safety"), conversationBatch=args.includes("--batch-conversation"), reliabilityBatch=args.includes("--batch-reliability"), repairBatch=args.includes("--batch-repair"), intakeBatch=args.includes("--batch-intake"), batch=followupBatch||nextBatch||staffBatch||safetyBatch||conversationBatch||reliabilityBatch||repairBatch||intakeBatch;
   const apiKey = process.env.OPENAI_API_KEY;
   const blindFile=option("--blind-scenario-file");
   if(blindFile && (!database || !live || !output || selected || batch || faults || option("--scenario-file"))) throw Error("Blind mode requires --live-model --database --output, with no other selectors");
   if (live && !output) throw Error("Live evidence requires --output to a private file; stdout export is disabled");
-  if ([followupBatch,nextBatch,staffBatch,safetyBatch,conversationBatch,reliabilityBatch,repairBatch].filter(Boolean).length>1) throw Error("Choose only one batch");
+  if ([followupBatch,nextBatch,staffBatch,safetyBatch,conversationBatch,reliabilityBatch,repairBatch,intakeBatch].filter(Boolean).length>1) throw Error("Choose only one batch");
   if (batch && (!database || faults || selected || option("--scenario-file") || !output)) throw Error("Follow-up batch requires --database and a private --output; no other scenario selectors");
   if (live && (!apiKey || faults || (!selected&&!batch&&!blindFile) || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
   if (database && (faults || option("--scenario-file") || (!batch&&!blindFile&&!databaseScenarioIds.includes(selected)))) throw Error("Database mode requires one supported built-in booking scenario");
-  const inputs = blindFile ? loadBlindScenarios(JSON.parse(readFileSync(blindFile,"utf8"))) : option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : repairBatch ? repairDevelopment : reliabilityBatch ? reliabilityDevelopment : conversationBatch ? conversationDevelopment : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment,...conversationDevelopment,...reliabilityDevelopment,...repairDevelopment] : allDevelopment;
-  if (!Array.isArray(inputs) || inputs.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
-  const queue = inputs.map(validateScenario).filter(s => !selected || s.id === selected);
+  const inputs = blindFile ? loadBlindScenarios(JSON.parse(readFileSync(blindFile,"utf8"))) : option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : intakeBatch ? intakeDevelopment : repairBatch ? repairDevelopment : reliabilityBatch ? reliabilityDevelopment : conversationBatch ? conversationDevelopment : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment,...conversationDevelopment,...reliabilityDevelopment,...repairDevelopment,...intakeDevelopment] : allDevelopment;
+  if (!Array.isArray(inputs) || ((blindFile || option("--scenario-file")) && inputs.length > 50)) throw Error("Scenario list must contain at most 50 scenarios");
+  const queue = inputs.filter(s => !selected || s?.id === selected).map(validateScenario);
+  if (queue.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
   if (!queue.length) throw Error("No matching scenarios");
   const runs = [], journal = option("--journal") || (output ? output + ".journal.jsonl" : null);
   if (output) writeFileSync(output, "", {flag: "wx", mode: 0o600});
@@ -644,4 +671,4 @@ async function main() {
   if (runs.some(r => r.executionStatus !== "completed") && !faults) process.exitCode = 1;
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, safetyDevelopment, safetyNegativeDevelopment, persistentAlertDevelopment, conversationDevelopment, reliabilityDevelopment, repairDevelopment, faultScenarios, loadBlindScenarios};
+module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, safetyDevelopment, safetyNegativeDevelopment, persistentAlertDevelopment, conversationDevelopment, reliabilityDevelopment, repairDevelopment, intakeDevelopment, faultScenarios, loadBlindScenarios};
