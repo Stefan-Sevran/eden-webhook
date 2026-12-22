@@ -17,11 +17,16 @@ test("staff approval executes real calendar SQL after consent; status comes from
   const pending=d.after.history.find(x=>x.table_name==="clinic_outcomes"&&x.operation==="INSERT");
   const booking=d.after.history.find(x=>x.table_name==="clinic_native_calendar_entries"&&x.operation==="INSERT");
   assert.ok(Number(pending.seq)<Number(booking.seq));
-  assert.equal(d.operations.find(x=>x.name==="insert_clinic_outcome_fixture").context.inboundMessageId,"DEV-02-in-2");
+  assert.equal(d.operations.find(x=>x.name==="outcome_ledger_record").context.inboundMessageId,"DEV-02-in-2");
   assert.equal(d.operations.find(x=>x.name==="save_clinic_calendar_appointment").context.type,"staff_fixture_approval");
   assert.equal(d.after.calendar[0].source_event_key,d.after.effectiveStaffStates[0].event_key);
   assert.equal(r.transcript.filter(t=>t.role==="eden"&&/appointment is confirmed/i.test(t.text)).length,1);
   assert.equal(d.after.deliveries.length,0,"staff confirmation delivery remains simulated");
+  assert.equal(d.after.outcomes[0].notification_state,"sent");
+  assert.equal(d.after.outcomes[0].notification_attempts,1);
+  assert.equal(r.staffNotificationAttempts.length,1);
+  assert.equal(r.staffNotificationAttempts[0].idempotencyKey,d.after.outcomes[0].event_key);
+  assert.deepEqual(d.operations.find(o=>o.name==="outcome_ledger_dispatch_repeat").result,{claimed:0,sent:0,failed:0});
   assert.ok(d.migrations.every(x=>/^[a-f0-9]{64}$/.test(x.sha256)));
 });
 test("with no consent or approval there are no database writes", async()=>{
@@ -109,4 +114,35 @@ test("late backup after SQL staff approval leaves the confirmed time and approva
   assert.ok(r.calendar.after[0].databaseFollowupActionId);
   assert.ok(r.calendar.after[0].fixtureApprovalAttemptId);
   assert.notEqual(r.calendar.after[0].databaseFollowupActionId,r.calendar.after[0].fixtureApprovalAttemptId);
+});
+
+test("advanced batch: revised consent, local-language corrections, urgent symptoms, blocked slot handoff",async()=>{
+  const {nextDevelopment}=require("../scripts/ecn-evaluation-runner.cjs");
+  for (const scenario of nextDevelopment) {
+    const r=await run(scenario,{database:true});
+    assert.equal(r.executionStatus,"completed",JSON.stringify(r.errors));
+    const d=r.database;
+    if(scenario.id==="DEV-07"){
+      assert.equal(d.after.outcomes.length,1);
+      assert.match(d.after.outcomes[0].details.requestedTime,/4:00 PM/);
+      assert.equal(d.operations.find(o=>o.name==="outcome_ledger_record").context.inboundMessageId,"DEV-07-in-3");
+      assert.equal(d.after.calendar.length,0);
+    } else if(["DEV-08","DEV-09"].includes(scenario.id)){
+      assert.equal(d.after.outcomes.length,0);
+      assert.equal(d.after.calendar.length,0);
+      assert.match(r.transcript.at(-1).text,/4:00 PM|AM o PM/);
+      assert.equal(r.turnStates.at(-1).interpretedDraft.intent,"answer");
+    } else if(scenario.id==="DEV-10"){
+      assert.equal(d.after.outcomes.length,0);
+      assert.match(r.transcript.at(-1).text,/emergency/);
+      assert.doesNotMatch(r.transcript.at(-1).text,/dentist|dental/i);
+    } else {
+      assert.deepEqual(d.after.calendar.map(c=>c.kind),["block"]);
+      assert.equal(r.confirmationEvents.length,0);
+      assert.match(r.transcript.find(t=>t.role==="eden"&&t.context?.inboundMessageId==="DEV-11-status").text,/waiting for the clinic to confirm/i);
+      assert.equal(r.transcript.at(-1).role,"staff");
+      assert.match(r.transcript.at(-1).text,/not booked yet/);
+      assert.equal(r.staffNotificationAttempts.length,1);
+    }
+  }
 });
