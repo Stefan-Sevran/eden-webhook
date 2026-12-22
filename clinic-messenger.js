@@ -2422,6 +2422,27 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           "Yes, your backup can be a different time on the same day or a different day. Tell me the time you’d prefer." };
       }
       if (!serviceQuestion && !confirmedReview) {
+        // Mixed affirmative + correction in local languages is not consent.
+        // Parse the revised preference with the existing clock grammar; never
+        // send the old request or treat unparsed local time as thanks.
+        const localCorrection = /^(opo|oo|sige(?: po)?)[,\s]+(?:pero|apan|ngunit)\s+(.+)$/i.exec(message);
+        if (localCorrection && /\b(?:a ?las|oras|time|am|pm|\d{1,2})\b/i.test(localCorrection[2])) {
+          const localLanguage = visitorLanguage(message) || (/\b(?:unta|apan)\b/i.test(message) ? "ceb" : previous.replyLanguage);
+          const preference = localCorrection[2].replace(/[.!?]+$/, "").replace(/\s+(?:na lang(?: po)?|lang unta|lang(?: po)?|po|palihog)$/i, "").trim();
+          const parsed = readChatClock(preference);
+          if (parsed?.exact && !outsideClinicHours(facts?.hours, parsed.exact, primaryDay)) {
+            return finalizeIntake({ ...previous, requestedClock: parsed.exact }, localLanguage);
+          }
+          if (parsed?.clock && primaryDay) {
+            const choices = ["AM","PM"].map(period=>parsed.clock+" "+period).filter(clock=>!outsideClinicHours(facts?.hours,clock,primaryDay));
+            if (choices.length===1) return finalizeIntake({ ...previous, requestedClock: choices[0] }, localLanguage);
+          }
+          evaluationTrace?.({rule:"mixed_local_consent_requires_clarification",decision:"not_confirmed"});
+          return { ...previous, replyLanguage: localLanguage, awaitingTimeChoice: true,
+            reply: localizedChoice(localLanguage, "What exact new time would you prefer? Please include AM or PM. I haven't sent the request.",
+              "Anong bagong oras po ang gusto ninyo, AM o PM? Hindi ko pa naipapasa ang request.",
+              "Unsang bag-ong oras ang gusto nimo, AM o PM? Wala pa nako gipadala ang hangyo.") };
+        }
         const instead = new RegExp("^(?:(?:ah|oh|actually|by the way)[,\\s]+)*(?:(?:can|could) (?:i|we) (?:do|come in for|have) ([^?]+?) at |(?:at )?)(" +
           clockPattern + ")\\s+instead[.!?\\s]*$", "i").exec(message);
         const changedClock = explicitChangedClock(message, timeZone) ||
