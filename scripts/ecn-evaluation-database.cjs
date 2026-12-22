@@ -14,18 +14,13 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
   };
   try {
     await db.exec(`
-      create role anon; create role authenticated; create role service_role;
+      create role anon; create role authenticated; create role service_role bypassrls;
       create schema auth;
       create function auth.uid() returns uuid language sql stable
         as 'select nullif(current_setting(''request.jwt.claim.sub'', true), '''')::uuid';
       create schema extensions;
       create table public.clinic_locations (id uuid primary key, account_id uuid not null, timezone text not null);
       create table public.clinic_memberships (account_id uuid not null, user_id uuid not null, role text);
-      create table public.clinic_outcomes (
-        event_key text primary key, account_id uuid, location_id uuid, clinic_id text,
-        kind text, channel text, status text, summary text, details jsonb, notification_state text,
-        occurred_at timestamptz default clock_timestamp()
-      );
       create table public.clinic_followup_actions (
         id uuid default gen_random_uuid() primary key,
         account_id uuid, location_id uuid, event_key text, actor_user_id uuid,
@@ -49,6 +44,8 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
           null::timestamptz as previous_appointment_at
         from public.clinic_followup_actions order by event_key, created_at desc, id desc;
      `);
+    await loadMigration("sql/clinic-outcomes.sql");
+    await db.exec("alter table public.clinic_outcomes add column account_id uuid, add column location_id uuid");
     for (const path of ["sql/clinic-native-calendar.sql", "sql/clinic-shared-calendar.sql", "supabase/migrations/20261205133000_clinic_workspace_calendar.sql",
       "supabase/migrations/20261205145000_allow_agreed_inquiry_bookings.sql",
       "supabase/migrations/20261205174000_messenger_visit_responses.sql",
@@ -114,10 +111,30 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
       deliveries:await rows("select * from public.clinic_messenger_deliveries order by event_key,revision,kind"),
       history:await rows("select seq::text as seq,table_name,operation,observed_at,before_row,after_row from public.ecn_eval_audit order by seq")
     });
-    const recordOutcome = row=>db.query(`insert into public.clinic_outcomes
-      (event_key,account_id,location_id,clinic_id,kind,channel,status,summary,details,notification_state)
-      values($1,$2,$3,$4,$5,$6,$7,$8,$9,'not_configured') on conflict(event_key) do nothing`,
-      [row.event_key,row.account_id,row.location_id,row.clinic_id,row.kind,row.channel,row.status,row.summary,row.details]);
+    // Narrow PostgREST emulator: real ledger request payloads, real SQL storage,
+    // no remote database credentials or network access.
+    const ledgerFetch = async (url, options) => {
+      const target = new URL(url), body = JSON.parse(options.body || "{}");
+      if (target.origin !== "https://ecn-db.example.test") throw Error("Unexpected database endpoint");
+      const method = options.method;
+      if (target.pathname === "/rest/v1/clinic_outcomes" && method === "POST" && target.searchParams.get("on_conflict")==="event_key") {
+        const result=await as("service_role",()=>db.query(`insert into public.clinic_outcomes
+          (event_key,account_id,location_id,clinic_id,kind,channel,status,summary,details,notify_to,notification_state)
+          values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) on conflict(event_key) do nothing returning *`,
+          [body.event_key,body.account_id,body.location_id,body.clinic_id,body.kind,body.channel,body.status,body.summary,body.details,body.notify_to,body.notification_state]));
+        return Response.json(result.rows);
+      }
+      if (target.pathname === "/rest/v1/rpc/claim_clinic_notifications" && method === "POST")
+        return Response.json((await as("service_role",()=>db.query("select * from public.claim_clinic_notifications($1)",[body.batch_size]))).rows);
+      if (target.pathname === "/rest/v1/clinic_outcomes" && method === "PATCH" && target.searchParams.get("notification_state")==="eq.sending") {
+        const key=target.searchParams.get("event_key");
+        if (!key?.startsWith("eq.") || !["sent","retry"].includes(body.notification_state)) throw Error("Unexpected notification update");
+        await as("service_role",()=>db.query("update public.clinic_outcomes set notification_state=$1, notified_at=$2, notification_error=$3 where event_key=$4 and notification_state='sending'",
+          [body.notification_state,body.notified_at??null,body.notification_error??null,key.slice(3)]));
+        return new Response(null,{status:204});
+      }
+      throw Error("Unsupported isolated PostgREST request");
+    };
     const save = (key,action,prior,slot,duration)=>as("authenticated",()=>db.query(
       "select public.save_clinic_calendar_appointment($1,$2,$3,$4,$5,$6,$7)",
       [accountId,locationId,key,action,prior,slot,duration]));
@@ -130,7 +147,7 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
     const finish = (key,event,sent,rejected)=>as("service_role",()=>db.query(
       "select public.finish_messenger_auto_booking_confirmation($1,$2,$3,$4,$5,$6)",
       [accountId,locationId,key,event,sent,Boolean(rejected)]));
-    return {owner,migrations,snapshot,recordOutcome,save,blockSlot,reserve,available,finish,close:()=>db.close()};
+    return {owner,migrations,snapshot,ledgerFetch,save,blockSlot,reserve,available,finish,close:()=>db.close()};
   } catch(error) { await db.close(); throw error; }
 }
 module.exports = {createEvaluationDatabase};
