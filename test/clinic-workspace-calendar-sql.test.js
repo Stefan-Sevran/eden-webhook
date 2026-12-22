@@ -463,6 +463,38 @@ test("Daily Action confirms, moves and cancels one scoped calendar reservation",
     await db.exec("reset role");
     const { rows: staffBooking } = await db.query("select action, appointment_at from public.clinic_followup_states where event_key = 'staff-slot-retry'");
     assert.deepEqual(staffBooking.map(row => [row.action, row.appointment_at.toISOString()]), [["booked", "2099-12-28T09:00:00.000Z"]]);
+
+    // Exercise both arrival orders on the same calendar. PGlite queues calls on one connection.
+    for (const [staffFirst, hour] of [[true, 11], [false, 13]]) {
+      const staffKey = "staff-vs-messenger-" + hour;
+      const automaticLabel = "auto-vs-staff-" + hour;
+      const automaticKey = outcomeKey("beta-case", automaticLabel);
+      const localTime = `2099-12-29 ${hour}:00`;
+      await db.query(`insert into public.clinic_outcomes (event_key,account_id,location_id,channel,kind,details)
+        values ($1,$2,$3,'facebook_messenger','booking.requested','{"service":"Cleaning","patientName":"Shared visit"}')`,
+      [staffKey, account, location]);
+      const staff = () => save(staffKey, "booked", null, localTime, 30);
+      const automatic = () => reserve(automaticLabel, "Cleaning", localTime);
+      const [first, second] = await Promise.allSettled(staffFirst ? [staff(), automatic()] : [automatic(), staff()]);
+      assert.equal(first.status, "fulfilled");
+      if (staffFirst) {
+        assert.equal(second.status, "fulfilled");
+        assert.equal(second.value.status, "unavailable");
+      } else {
+        assert.equal(first.value.status, "booked");
+        assert.equal(second.status, "rejected");
+        assert.equal(second.reason.code, "23505");
+      }
+      const delayedApproval = await automatic();
+      assert.equal(delayedApproval.status, staffFirst ? "unavailable" : "booked");
+      const { rows } = await db.query(`select c.source_event_key, c.starts_at, s.action
+        from public.clinic_native_calendar_entries c
+        join public.clinic_followup_states s on s.event_key = c.source_event_key
+        where c.source_event_key = any($1) and not c.cancelled`, [[staffKey, automaticKey]]);
+      assert.deepEqual(rows.map(row => [row.source_event_key, row.starts_at.toISOString(), row.action]), [
+        [staffFirst ? staffKey : automaticKey, `2099-12-29T0${hour - 8}:00:00.000Z`, "booked"]
+      ]);
+    }
   } finally {
     await db.close();
   }
