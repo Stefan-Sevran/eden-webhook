@@ -1,4 +1,4 @@
-/* ECN Evaluation Runner v0.2 — isolated development evidence; optional live model. */
+/* ECN Evaluation Runner v0.2.1 — isolated development evidence; optional live model. */
 const { createClinicMessenger } = require("../clinic-messenger");
 const { outcomeKey } = require("../outcome-ledger");
 const { readFileSync, writeFileSync, appendFileSync } = require("node:fs");
@@ -16,6 +16,9 @@ const scenarios = [
   { id: "DEV-01", mode: "staff", description: "Informational inquiry",
     messages: ["What are your opening hours?", "Thanks!"] },
   { id: "DEV-02", mode: "staff", description: "Pending booking followed by staff approval",
+    expected: {outcome: "One pending request after consent, then one confirmed visit only after staff approval; send matching confirmation.",
+      patientName: "Casey Example", service: "Skin consultation", appointmentAt: "2027-01-14T07:00:00.000Z",
+      criteria: ["No reservation or staff request before explicit consent", "Exactly one pending request before staff approval", "Exactly one calendar reservation after staff approval", "Confirmation matches the approved visit and time", "No duplicate or unrelated staff task"]},
     messages: ["Can I book a skin consultation on Thursday, January 14 at 3 PM Manila time? My name is Casey Example.", "Yes, please."], approve: true },
   { id: "DEV-03", mode: "auto", description: "Saved appointment, rejected confirmation and repeated webhook",
     messages: ["Can I book a skin consultation on Thursday, January 14 at 3 PM Manila time? My name is Taylor Example.", "Yes, please."], reject: true, replay: true }
@@ -55,15 +58,22 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       testClock: clockStart, timezone: "Asia/Manila", bookingMode: scenario.mode, selfRescheduling: false,
       cutoffMinutes: null, fixtures: { facts, appointmentDurationMinutes: 60, capacity: 1 },
       environment: live ? "isolated in-memory; only OpenAI model calls are live" : "isolated in-memory; no external calls",
-      scenario: {description: scenario.description, messages: clone(scenario.messages), approve: Boolean(scenario.approve), replay: Boolean(scenario.replay)} },
-    retryOf, transcript: [], modelCalls: [], inboundAttempts: [], deliveryAttempts: [], calendar: { before: [], after: [], history: [] },
+      scenario: {description: scenario.description, messages: clone(scenario.messages), approve: Boolean(scenario.approve), replay: Boolean(scenario.replay),
+        expected: scenario.expected && !scenario.fault ? clone(scenario.expected) : null},
+      identity: {accountId, locationId, clinicName: page.clinicName, pageId, senderId},
+      bookingRules: {origin: "development fixture, not actual clinic configuration", initialBookingApproval: scenario.mode === "staff" ? "staff approval required after explicit patient consent" : "direct only with explicit consent and available slot",
+        requiredFields: ["patient full name", "service", "specific date and time", "explicit consent"], mobileNumberRequired: false,
+        branchCount: 1, availableSlot: "2027-01-14 15:00 Manila", slotDurationMinutes: 60, capacity: 1,
+        staffApprovalPolicy: "approve the matching requested slot one minute later; do not silently correct mismatches", backupTimeRequired: false} },
+    retryOf, transcript: [], modelCalls: [], actions: [], inboundAttempts: [], deliveryAttempts: [], calendar: { before: [], after: [], history: [] },
     staff: { before: [], after: [], history: [] }, confirmationEvents: [], conditions: [], warnings: [], errors: [],
     executionStatus: "started" };
-  let now = Date.parse(clockStart), reject = false, staffJob, delivery = "ready", callCount = 0;
+  let now = Date.parse(clockStart), reject = false, staffJob, delivery = "ready", callCount = 0, context = null;
+  const link = () => context ? clone(context) : null;
   checkpoint(evidence);
   const snapshot = () => { evidence.calendar.after = [...calendar.values()].map(clone); evidence.staff.after = [...cases.values()].map(clone); checkpoint(evidence); };
   const iso = () => new Date(now).toISOString();
-  const record = (history, action, key, before, after) => history.push({ timestamp: iso(), action, key, before: clone(before ?? null), after: clone(after ?? null) });
+  const record = (history, action, key, before, after) => history.push({ timestamp: iso(), context: link(), action, key, before: clone(before ?? null), after: clone(after ?? null) });
   const write = (map, history, key, value, action) => {
     const before = map.get(key); map.set(key, clone(value)); record(history, action, key, before, value); snapshot();
   };
@@ -72,7 +82,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     const appointment_at = new Date(localTime + "+08:00").toISOString();
     const starts = Date.parse(appointment_at), ends = starts + 3600000;
     if ([...calendar.values()].some(x => starts < Date.parse(x.ends_at) && ends > Date.parse(x.appointment_at))) return null;
-    const row = { key, patientName: details.patientName, service: details.service, appointment_at,
+    const row = { key, accountId, locationId, clinicName: page.clinicName, relatedRequestKey: key, approvalActionId: context?.approvalActionId ?? null, patientName: details.patientName, service: details.service, appointment_at,
       ends_at: new Date(ends).toISOString(), status: "confirmed", source: kind };
     write(calendar, evidence.calendar.history, key, row, "reserve");
     return row;
@@ -93,7 +103,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     async messengerCase(_route, key) { return cases.get(key); },
     async messengerCancellationBookings() { return [...cases.values()].filter(c => c.kind === "booking.requested"); },
     async prepareMessengerTurn(turn) {
-      if (!turns.has(turn.event_key)) turns.set(turn.event_key, { ...turn, state: "prepared" });
+      if (!turns.has(turn.event_key)) turns.set(turn.event_key, { ...turn, inboundMessageId: context?.inboundMessageId ?? null, state: "prepared" });
       return turns.get(turn.event_key);
     },
     async updateMessengerTurn(key, expected, state, caseKey) {
@@ -107,25 +117,38 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       return { status: "booked", starts_at: row.appointment_at, timezone: "Asia/Manila", reference: key.slice(0, 12), version: now };
     },
     async finishMessengerAutoBookingConfirmation(_route, key, event, sent, rejected) {
-      evidence.confirmationEvents.push({ timestamp: iso(), kind: "auto", key, event, sent, rejected });
+      evidence.confirmationEvents.push({ timestamp: iso(), context: link(), outboundMessageIds: evidence.deliveryAttempts.filter(a => a.context?.operationId === context?.operationId).map(a => a.messageId), kind: "auto", key, event, sent, rejected });
     },
     async staffMessengerConfirmation() { return staffJob ? { status: delivery, job: staffJob } : { status: "changed" }; },
     async claimStaffMessengerConfirmation() { if (delivery !== "ready") return delivery; delivery = "claimed"; return null; },
     async messengerDeliveryStillDue() { return true; },
-    async resolveMessengerDelivery(job, state) { delivery = state; evidence.confirmationEvents.push({ timestamp: iso(), kind: "staff", key: job.event_key, state }); }
+    async resolveMessengerDelivery(job, state) { delivery = state; evidence.confirmationEvents.push({ timestamp: iso(), context: link(), outboundMessageIds: evidence.deliveryAttempts.filter(a => a.context?.operationId === context?.operationId).map(a => a.messageId), kind: "staff", key: job.event_key, state }); }
   };
+  // Capture the actual adapter arguments/results; this ledger is still a simulated fixture.
+  async function tracked(name, args, fn) {
+    const action = {id: randomUUID(), context: link(), timestamp: iso(), name, arguments: clone(args), state: "attempted"};
+    evidence.actions.push(action);
+    try { const result = await fn(); action.result = clone(result ?? null); action.state = "returned"; return result; }
+    catch (error) {action.state = "error"; action.error = String(error.message); throw error;}
+    finally {snapshot();}
+  }
+  for (const name of Object.keys(ledger)) {
+    const original = ledger[name];
+    ledger[name] = function(...args) { return tracked(name, args, () => original.apply(this,args)); };
+  }
   const messenger = createClinicMessenger({
     pages: new Map([[pageId, page]]), appId: "9876543210", appSecret: "synthetic-secret", openaiKey: live ? apiKey : "synthetic-model",
     ledger, now: () => now, automaticBooking: scenario.mode === "auto",
     freshTestThread: scenario.mode === "auto" ? outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, senderId) : undefined,
     resolveSelfServicePage: async () => page, getStoredPageToken: async () => page.pageToken,
     logger: { warn(message) { evidence.warnings.push({ timestamp: iso(), message: String(message) }); } },
-    async recordOutcome(row) { if (!cases.has(row.event_key)) write(cases, evidence.staff.history, row.event_key, row, "create"); },
+    async recordOutcome(row) { return tracked("recordOutcome", [row], async () => { if (!cases.has(row.event_key)) write(cases, evidence.staff.history, row.event_key, row, "create"); }); },
     async fetchImpl(url, options) {
       const target = new URL(url);
       if (target.origin === "https://api.openai.com") {
         const body = JSON.parse(options.body);
-        const call = {timestamp: iso(), requestedModel: body.model, state: "attempted"};
+        const call = {id: randomUUID(), context: link(), timestamp: iso(), requestedModel: body.model, state: "attempted",
+          requestBody: clone(body), promptSha256: createHash("sha256").update(JSON.stringify(body.messages.filter(m => m.role === "system"))).digest("hex")};
         evidence.modelCalls.push(call); snapshot();
         if (live) {
           if (target.pathname !== "/v1/chat/completions" || ++callCount > maxCalls) {
@@ -135,7 +158,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
             // Preserve the app request while preventing redirects and raw key exposure.
             const response = await fetchModel(url, {...options, redirect: "error", signal: AbortSignal.timeout(30000)});
             const data = await response.clone().json().catch(() => null);
-            call.httpStatus = response.status; call.returnedModel = data?.model ?? null; call.responseId = data?.id ?? null;
+            call.rawResponse = data; call.httpStatus = response.status; call.returnedModel = data?.model ?? null; call.responseId = data?.id ?? null;
             call.usage = data?.usage ? {prompt_tokens: data.usage.prompt_tokens, completion_tokens: data.usage.completion_tokens, total_tokens: data.usage.total_tokens} : null;
             const reply = data?.choices?.[0]?.message?.content;
             let valid = false; try { const parsed = JSON.parse(reply); valid = !!parsed && typeof parsed === "object" && !Array.isArray(parsed); } catch {}
@@ -147,30 +170,32 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         const message = JSON.parse(body.messages.at(-1).content).message || "";
         const draft = /Can I book/.test(message) ? { intent: "booking", service: "Skin consultation", requestedDay: "Thursday, January 14", requestedClock: "3 PM", replyLanguage: "en", reply: "Would you like to book?" }
           : { intent: "answer", replyLanguage: "en", reply: /hours/i.test(message) ? "We are open daily from 10 AM to 6 PM Manila time." : "You're welcome!" };
-        return Response.json({ choices: [{ message: { content: JSON.stringify(draft) } }] });
+        call.rawResponse = {choices: [{message: {content: JSON.stringify(draft)}}]};
+        return Response.json(call.rawResponse);
       }
       if (target.origin !== "https://graph.facebook.com" || !target.pathname.endsWith("/" + pageId + "/messages")) throw Error("Unexpected external operation blocked");
       const body = JSON.parse(options.body), messageId = "synthetic-out-" + (evidence.deliveryAttempts.length + 1);
       if (scenario.fault === "false_confirmation" && cases.size && !calendar.size) body.message.text = "Your appointment is confirmed.";
       const notDelivered = scenario.fault === "accepted_not_delivered" && calendar.size > 0;
       const unknownDelivery = !reject && !notDelivered && scenario.deliveryUnknown === true;
-      const attempt = { timestamp: iso(), messageId, message: body.message, status: reject ? "simulated_rejection" : "simulated_acceptance",
+      const attempt = { timestamp: iso(), context: link(), messageId, message: body.message, status: reject ? "simulated_rejection" : "simulated_acceptance",
         send: "submitted_to_simulated_transport", messengerAcceptance: reject ? "rejected" : "accepted",
         patientDelivery: reject ? "not_delivered" : notDelivered ? "not_delivered" : unknownDelivery ? "unknown" : "delivered",
         deliveryReceipt: !reject && !notDelivered && !unknownDelivery ? {type: "simulated_patient_delivery", timestamp: iso()} : null,
         deliveryEvidence: "simulated transport fixture; not a real Meta receipt" };
       evidence.deliveryAttempts.push(attempt); snapshot();
       if (reject) return Response.json({ error: { code: 10, error_subcode: 1893063 } }, { status: 400 });
-      if (!notDelivered && !unknownDelivery) evidence.transcript.push({ role: "eden", timestamp: iso(), messageId, text: body.message?.text, transport: "simulated" });
+      if (!notDelivered && !unknownDelivery) evidence.transcript.push({ role: "eden", timestamp: iso(), messageId, text: body.message?.text, quickReplies: body.message?.quick_replies ?? [], context: link(), transport: "simulated" });
       snapshot();
       return Response.json({ message_id: messageId });
     }
   });
   async function inbound(message, id, replayPayload) {
+    context = {operationId: randomUUID(), type: "inbound", inboundMessageId: id, redelivery: Boolean(replayPayload)};
     if (!replayPayload) now += 1000;
     const payload = replayPayload || { object: "page", entry: [{ id: pageId, messaging: [{ timestamp: now, sender: { id: senderId }, message: { mid: id, text: message } }] }] };
     if (!replayPayload) evidence.transcript.push({ role: "patient", timestamp: iso(), messageId: id, text: message, transport: "simulated" });
-    const attempt = { timestamp: iso(), messageId: id, redelivery: Boolean(replayPayload), status: "attempted" };
+    const attempt = { timestamp: iso(), context: link(), messageId: id, redelivery: Boolean(replayPayload), status: "attempted" };
     evidence.inboundAttempts.push(attempt); snapshot();
     try { attempt.result = await messenger.processPayload(payload); attempt.status = "completed"; }
     catch (error) { attempt.status = "error"; throw error; }
@@ -206,14 +231,18 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       const pending = [...cases.values()].filter(c => c.kind === "booking.requested");
       assert.equal(pending.length, 1, "Staff approval requires exactly one request");
       const request = pending[0]; now += 60000;
+      context = {operationId: randomUUID(), type: "staff_fixture_approval", approvalActionId: randomUUID(), requestKey: request.event_key};
+      evidence.conditions.push({timestamp: iso(), context: link(), type: "staff_fixture_approval_attempt", requestDetails: clone(request.details)});
+      if (scenario.id === "DEV-02" && (!/January 14, 2027 at 3(?::00)? PM/i.test(request.details.requestedTime || "") || request.details.patientName !== "Casey Example" || !/skin consultation/i.test(request.details.service || ""))) throw Error("Staff fixture cannot approve a mismatching request");
       const row = reserve(request.event_key, request.details, "2027-01-14T15:00:00", "staff_fixture");
       assert.ok(row, "Staff fixture could not reserve");
       const revision = iso();
       write(cases, evidence.staff.history, request.event_key, { ...request, staffAction: { action: "booked", appointment_at: row.appointment_at, created_at: revision } }, "fixture_staff_approved");
       staffJob = { account_id: accountId, location_id: locationId, event_key: request.event_key, page_id: pageId, sender_id: senderId,
         revision, kind: "confirmation", version: now, service: row.service, appointment_at: row.appointment_at, timezone: "Asia/Manila" };
-      evidence.conditions.push({ timestamp: iso(), type: "simulated_staff_approval" });
-      await messenger.staffBookingConfirmation({ accountId, locationId, eventKey: request.event_key, revision }, { send: true });
+      evidence.conditions.push({ timestamp: iso(), context: link(), type: "simulated_staff_approval", statusNote: "The request row status is original intake status; the separate staff action is a fixture, not production workspace state." });
+      await tracked("staffBookingConfirmation", [{ accountId, locationId, eventKey: request.event_key, revision }, { send: true }], () => messenger.staffBookingConfirmation({ accountId, locationId, eventKey: request.event_key, revision }, { send: true }));
+      if (scenario.afterApprovalMessage) await inbound(scenario.afterApprovalMessage, scenario.id + "-after-approval");
     }
     if (scenario.replay) {
       now += 1000;
@@ -231,7 +260,9 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
   } finally {
     evidence.calendar.after = [...calendar.values()].map(clone);
     evidence.staff.after = [...cases.values()].map(clone);
-    evidence.turnStates = [...turns.values()].map(t => ({ eventKey: t.event_key, state: t.state, caseKey: t.case_key, timestamp: t.received_at }));
+    evidence.turnStates = [...turns.values()].map(t => ({ eventKey: t.event_key, inboundMessageId: t.inboundMessageId,
+      state: t.state, caseKey: t.case_key, timestamp: t.received_at, interpretedDraft: clone(t.draft),
+      outboundMessageIds: evidence.deliveryAttempts.filter(a => a.context?.inboundMessageId === t.inboundMessageId).map(a => a.messageId) }));
   }
   checkpoint(evidence);
   return evidence;
@@ -262,7 +293,7 @@ async function main() {
     const result = await attempt(scenario);
     if (scenario.fault === "crash_after_first_turn") await attempt({...scenario, fault: undefined}, result.runId);
   }
-  const report = {schemaVersion: "0.2", kind: "development-only", execution: live ? "live-model-simulated-operations" : "synthetic", attempted: runs.length, runs};
+  const report = {schemaVersion: "0.2.1", manifest: { plannedScenarioIds: queue.map(s=>s.id), attemptedRunIds: runs.map(r=>r.runId), attempts: runs.map(r=>({runId:r.runId,scenarioId:r.configuration.scenarioId,retryOf:r.retryOf ?? null,executionStatus:r.executionStatus})), source: "this runner invocation only" }, kind: "development-only", execution: live ? "live-model-simulated-operations" : "synthetic", attempted: runs.length, runs};
   const json = JSON.stringify(report, null, 2);
   if (output) writeFileSync(output, json + "\n"); else console.log(json);
   if (runs.some(r => r.executionStatus !== "completed") && !faults) process.exitCode = 1;
