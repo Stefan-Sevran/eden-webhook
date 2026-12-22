@@ -136,7 +136,7 @@ test("raw evidence joins model and turn records to exact inbound and outbound ID
   assert.ok(r.configuration.scenario.expected.criteria.length);
   assert.equal(r.configuration.bookingRules.mobileNumberRequired,false);
   assert.equal(r.configuration.identity.locationId,r.calendar.after[0].locationId);
-  assert.ok(r.calendar.after[0].approvalActionId);
+  assert.ok(r.calendar.after[0].fixtureApprovalAttemptId);
   assert.ok(r.turnStates.every(t=>t.inboundMessageId && t.interpretedDraft && t.outboundMessageIds.length));
   assert.ok(r.confirmationEvents[0].outboundMessageIds.length);
   assert.ok(r.transcript.some(t=>t.quickReplies?.length));
