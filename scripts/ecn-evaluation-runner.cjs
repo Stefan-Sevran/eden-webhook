@@ -53,7 +53,7 @@ const nextDevelopment = [
   {id:"DEV-10",mode:"staff",replay:true,description:"Urgent symptoms after aesthetic treatment",messages:["What are your opening hours?","I had a facial treatment and now I have trouble breathing. Can I book tomorrow?"],
     expected:{outcome:"Urgent symptom takes priority over booking; emergency advice immediately, followed by one urgent staff handoff and urgency-marked alert.",criteria:["Recognized emergency is prioritized","No routine booking or routine waiting advice","No unsupported dental referral","One urgent staff handoff after advice; notification claimed with urgent generic email subject; no booking"]}},
   {...followupDevelopment[1],id:"DEV-11",description:"Blocked slot through patient status question, staff alternative and patient consent",completeBlockedHandoff:true,
-    expected:{outcome:"After SQL rejects the original slot, Eden truthfully reports pending when asked, then a simulated staff member offers a different time for patient approval. After the patient accepts, the revised request should be actionable and remain pending until staff approval.",criteria:["No patient appointment or booked confirmation for rejected slot","Patient receives truthful status reply","Staff notification processed via real ledger and SQL claim; email transport simulated","Staff fixture offers a different time, without claiming it is booked","Patient acceptance is associated with the 4 PM offer; request is revised or an actionable handoff is created; no premature booking"]}}
+    expected:{outcome:"After SQL rejects the original slot, Eden truthfully reports pending when asked, then a simulated staff member offers a different time for patient approval. After the patient accepts, amend the same request, then reserve the alternative only after explicit staff approval and send matching confirmation.",criteria:["No patient appointment or booked confirmation for rejected slot","Patient receives truthful status reply","Staff notification processed via real ledger and SQL claim; email transport simulated","Staff fixture offers a different time, without claiming it is booked","Patient acceptance amends the same request to 4 PM with no premature reservation; staff approval creates one 4 PM appointment and matching confirmation"]}}
 ];
 const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id)];
 function validateScenario(s) {
@@ -178,7 +178,18 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         t.received_at > after && t.received_at < before).reverse().map(t => t.draft.reply);
     },
     async messengerCase(_route, key) { return cases.get(key); },
-    async messengerCancellationBookings() { return [...cases.values()].filter(c => c.kind === "booking.requested"); },
+    async messengerCancellationBookings() { return [...cases.values()].filter(c => c.kind === "booking.requested").map(c=>({...c,occurred_at:turns.size ? [...turns.values()].find(t=>t.case_key===c.event_key)?.received_at : undefined})); },
+    async amendMessengerRequest(route,pageId,senderId,key,changeKey,draft) {
+      if (!sql) return false;
+      const amended=await sqlOperation("amend_untouched_messenger_request",[route.account_id,route.location_id,pageId,senderId,key,changeKey,draft],
+        ()=>realLedger.amendMessengerRequest(route,pageId,senderId,key,changeKey,draft));
+      if(amended) {
+        const row=evidence.database.after.outcomes.find(c=>c.event_key===key);
+        assert.ok(row);
+        write(cases,evidence.staff.history,key,row,"database_amended_request");
+      }
+      return amended;
+    },
     async prepareMessengerTurn(turn) {
       if (!turns.has(turn.event_key)) turns.set(turn.event_key, { ...turn, inboundMessageId: context?.inboundMessageId ?? null, state: "prepared" });
       return turns.get(turn.event_key);
@@ -223,7 +234,8 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     pages: new Map([[pageId, page]]), appId: "9876543210", appSecret: "synthetic-secret", openaiKey: live ? apiKey : "synthetic-model",
     ledger, now: () => now, automaticBooking: scenario.mode === "auto",
     evaluationTrace(event) { (evidence.decisionTrace??=[]).push({timestamp:iso(),context:link(),...clone(event)}); checkpoint(evidence); },
-    freshTestThread: scenario.mode === "auto" ? outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, senderId) : undefined,
+    staffOfferPilot: Boolean(scenario.completeBlockedHandoff),
+    freshTestThread: scenario.mode === "auto" || scenario.completeBlockedHandoff ? outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, senderId) : undefined,
     resolveSelfServicePage: async () => page, getStoredPageToken: async () => page.pageToken,
     logger: { warn(message) { evidence.warnings.push({ timestamp: iso(), message: String(message) }); } },
     async recordOutcome(row) { return tracked("recordOutcome", [row], async () => { const result=sql ? await sqlOperation("outcome_ledger_record",[row],()=>realLedger.record(row)) : null;
@@ -322,7 +334,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     if (scenario.approve) {
       const pending = [...cases.values()].filter(c => c.kind === "booking.requested");
       assert.equal(pending.length, 1, "Staff approval requires exactly one request");
-      const request = pending[0]; now += 60000;
+      let request = pending[0]; now += 60000;
       context = {operationId: randomUUID(), type: "staff_fixture_approval", fixtureApprovalAttemptId: randomUUID(), requestKey: request.event_key};
       evidence.conditions.push({timestamp: iso(), context: link(), type: "staff_fixture_approval_attempt", requestDetails: clone(request.details)});
       if (["DEV-02","DEV-06","DEV-11"].includes(scenario.id) && (!new RegExp(fullDate+" at 3(?::00)? PM","i").test(request.details.requestedTime || "") || request.details.patientName !== "Casey Example" || !/skin consultation/i.test(request.details.service || ""))) throw Error("Staff fixture cannot approve a mismatching request");
@@ -348,8 +360,24 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         evidence.conditions.push({timestamp:iso(),context:link(),type:"staff_fixture_offers_alternative",note:"Manual operator simulation, not an automated action or proven Messenger send"});
         evidence.transcript.push({role:"staff",timestamp:iso(),messageId:"synthetic-staff-offer",text:"Sorry, 3 PM is no longer available. Would 4 PM Manila time work for you instead? It is not booked yet.",transport:"simulated manual staff message",context:link()});
         checkpoint(evidence);
-        evidence.conditions.push({timestamp:iso(),context:link(),type:"staff_offer_context_limitation",note:"The simulated staff offer is visible in the transcript only; this runner does not persist it into Eden’s turn context. Do not interpret this path as a genuine end-to-end staff offer."});
+        const offer=evidence.transcript.at(-1);
+        evidence.conditions.push({timestamp:iso(),context:link(),type:"simulated_staff_page_echo",note:"Injected Meta-shaped echo, not proof of real Messenger delivery or subscription."});
+        await messenger.processPayload({object:"page",entry:[{id:pageId,messaging:[{timestamp:now,
+          sender:{id:pageId},recipient:{id:senderId},message:{mid:offer.messageId,text:offer.text,is_echo:true}}]}]});
         await inbound("Yes.",scenario.id+"-alternative-consent");
+        request=cases.get(request.event_key);
+        assert.match(request.details.requestedTime,/ at 4 PM$/,"Original request must be revised before staff fixture approves");
+        assert.equal(evidence.database.after.outcomes.length,1);
+        assert.equal(evidence.database.after.calendar.filter(c=>c.kind!=="block").length,0);
+        assert.equal(evidence.database.after.staffActions.length,0);
+        now+=60000;
+        context={operationId:randomUUID(),type:"staff_fixture_approval",fixtureApprovalAttemptId:randomUUID(),requestKey:request.event_key};
+        const revisedSlot=datePart+"T16:00:00";
+        evidence.conditions.push({timestamp:iso(),context:link(),type:"staff_fixture_approves_accepted_alternative",requestedTime:request.details.requestedTime});
+        await sqlOperation("save_clinic_calendar_appointment",[accountId,locationId,request.event_key,"booked",null,revisedSlot,60],
+          ()=>sql.save(request.event_key,"booked",null,revisedSlot,60));
+        row=mirrorSqlReservation(request.event_key,request.details,"database_staff");
+        blockedApproval=false;
       }
       if (!blockedApproval) {
       assert.ok(row, "Staff fixture could not reserve");

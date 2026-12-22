@@ -4650,3 +4650,43 @@ test("emergency advice sends before alert storage; failed alert persistence retr
   assert.equal(saved.size,1);
   assert.equal(f.modelInputs.length,0);
 });
+
+test("staff offer pilot binds an explicit patient acceptance to one untouched request, not an automatic booking", async () => {
+  const f=fixture(null,null,()=>({intent:"booking",service:"Skin consultation",requestedDay:"Monday, November 9, 2026",requestedClock:"3 PM",reply:"Would you like to book?"}));
+  f.route.status="connected";
+  f.route.location.timezone="Asia/Manila";
+  f.route.location.messenger_facts={services:"Skin consultation: ₱800.",hours:"Daily 10 AM to 6 PM Manila time.",bookingMode:"requests"};
+  const freshTestThread=outcomeKey("clinic_messenger_thread",accountId,locationId,pageId,sender);
+  const options={pages:new Map([[pageId,{...page,selfService:true}]]),freshTestThread,staffOfferPilot:true};
+  const m=f.make(options);
+  await m.processPayload(payload("offer-intake","Can I book a skin consultation on Monday, November 9 at 3 PM? My name is Casey Example.",timestamp));
+  await m.processPayload(payload("offer-consent","Yes, please.",timestamp+100));
+  assert.equal(f.cases.size,1);
+  const request=[...f.cases.values()][0];
+  assert.match(request.details.requestedTime,/3 PM/);
+  const echo=(mid,text,at,app)=>({object:"page",entry:[{id:pageId,messaging:[{timestamp:at,sender:{id:pageId},recipient:{id:sender},message:{mid,text,is_echo:true,...(app&&{app_id:app})}}]}]});
+  const proposed="Sorry, 3 PM is no longer available. Would 4 PM Manila time work for you instead? It is not booked yet.";
+  const sent=f.sends.length;
+  await m.processPayload(echo("own-echo",proposed,timestamp+200,appId));
+  assert.equal(f.sends.length,sent);
+  assert.equal([...f.turns.values()].filter(t=>t.draft.staffPageEcho).length,0);
+  await m.processPayload(echo("ambiguous-offer","Would 4 PM or 5 PM work instead?",timestamp+220));
+  assert.equal([...f.turns.values()].filter(t=>t.draft.staffAlternative).length,0);
+  await m.processPayload(payload("ambiguous-yes","Yes.",timestamp+240));
+  assert.match(request.details.requestedTime,/3 PM/);
+  const sentBeforeOffer=f.sends.length;
+  await m.processPayload(echo("staff-offer",proposed,timestamp+300));
+  assert.equal(f.sends.length,sentBeforeOffer);
+  assert.match(request.details.requestedTime,/3 PM/);
+  assert.equal([...f.turns.values()].filter(t=>t.draft.staffAlternative).length,1);
+  // New service instance: the offer is durable, not in the process cache.
+  const restarted=f.make(options);
+  await restarted.processPayload(payload("accept-offer","Yes.",timestamp+400));
+  assert.equal(f.cases.size,1);
+  assert.match(request.details.requestedTime,/4 PM/);
+  assert.match(f.sends.at(-1).message.text,/wait for their booking confirmation/i);
+  assert.doesNotMatch(f.sends.at(-1).message.text,/you.re booked/i);
+  await restarted.processPayload(payload("accept-offer","Yes.",timestamp+400));
+  assert.equal(f.cases.size,1);
+  assert.equal(request.details.messengerAmendments.length,1);
+});

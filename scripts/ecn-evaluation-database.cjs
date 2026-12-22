@@ -69,6 +69,47 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
     await db.exec(`create trigger clinic_followup_transition before insert on public.clinic_followup_actions
       for each row execute function public.guard_clinic_followup_transition();`);
 
+    // Isolated-only snapshot of staging's existing amendment RPC (2026-12-22).
+    // This is not a remote migration. Preserve its tenant, event and staff-action guards.
+    const amendmentSql = `
+      create or replace function public.amend_untouched_messenger_request(target_account uuid, target_location uuid, target_page text, target_sender text, target_event text, change_event text, change_kind text, new_service text, new_time text)
+      returns boolean language plpgsql set search_path to '' as $function$
+      declare outcome public.clinic_outcomes%rowtype; amendments jsonb;
+      begin
+        if change_kind is null or change_kind not in ('change_time','change_service','add_backup')
+          or target_event is null or change_event is null or target_event !~ '^[a-f0-9]{64}$' or change_event !~ '^[a-f0-9]{64}$'
+          or (change_kind in ('change_time','add_backup') and coalesce(length(btrim(new_time)),0) not between 1 and 160)
+          or (change_kind='change_service' and coalesce(length(btrim(new_service)),0) not between 1 and 100) then return false; end if;
+        perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(target_event,0));
+        select * into outcome from public.clinic_outcomes
+        where event_key=target_event and account_id=target_account and location_id=target_location
+          and channel='facebook_messenger' and kind in ('booking.requested','inquiry.followup_needed')
+          and details->>'pageId'=target_page and details->>'senderId'=target_sender
+          and coalesce(details->>'demo','false')<>'true' and not (details ? 'messengerRequestAction')
+          and (change_kind<>'add_backup' or (kind='booking.requested' and status='AWAITING_CLINIC'
+            and nullif(details->>'requestedTime','') is not null and details->>'requestedTime'<>btrim(new_time)))
+          and (kind='booking.requested' or nullif(details->>'requestedTime','') is not null) for update;
+        if not found then return false; end if;
+        amendments:=coalesce(outcome.details->'messengerAmendments','[]'::jsonb);
+        if amendments @> jsonb_build_array(jsonb_build_object('eventKey',change_event)) then return true; end if;
+        if exists(select 1 from public.clinic_followup_actions where event_key=target_event and account_id=target_account and location_id=target_location)
+          then return false; end if;
+        update public.clinic_outcomes set details=outcome.details ||
+          case change_kind when 'change_time' then jsonb_build_object('requestedTime',btrim(new_time))
+            when 'add_backup' then jsonb_build_object('backupRequestedTime',btrim(new_time))
+            else jsonb_build_object('service',btrim(new_service)) end ||
+          jsonb_build_object('messengerAmendments',amendments || jsonb_build_array(jsonb_build_object(
+            'eventKey',change_event,'action',change_kind,'priorService',outcome.details->>'service',
+            'priorRequestedTime',outcome.details->>'requestedTime','at',pg_catalog.clock_timestamp())))
+        where event_key=target_event and account_id=target_account and location_id=target_location;
+        return true;
+      end; $function$;
+      revoke all on function public.amend_untouched_messenger_request(uuid,uuid,text,text,text,text,text,text,text) from public,anon,authenticated;
+      grant execute on function public.amend_untouched_messenger_request(uuid,uuid,text,text,text,text,text,text,text) to service_role;
+      grant select on public.clinic_followup_actions to service_role;
+    `;
+    await db.exec(amendmentSql);
+    migrations.push({path:"isolated-only staging amendment RPC snapshot",sha256:createHash("sha256").update(amendmentSql).digest("hex")});
     await db.query("insert into public.clinic_locations values ($1,$2,'Asia/Manila')",[locationId,accountId]);
     await db.query("insert into public.clinic_memberships values ($1,$2,'owner')",[accountId,owner]);
     async function as(role, fn) {
@@ -124,6 +165,10 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
           [body.event_key,body.account_id,body.location_id,body.clinic_id,body.kind,body.channel,body.status,body.summary,body.details,body.notify_to,body.notification_state]));
         return Response.json(result.rows);
       }
+      if (target.pathname === "/rest/v1/rpc/amend_untouched_messenger_request" && method === "POST")
+        return Response.json((await as("service_role",()=>db.query(
+          "select public.amend_untouched_messenger_request($1,$2,$3,$4,$5,$6,$7,$8,$9) as result",
+          [body.target_account,body.target_location,body.target_page,body.target_sender,body.target_event,body.change_event,body.change_kind,body.new_service,body.new_time]))).rows[0].result);
       if (target.pathname === "/rest/v1/rpc/claim_clinic_notifications" && method === "POST")
         return Response.json((await as("service_role",()=>db.query("select * from public.claim_clinic_notifications($1)",[body.batch_size]))).rows);
       if (target.pathname === "/rest/v1/clinic_outcomes" && method === "PATCH" && target.searchParams.get("notification_state")==="eq.sending") {

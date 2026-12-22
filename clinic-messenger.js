@@ -1338,7 +1338,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
   messengerPaused = ledger?.messengerPaused || (() => false),
   calendarPilots = new Map(),
   fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false, appointmentReminders, freshTestThread,
-  resetOnlyTestThreads = [], automaticBooking = false, evaluationTrace }) {
+  resetOnlyTestThreads = [], automaticBooking = false, staffOfferPilot = false, evaluationTrace }) {
   const processors = new Map();
   const recentConversations = new Map();
   const reminderChannels = appointmentReminders?.channels ?? [];
@@ -3617,6 +3617,45 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       "I-message ang clinic dinhi para mabalhin ang appointment.")) + phone };
   }
 
+  // Pilot: only a narrowly unambiguous same-day alternative from the Page
+  // can become reply context. Echoes from applications are never trusted as
+  // staff offers; this pilot must not send messages or change bookings on echo.
+  async function handleStaffEcho(page, {pageId, senderId, messageId, text, timestamp, echoAppId}) {
+    if (!staffOfferPilot || !page.selfService || echoAppId != null ||
+        !pageNumber.test(senderId) || !messageId || messageId.length > 300) return;
+    const received = Number(timestamp);
+    if (!Number.isFinite(received) || received <= now() - day || received > now() + 60000) return;
+    const route = await ledger.messengerLocation(pageId, page);
+    if (!route || route.status !== "connected" || await messengerPaused(route.account_id) ||
+        route.location.messenger_facts?.bookingMode === "information") return;
+    const conversationKey = outcomeKey("clinic_messenger_thread", route.account_id, route.location_id, pageId, senderId);
+    if (conversationKey !== freshTestThread) return;
+    const previous = await ledger.recentMessengerTurn(conversationKey);
+    if (!previous || Date.parse(previous.received_at) >= received) return;
+    const reset = await ledger.recentMessengerTurn(conversationKey, {freshTestOnly:true});
+    const caseSince = new Date(Math.max(received - day, reset ? Date.parse(reset.received_at)+1 : 0)).toISOString();
+    const requests = await ledger.messengerCancellationBookings(route,pageId,senderId,caseSince);
+    const pending = (requests || []).filter(r => !staffActionOf(r) && r.details?.requestedTime &&
+      (!r.occurred_at || Date.parse(r.occurred_at)>=Date.parse(caseSince)));
+    // Require exactly one untouched request and an explicit rejected old time
+    // followed by exactly one same-day offered time. Anything else is not a
+    // confirmed structured offer, and must not amend a request.
+    const offer = text.trim().match(new RegExp("^(?:sorry,? )?("+clockPattern+") is (?:no longer available|unavailable|taken)[.!]\\s+would ("+clockPattern+")(?: manila time)? work for you instead\\?(?: it is not booked yet[.!]?)?$","i"));
+    const target = pending.length===1 ? pending[0] : null;
+    const priorClock = target && savedRequestClock(target,route.location.timezone);
+    const priorDay = target && savedRequestDay(target,route.location.timezone,received);
+    const acceptedOffer = offer && target && priorDay && route.location.timezone==="Asia/Manila" &&
+      clockMinutes(offer[1])===clockMinutes(priorClock) && clockMinutes(offer[2])!==clockMinutes(priorClock) &&
+      !dateAlreadyPassed({dayLabel:priorDay,requestedClock:offer[2]},route.location.timezone,received);
+    const draft = {intent:"answer",reply:"",staffPageEcho:true,messengerRelease,
+      ...(acceptedOffer && {staffAlternative:{target:target.event_key,priorTime:target.details.requestedTime,
+        requestedTime:priorDay+" at "+offer[2],clock:offer[2],offerKey:outcomeKey("clinic_messenger_turn",conversationKey,messageId)}})};
+    const eventKey=outcomeKey("clinic_messenger_turn",conversationKey,messageId);
+    const turn=await ledger.prepareMessengerTurn({event_key:eventKey,conversation_key:conversationKey,
+      received_at:new Date(received).toISOString(),draft,case_key:null});
+    if (turn.state==="prepared") await ledger.updateMessengerTurn(eventKey,"prepared","sent");
+  }
+
   async function handleText(page, { pageId, senderId, messageId, text, timestamp, hasAttachment, quickReply }) {
     const received = Number(timestamp);
     if (typeof senderId !== "string" || !pageNumber.test(senderId) ||
@@ -3667,6 +3706,32 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         draft: { ...urgentReceptionReply(text.trim()), intent: "handoff", urgentSafetyAlert: true, messengerRelease },
         case_key: outcomeKey("clinic_messenger_case", eventKey)
       });
+    }
+    if (!turn && staffOfferPilot && primaryTestThread && !hasAttachment && !informationOnly) {
+      const prior = await readPrevious();
+      const offer = prior?.state === "sent" && prior.draft?.staffAlternative;
+      if (offer && received > Date.parse(prior.received_at) && received - Date.parse(prior.received_at) < day &&
+          reviewConsent(text, offer.clock) && !bookingObjection.test(text)) {
+        const target = await ledger.messengerCase(route,offer.target,pageId,senderId);
+        const exact = target && !staffActionOf(target) && target.details?.requestedTime===offer.priorTime;
+        if (exact) {
+          const language = visitorLanguage(text)||target.details.replyLanguage||"en";
+          turn = await ledger.prepareMessengerTurn({event_key:eventKey,conversation_key:conversationKey,
+            received_at:new Date(received).toISOString(),case_key:outcomeKey("clinic_messenger_case",eventKey),
+            draft:{intent:"handoff",requestAction:"change_time",targetCaseKey:offer.target,
+              service:target.details.service,patientName:target.details.patientName,requestedTime:offer.requestedTime,
+              staffAlternativeAccepted:offer.offerKey,replyLanguage:language,messengerRelease,
+              reply:localizedChoice(language,"Thanks! I’ve passed your acceptance of "+offer.requestedTime+" to the clinic. Please wait for their booking confirmation.",
+                "Salamat po! Ipinaalam ko sa clinic ang pagtanggap ninyo sa "+offer.requestedTime+". Hintayin po ang kumpirmasyon.",
+                "Salamat! Gipahibalo nako ang clinic sa imong pag-uyon sa "+offer.requestedTime+". Hulata ang kumpirmasyon.")}});
+        }
+      }
+      if (!turn && prior?.draft?.staffPageEcho && received > Date.parse(prior.received_at) &&
+          received - Date.parse(prior.received_at)<day && reviewConsent(text, offer?.clock)) {
+        turn=await ledger.prepareMessengerTurn({event_key:eventKey,conversation_key:conversationKey,
+          received_at:new Date(received).toISOString(),case_key:null,
+          draft:{intent:"answer",messengerRelease,reply:"Could you confirm the specific date and time you mean? The clinic still needs to verify the appointment."}});
+      }
     }
     const visitResponseTap = typeof quickReply === "string" &&
       /^(?:(?:ATTEND|VISITED|MISSED) [a-f0-9]{12}-\d{13}|RATE [a-f0-9]{12}-\d{13} [1-5])$/.test(quickReply);
@@ -4021,6 +4086,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           ...(requestAction ? { messengerRequestAction: requestAction } : {}),
           ...(turn.draft.staffQuestion ? { staffQuestion: turn.draft.staffQuestion } : {}),
           ...(turn.draft.urgentSafetyAlert ? { urgentSafetyAlert: true, messengerRequestAction: "urgent_safety_review" } : {}),
+          ...(turn.draft.staffAlternativeAccepted ? {staffAlternativeAccepted:turn.draft.staffAlternativeAccepted} : {}),
           ...(turn.draft.reportedByPhone && { rescheduleReportedByPhone: true }),
           ...(related ? { relatedRequestKey: targetCaseKey } : {}),
           ...(commentSource ? { commentPilotPostId: commentSource.postId, commentPilotCode: commentSource.code } : {}),
@@ -4128,7 +4194,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
 
   function registerPage(pageId, page) {
     processors.set(pageId, createMessengerProcessor({
-      pageId, now, logger, includeAttachments: true, includeQuickReplies: true, handleText: event => handleText(page, event)
+      pageId, now, logger, includeAttachments: true, includeQuickReplies: true, handleText: event => handleText(page, event),
+      handleEcho: staffOfferPilot ? event => handleStaffEcho(page, event) : undefined
     }));
   }
   for (const [pageId, page] of pages) registerPage(pageId, page);
@@ -4148,7 +4215,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const page = await resolveSelfServicePage(id);
       if (!page) return;
       const processor = createMessengerProcessor({
-        pageId: id, now, logger, includeAttachments: true, includeQuickReplies: true, handleText: event => handleText(page, event)
+        pageId: id, now, logger, includeAttachments: true, includeQuickReplies: true, handleText: event => handleText(page, event),
+      handleEcho: staffOfferPilot ? event => handleStaffEcho(page, event) : undefined
       });
       return processor.processPayload({ object: "page", entry });
     }));

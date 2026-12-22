@@ -144,16 +144,24 @@ test("advanced batch: revised consent, local-language corrections, urgent sympto
       assert.match(r.transcript.at(-1).text,/emergency/);
       assert.doesNotMatch(r.transcript.at(-1).text,/dentist|dental/i);
     } else {
-      assert.deepEqual(d.after.calendar.map(c=>c.kind),["block"]);
-      assert.equal(r.confirmationEvents.length,0);
+      assert.deepEqual(d.after.calendar.map(c=>c.kind).sort(),["appointment","block"]);
+      assert.equal(r.confirmationEvents.length,1);
       assert.match(r.transcript.find(t=>t.role==="eden"&&t.context?.inboundMessageId==="DEV-11-status").text,/waiting for the clinic to confirm/i);
       const offer=r.transcript.find(t=>t.role==="staff");
       assert.match(offer.text,/not booked yet/);
-      // The current adapter omits staff-message context; this asserts capture of
-      // the incomplete path, not an ECN conversation pass.
-      assert.ok(r.conditions.some(c=>c.type==="staff_offer_context_limitation"));
+      assert.ok(r.conditions.some(c=>c.type==="simulated_staff_page_echo"));
       assert.ok(r.transcript.some(t=>t.role==="patient"&&t.messageId==="DEV-11-alternative-consent"&&t.text==="Yes."));
-      assert.match(d.after.outcomes[0].details.requestedTime,/3 PM/);
+      assert.equal(d.after.outcomes.length,1);
+      assert.match(d.after.outcomes[0].details.requestedTime,/4 PM/);
+      assert.equal(d.after.outcomes[0].details.messengerAmendments.length,1);
+      const amend=d.operations.find(o=>o.name==="amend_untouched_messenger_request");
+      assert.equal(amend.result,true);
+      assert.equal(amend.context.inboundMessageId,"DEV-11-alternative-consent");
+      const appointment=d.after.calendar.find(c=>c.kind==="appointment");
+      const block=d.after.calendar.find(c=>c.kind==="block");
+      assert.equal(Date.parse(appointment.starts_at)-Date.parse(block.starts_at),3600000);
+      assert.equal(d.after.staffActions.length,1);
+      assert.match(r.transcript.at(-1).text,/confirmed.*4:00 PM/i);
       assert.equal(r.staffNotificationAttempts.length,1);
     }
   }
