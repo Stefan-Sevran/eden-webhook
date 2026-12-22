@@ -24,4 +24,4 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: node --test test/ecn-evaluation-runner.test.js test/ecn-evaluation-database.test.js test/ecn-evaluation-messenger.test.js test/clinic-workspace-calendar-sql.test.js
+      - run: node --test test/clinic-messenger.test.js test/ecn-evaluation-runner.test.js test/ecn-evaluation-database.test.js test/ecn-evaluation-messenger.test.js test/clinic-workspace-calendar-sql.test.js
