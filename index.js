@@ -151,6 +151,7 @@ const clinicMessenger = createClinicMessenger({
   typingIndicators: stagingMessengerSelfService,
   automaticBooking: stagingMessengerSelfService,
   staffOfferPilot: stagingMessengerSelfService,
+  staffOfferPilotPage: stagingMessengerSelfService ? "1496550376870981" : undefined,
   calendarPilots: messengerCalendarPilots,
   getStoredPageToken: (pageId, route) => messengerConnect.pageToken(pageId, route),
   readSetupTest: (...args) => messengerConnect.readSetupTest(...args),
@@ -3380,6 +3381,21 @@ app.post("/webhook", async (req, res) => {
 
   try {
     for (const entry of req.body.entry || []) {
+      if (stagingMessengerSelfService && String(entry.id) === "1496550376870981") {
+        for (const event of entry.messaging || []) {
+          if (event?.message?.is_echo || String(event?.sender?.id) === String(entry.id)) {
+            console.info("Isla staging outbound echo shape", {
+              echo: event.message?.is_echo === true,
+              senderIsPage: String(event?.sender?.id) === String(entry.id),
+              recipientPresent: Boolean(event?.recipient?.id),
+              hasText: typeof event.message?.text === "string",
+              validTimestamp: Number.isFinite(Number(event.timestamp)),
+              sourceApp: event.message?.app_id == null ? "none" : String(event.message.app_id) === String(process.env.META_APP_ID) ? "own" : "other",
+              ...(event.message?.app_id != null && /^\d{1,30}$/.test(String(event.message.app_id)) && {sourceAppId:String(event.message.app_id)})
+            });
+          }
+        }
+      }
       if (String(entry.id) !== META_PAGE_ID) continue;
       for (const event of entry.messaging || []) {
         if (!event?.message?.mid || !event?.message?.text || event.message.is_echo) continue;

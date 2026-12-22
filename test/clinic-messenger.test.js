@@ -4657,7 +4657,7 @@ test("staff offer pilot binds an explicit patient acceptance to one untouched re
   f.route.location.timezone="Asia/Manila";
   f.route.location.messenger_facts={services:"Skin consultation: ₱800.",hours:"Daily 10 AM to 6 PM Manila time.",bookingMode:"requests"};
   const freshTestThread=outcomeKey("clinic_messenger_thread",accountId,locationId,pageId,sender);
-  const options={pages:new Map([[pageId,{...page,selfService:true}]]),freshTestThread,staffOfferPilot:true};
+  const options={pages:new Map([[pageId,{...page,selfService:true}]]),resetOnlyTestThreads:[freshTestThread],staffOfferPilotPage:pageId,staffOfferPilot:true};
   const m=f.make(options);
   await m.processPayload(payload("offer-intake","Can I book a skin consultation on Monday, November 9 at 3 PM? My name is Casey Example.",timestamp));
   await m.processPayload(payload("offer-consent","Yes, please.",timestamp+100));

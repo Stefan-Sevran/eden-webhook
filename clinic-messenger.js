@@ -1338,7 +1338,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
   messengerPaused = ledger?.messengerPaused || (() => false),
   calendarPilots = new Map(),
   fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false, appointmentReminders, freshTestThread,
-  resetOnlyTestThreads = [], automaticBooking = false, staffOfferPilot = false, evaluationTrace }) {
+  resetOnlyTestThreads = [], automaticBooking = false, staffOfferPilot = false, staffOfferPilotPage, evaluationTrace }) {
   const processors = new Map();
   const recentConversations = new Map();
   const reminderChannels = appointmentReminders?.channels ?? [];
@@ -3620,6 +3620,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
   // Pilot: only a narrowly unambiguous same-day alternative from the Page
   // can become reply context. Echoes from applications are never trusted as
   // staff offers; this pilot must not send messages or change bookings on echo.
+  function staffOfferThreadAllowed(pageId, conversationKey) {
+    return staffOfferPilot && (conversationKey === freshTestThread ||
+      (staffOfferPilotPage === pageId && resetOnlyTestThreads.includes(conversationKey)));
+  }
   async function handleStaffEcho(page, {pageId, senderId, messageId, text, timestamp, echoAppId}) {
     if (!staffOfferPilot || !page.selfService ||
         !pageNumber.test(senderId) || !messageId || messageId.length > 300) return;
@@ -3629,7 +3633,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     if (!route || route.status !== "connected" || await messengerPaused(route.account_id) ||
         route.location.messenger_facts?.bookingMode === "information") return;
     const conversationKey = outcomeKey("clinic_messenger_thread", route.account_id, route.location_id, pageId, senderId);
-    if (conversationKey !== freshTestThread) return;
+    if (!staffOfferThreadAllowed(pageId,conversationKey)) return;
     // Staging-only metadata, with no message content, sender ID or patient data.
     logger.info?.("Staff echo pilot received", { source: echoAppId == null ? "native-no-app" :
       String(echoAppId) === String(appId) ? "eden-own-app" : "other-app",
@@ -3712,7 +3716,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         case_key: outcomeKey("clinic_messenger_case", eventKey)
       });
     }
-    if (!turn && staffOfferPilot && primaryTestThread && !hasAttachment && !informationOnly) {
+    if (!turn && page.selfService && !testId && staffOfferThreadAllowed(pageId,conversationKey) && !hasAttachment && !informationOnly) {
       const prior = await readPrevious();
       const offer = prior?.state === "sent" && prior.draft?.staffAlternative;
       if (offer && received > Date.parse(prior.received_at) && received - Date.parse(prior.received_at) < day &&
