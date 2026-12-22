@@ -1,3 +1,4 @@
+const {staffEmail} = require("./transactional-email");
 const { createHash, timingSafeEqual } = require("node:crypto");
 
 function outcomeKey(...parts) {
@@ -756,6 +757,7 @@ function createOutcomeLedger({ url, key, resendKey, fromEmail, guidedMessengerSe
           to: [row.notify_to],
           subject: urgent ? "Urgent: review Eden Clinic Workspace now" : row.account_id ? "New activity in your Eden Clinic Workspace" :
             `Eden: ${row.kind.replaceAll(".", " ")} - ${row.clinic_id}`,
+          ...(row.account_id && {html:staffEmail({urgent,workspaceUrl:workspaceUrl.href})}),
           text: urgent ? `An urgent patient safety concern needs staff review. Sign in promptly to review the Messenger conversation: ${workspaceUrl.href}` : row.account_id
             ? `There is new activity for your clinic. Sign in to view it: ${workspaceUrl.href}`
             : [

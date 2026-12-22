@@ -1,6 +1,6 @@
 // A bounded, single-process idempotency guard for Meta's at-least-once delivery.
 // A shared durable inbox is needed before running more than one web instance.
-function createMessengerProcessor({ pageId, handleText, includeAttachments = false, includeQuickReplies = false, logger = console, now = Date.now }) {
+function createMessengerProcessor({ pageId, handleText, handleEcho, includeAttachments = false, includeQuickReplies = false, logger = console, now = Date.now }) {
   const completed = new Map();
   const inFlight = new Map();
   const conversationQueues = new Map();
@@ -35,13 +35,16 @@ function createMessengerProcessor({ pageId, handleText, includeAttachments = fal
       }
 
       for (const event of events) {
-        const senderId = event?.sender?.id;
+        const echo = event?.message?.is_echo === true;
+        // Outbound Page messages reverse the normal sender/recipient direction.
+        // Only opt-in consumers may receive them; do not treat them as patient input.
+        const senderId = echo ? event?.recipient?.id : event?.sender?.id;
         const messageId = event?.message?.mid;
         const text = event?.message?.text;
         const hasText = typeof text === "string" && text.trim();
         const hasAttachment = includeAttachments && Array.isArray(event?.message?.attachments) &&
           event.message.attachments.length > 0;
-        if (!senderId || !messageId || (!hasText && !hasAttachment) || event.message.is_echo) {
+        if (!senderId || !messageId || (!hasText && !hasAttachment) || (echo && (!handleEcho || String(event?.sender?.id) !== String(pageId) || !hasText))) {
           ignored++;
           continue;
         }
@@ -60,9 +63,11 @@ function createMessengerProcessor({ pageId, handleText, includeAttachments = fal
         const conversationKey = `${pageId}:${senderId}`;
         const previous = conversationQueues.get(conversationKey) || Promise.resolve();
         const task = previous.catch(() => {}).then(async () => {
-          await handleText({ pageId, senderId, text: hasText ? text : "", messageId,
+          const input = { pageId, senderId, text: hasText ? text : "", messageId,
             timestamp: event.timestamp, hasAttachment,
-            ...(includeQuickReplies && { quickReply: event.message.quick_reply?.payload }) });
+            ...(includeQuickReplies && { quickReply: event.message.quick_reply?.payload }) };
+          if (echo) await handleEcho({ ...input, echoAppId: event.message.app_id });
+          else await handleText(input);
           completed.set(key, now());
           pruneCompleted();
         });

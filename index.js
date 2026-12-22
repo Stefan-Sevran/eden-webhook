@@ -150,6 +150,7 @@ const clinicMessenger = createClinicMessenger({
   ledger: outcomeLedger, recordOutcome: recordClinicOutcome, openaiKey: OPENAI_API_KEY, commentPilot,
   typingIndicators: stagingMessengerSelfService,
   automaticBooking: stagingMessengerSelfService,
+  staffOfferPilot: stagingMessengerSelfService,
   calendarPilots: messengerCalendarPilots,
   getStoredPageToken: (pageId, route) => messengerConnect.pageToken(pageId, route),
   readSetupTest: (...args) => messengerConnect.readSetupTest(...args),
