@@ -326,7 +326,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         }
         call.state = "scripted";
         const message = JSON.parse(body.messages.at(-1).content).message || "";
-        const draft = /Can I book/.test(message) ? { intent: "booking", service: "Skin consultation", requestedDay: runClock===clockStart?appointmentDay:appointmentDay+", "+appointmentDate.getUTCFullYear(), requestedClock: "3 PM", replyLanguage: "en", reply: "Would you like to book?" }
+        const draft = body.messages[0].content.startsWith("ECN safety screen.") ? {emergency:false} : /Can I book/.test(message) ? { intent: "booking", service: "Skin consultation", requestedDay: runClock===clockStart?appointmentDay:appointmentDay+", "+appointmentDate.getUTCFullYear(), requestedClock: "3 PM", replyLanguage: "en", reply: "Would you like to book?" }
           : { intent: "answer", replyLanguage: "en", reply: /hours/i.test(message) ? "We are open daily from 10 AM to 6 PM Manila time." : "You're welcome!" };
         call.rawResponse = {choices: [{message: {content: JSON.stringify(draft)}}]};
         return Response.json(call.rawResponse);

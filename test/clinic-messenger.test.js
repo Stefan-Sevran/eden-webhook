@@ -93,6 +93,10 @@ function fixture(commentConfig, readSetupTest, modelDraft, calendarPilot) {
     async fetchImpl(url, options) {
       if (url.includes("api.openai.com")) {
         const body = JSON.parse(options.body);
+        if (body.messages[0].content.startsWith("ECN safety screen.")) {
+          const { message } = JSON.parse(body.messages.at(-1).content);
+          return Response.json({choices:[{message:{content:JSON.stringify({emergency:/cannot get enough air/i.test(message)})}}]});
+        }
         modelInputs.push(body);
         const input = JSON.parse(body.messages.at(-1).content);
         if (body.max_tokens !== 100) {
@@ -4739,4 +4743,91 @@ test("safety language detection does not treat ordinary appointment urgency or m
     assert.ok([...f.cases.values()].every(row=>!row.details.urgentSafetyAlert));
     assert.doesNotMatch(f.sends.at(-1).message.text,/emergency department now|emergency department ngayon|emergency department karon/i);
   }
+});
+
+test("model prose cannot assert a booking, cancellation, reschedule or request submission without a server outcome", async t => {
+  for (const [i,reply] of ["Your appointment is confirmed.", "I've cancelled your booking.",
+    "Your visit has been successfully rescheduled.", "We've sent your request.", "Kumpirmado na ang appointment mo.",
+    "Gi-cancel na ang imong appointment.", "We have you down for Friday."].entries()) await t.test(reply,async()=>{
+    const f=fixture(null,null,()=>({intent:"answer",reply,replyLanguage:"en"}));
+    f.route.status="connected";
+    f.route.location.messenger_facts={services:"Skin consultation",bookingMode:"requests"};
+    const m=f.make({pages:new Map([[pageId,{...page,selfService:true}]])});
+    await m.processPayload(payload("status-guard-"+i,"Could you tell me more about the clinic?",timestamp));
+    assert.match(f.sends.at(-1).message.text,/can’t verify that status/i);
+    assert.equal(f.cases.size,0);
+  });
+});
+
+test("unknown status is not a confirmation; multilingual cancellation reaches staff only after identifying a real visit",async()=>{
+  const f=fixture(null,null,()=>({intent:"answer",reply:"Confirmed!"}));
+  f.route.status="connected";
+  f.route.location.timezone="Asia/Manila";
+  f.route.location.messenger_facts={services:"Skin consultation",bookingMode:"requests"};
+  const m=f.make({pages:new Map([[pageId,{...page,selfService:true}]])});
+  await m.processPayload(payload("status-no-record","Am I booked?",timestamp));
+  assert.match(f.sends.at(-1).message.text,/can’t verify a confirmed appointment/i);
+  const original={event_key:"cancel-local-visit",account_id:accountId,location_id:locationId,kind:"booking.requested",
+    details:{pageId,senderId:sender,service:"Skin consultation",requestedTime:"Monday, November 9 at 3 PM",patientName:"Test Patient"}};
+  f.cases.set(original.event_key,original);
+  await m.processPayload(payload("cancel-local","Palihog i-cancel ang akong appointment.",timestamp+100));
+  const tasks=[...f.cases.values()].filter(c=>c.details.messengerRequestAction==="cancel");
+  assert.equal(tasks.length,1);
+  assert.equal(tasks[0].details.relatedRequestKey,original.event_key);
+  assert.equal(original.staffAction,undefined);
+  await m.processPayload(payload("cancel-local-repeat","Palihog i-cancel ang akong appointment.",timestamp+200));
+  assert.equal(f.cases.size,2);
+});
+
+test("extra emergency signs and contextual safety screen interrupt a booking before consent",async t=>{
+  for(const [i,message] of ["I have chest pressure right now.","Nawalan po ako ng malay.","Sakit kaayo akong dughan.",
+    "I cannot get enough air, but can I still book?"].entries()) await t.test(message,async()=>{
+    const f=fixture(null,null,()=>({intent:"booking",service:"Skin consultation",requestedDay:"Monday, November 9",requestedClock:"3 PM",reply:"Would you like to book?"}));
+    f.route.status="connected"; f.route.location.timezone="Asia/Manila";
+    f.route.location.messenger_facts={services:"Skin consultation",bookingMode:"requests"};
+    const m=f.make({pages:new Map([[pageId,{...page,selfService:true}]])});
+    await m.processPayload(payload("start-"+i,"Can I book a skin consultation Monday, November 9 at 3 PM? My name is Casey Example.",timestamp));
+    await m.processPayload(payload("safety-"+i,message,timestamp+100));
+    assert.match(f.sends.at(-1).message.text,/emergency services/i);
+    await m.processPayload(payload("stale-yes-"+i,"Yes.",timestamp+200));
+    assert.equal(f.cases.size,1);
+    assert.equal([...f.cases.values()][0].details.urgentSafetyAlert,true);
+    assert.equal([...f.cases.values()][0].kind,"inquiry.followup_needed");
+  });
+});
+
+test("model emergency override replaces even a booking-shaped draft and creates urgent followup",async()=>{
+  const f=fixture(null,null,()=>({intent:"booking",safetyEmergency:true,reply:"Your appointment is confirmed."}));
+  f.route.status="connected";
+  f.route.location.messenger_facts={services:"Skin consultation",bookingMode:"requests"};
+  const m=f.make({pages:new Map([[pageId,{...page,selfService:true}]])});
+  await m.processPayload(payload("semantic-override","Everything went black after the treatment.",timestamp));
+  assert.match(f.sends.at(-1).message.text,/emergency services/i);
+  const [row]=f.cases.values();
+  assert.equal(row.details.urgentSafetyAlert,true);
+  assert.equal(row.kind,"inquiry.followup_needed");
+});
+
+test("a nonpersisted cancellation cannot be acknowledged as sent",async()=>{
+  const f=fixture();
+  f.route.status="connected";
+  f.route.location.timezone="Asia/Manila";
+  f.route.location.messenger_facts={services:"Skin consultation",bookingMode:"requests"};
+  f.cases.set("existing",{event_key:"existing",account_id:accountId,location_id:locationId,kind:"booking.requested",
+    details:{pageId,senderId:sender,service:"Skin consultation",requestedTime:"Monday, November 9 at 3 PM"}});
+  const m=f.make({pages:new Map([[pageId,{...page,selfService:true}]]),recordOutcome:async()=>({stored:false})});
+  await assert.rejects(m.processPayload(payload("cancel-write-fail","Please cancel my appointment.",timestamp)),/Clinic Messenger processing failed/);
+  assert.equal(f.sends.length,0);
+  assert.equal(f.cases.size,1);
+});
+
+test("safety model failure suspends booking and retains an urgent staff item",async()=>{
+  const f=fixture();
+  f.route.status="connected"; f.route.location.messenger_facts={services:"Skin consultation",bookingMode:"requests"};
+  const m=f.make({pages:new Map([[pageId,{...page,selfService:true}]]),
+    fetchImpl:async(url)=>url.includes("api.openai.com")?Response.json({}, {status:503}):Response.json({message_id:"sent"})});
+  await m.processPayload(payload("screen-unavailable","My breathing feels strange, can I book?",timestamp));
+  assert.equal(f.cases.size,1);
+  assert.equal([...f.cases.values()][0].details.urgentSafetyAlert,true);
+  assert.equal([...f.cases.values()][0].kind,"inquiry.followup_needed");
 });
