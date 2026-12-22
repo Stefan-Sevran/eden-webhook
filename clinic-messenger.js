@@ -421,6 +421,37 @@ function varyMessengerReply(draft, priorReplies) {
 const urgentSlotQuestion = /\b(?:urgent|asap|as soon as possible)\b/i;
 const urgentCareFollowup = /\b(?:who (?:do|can|should) (?:i|we) (?:contact|call)|(?:where|who) (?:do|can|should) (?:i|we) go|hospital|emergency (?:room|dentist|department))\b|^\s*\?+\s*$/i;
 const emergencyDescription = /\b(?:(?:trouble|difficulty) (?:with )?(?:breathing|swallowing)|(?:can['’]?t|cannot) (?:breathe|swallow)|(?:severe|heavy|uncontrolled) bleeding|(?:swelling|swollen).{0,25}(?:eye|neck)|serious (?:face|facial|jaw) injury)\b/i;
+const urgentDentalTopic = /\b(?:dental|dentist|tooth|teeth|toothache|gum|gums|composite filling|dental filling|braces)\b/i;
+
+function urgentReceptionReply(message, previous) {
+  if (emergencyDescription.test(message)) return { intent: "answer", discussingUrgentCare: true,
+    urgentCareType: "emergency", reply: "Please call local emergency services or go to the nearest emergency department now. Don’t wait for a Messenger reply." };
+  if (!(urgentSlotQuestion.test(message) && /\b(?:available|availability|slots?|open|appointments?|see (?:me|someone))\b/i.test(message)) &&
+      !(previous?.discussingUrgentCare && urgentCareFollowup.test(message))) return null;
+  // Do not infer dental care solely from a clinic name, a default prompt, or an unrelated service.
+  const nonDentalTopic = /\b(?:skin|facial treatment|laser treatment|rash|injection|ultrasound|chest pain)\b/i.test(message);
+  const dental = !nonDentalTopic && (urgentDentalTopic.test(message) || previous?.urgentCareType === "dental" ||
+    urgentDentalTopic.test(previous?.service || ""));
+  const emergencyAdvice = "If you’re having trouble breathing or swallowing, get emergency help now.";
+  let reply;
+  if (previous?.urgentCareType === "emergency") {
+    return { intent: "answer", discussingUrgentCare: true, urgentCareType: "emergency",
+      reply: "Please seek emergency help now rather than waiting for the clinic to reply." };
+  }
+  if (dental) {
+    if (/\bhospital\b/i.test(message)) reply = "For an urgent tooth problem, call a dental clinic and ask if a dentist can see you today. " + emergencyAdvice;
+    else if (previous?.discussingUrgentCare) {
+      reply = "Call a dental clinic near you and ask for an urgent appointment today. I can’t verify who’s open from here.";
+      if (reply === previous.reply) reply = "Look for a dentist who can see you today. " + emergencyAdvice;
+    } else reply = "I’m sorry this is urgent. I don’t have a live opening to give you here. Please call a nearby dental clinic and ask if they can see you today. " + emergencyAdvice;
+  } else {
+    reply = previous?.discussingUrgentCare
+      ? "Please contact an appropriate healthcare provider for prompt assessment. I can’t verify who’s open from here. " + emergencyAdvice
+      : "I’m sorry this is urgent. I can’t verify an immediate opening here. Please contact an appropriate healthcare provider for prompt assessment. " + emergencyAdvice;
+  }
+  return { intent: "answer", discussingUrgentCare: true, urgentCareType: dental ? "dental" : "general", reply };
+}
+
 
 const attendanceCopy = {
   en: {
@@ -1307,7 +1338,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
   messengerPaused = ledger?.messengerPaused || (() => false),
   calendarPilots = new Map(),
   fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false, appointmentReminders, freshTestThread,
-  resetOnlyTestThreads = [], automaticBooking = false }) {
+  resetOnlyTestThreads = [], automaticBooking = false, evaluationTrace }) {
   const processors = new Map();
   const recentConversations = new Map();
   const reminderChannels = appointmentReminders?.channels ?? [];
@@ -1680,6 +1711,11 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           !previous.awaitingTimeChoice && fullPatientName(previous.patientName) &&
           staffSendQuestion.test(previous.reply || "")));
     const message = acceptsWithThanks ? "yes" : visitorMessage;
+    if (needsReview) {
+      const urgentReply = urgentReceptionReply(message, previous);
+      if (urgentReply) return urgentReply;
+    }
+
     if (needsReview && facts?.bookingMode === "information") {
       const followingBooking = previous?.bookingActive && (plainOkay.test(message) || approveNewRequest.test(message) ||
         politeTagalogApproval.test(message) || politeCebuanoApproval.test(message) || asksBookingRecap.test(message) ||
@@ -1817,23 +1853,6 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         : "Of course. We can talk through the treatment whenever you’re ready.";
       return { intent: "answer", service: previous?.service || "", serviceNeedsCheck: previous?.serviceNeedsCheck,
         reply };
-    }
-    if (needsReview && (emergencyDescription.test(message) ||
-        (urgentSlotQuestion.test(message) && /\b(?:available|availability|slots?|open|appointments?|see (?:me|someone))\b/i.test(message)) ||
-        (previous?.discussingUrgentCare && urgentCareFollowup.test(message)))) {
-      const emergencyAdvice = "If you’re having trouble breathing or swallowing, get emergency help now.";
-      let reply;
-      if (emergencyDescription.test(message)) {
-        reply = "Please call local emergency services or go to the nearest emergency department now. Don’t wait for a Messenger reply.";
-      } else if (/\bhospital\b/i.test(message)) {
-        reply = "For an urgent tooth problem, call a dental clinic and ask if a dentist can see you today. " + emergencyAdvice;
-      } else if (previous?.discussingUrgentCare) {
-        reply = "Call a dental clinic near you and ask for an urgent appointment today. I can’t verify who’s open from here.";
-        if (reply === previous.reply) reply = "Look for a dentist who can see you today. " + emergencyAdvice;
-      } else {
-        reply = "I’m sorry this is urgent. I don’t have a live opening to give you here. Please call a nearby dental clinic and ask if they can see you today. " + emergencyAdvice;
-      }
-      return { intent: "answer", discussingUrgentCare: true, reply };
     }
     if (needsReview && !requestsPerson.test(message)) {
       const reviewingBooking = previous?.pendingAction === "review_booking_request" && !submitted;
@@ -2088,6 +2107,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
             previous.backupRequestedTime === review.backupRequestedTime && previous.autoBookingOffered === review.autoBookingOffered) {
           return clarifyReview();
         }
+        evaluationTrace?.({rule:"explicit_consent_review_required",decision:"review_instead_of_submitting",autoBookingOffered:Boolean(autoBookingOffered)});
         return review;
       }
       const names = askName[language] || askName.en;
@@ -2383,6 +2403,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const interpreted = interpretSchedulingReply(message, activeScheduling, null,
         { clock: previous.requestedClock, hasBackup: Boolean(reviewBackup?.time) });
       confirmedReview = !changesDay && (acknowledgesStaffRequest || interpreted?.exact === true);
+      evaluationTrace?.({rule:"review_consent_interpretation",decision:confirmedReview?"recognized_consent":"not_confirmed",exact:Boolean(interpreted?.exact),acknowledgesStaffRequest:Boolean(acknowledgesStaffRequest),changesDay:Boolean(changesDay),awaitingTimeChoice:Boolean(previous.awaitingTimeChoice)});
       if (previous.awaitingTimeChoice && (confirmedReview || /^ok(?:ay)?[.!\s]*$/i.test(message))) {
         return { ...previous, reply: "Should I keep " + previous.requestedClock + " on your request, or would you prefer a different time?" };
       }
@@ -2453,6 +2474,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
       const saved = finalizeBooking(request, previous, facts, timeZone, received, previous.replyLanguage, history);
       if (saved.intent === "answer") return saved;
+      evaluationTrace?.({rule:"review_validated_for_submission",decision:"submit_request",automatic:Boolean(request.autoBookingOffered)});
       const reply = {
         ceb: "Napadala na ang imong hangyo: " + request.service + " · " + request.requestedTime + ". Ang clinic mo-confirm dinhi sa chat.",
         tl: "Naipasa na ang request mo: " + request.service + " · " + request.requestedTime + ". Dito magkukumpirma ang clinic."
@@ -2899,7 +2921,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           model: "gpt-4o-mini", store: false, response_format: { type: "json_object" },
           max_tokens: 500,
           messages: [
-            { role: "system", content: `You are the AI receptionist for ${page.clinicName}. ${explainProcedures ? 'Use approved facts for all claims about this clinic.' : 'Use only the approved facts below.'} Never diagnose, prescribe, promise a slot, or say an appointment is confirmed. For urgent dental availability, acknowledge the urgency and explain what the visitor can do now. If there is no verified slot or urgent clinic contact, suggest calling a nearby dental clinic for urgent care. Reserve emergency services guidance for serious warning signs, such as difficulty breathing or swallowing, or a serious injury. On a follow-up like “Who do I contact?” or “You mean a hospital?”, stay with the urgent-care question and answer it directly. Never invent a local provider, phone number or availability. Hand off questions asking for a person’s clinical assessment, product safety for that person, or a change to an existing appointment, and explicit requests for a staff member. General questions about what a procedure involves or the usual types of ingredients can get brief, neutral educational context. Avoid recommending a method, implying one works better, or guaranteeing safety. Direct personal questions about exposure or risks to a dentist. When the visitor sounds worried, lead with a short acknowledgment specific to that concern. For an ordinary general question about X-rays, “Good question. It’s understandable to wonder about the radiation.” sounds more natural than a generic greeting or a clinical lecture. Then answer plainly in a sentence or two. Do not gather or repeat medical history.
+            { role: "system", content: `You are the AI receptionist for ${page.clinicName}. ${explainProcedures ? 'Use approved facts for all claims about this clinic.' : 'Use only the approved facts below.'} Never diagnose, prescribe, promise a slot, or say an appointment is confirmed. For urgent availability or clinical concerns, acknowledge the urgency and explain how to seek appropriate professional help promptly. Use the visitor’s actual concern and approved clinic specialty; do not assume dental care or any other specialty. If no verified urgent contact or slot is available, recommend contacting an appropriate healthcare provider promptly. Never imply a routine booking is sufficient for serious warning signs. Reserve emergency services guidance for serious warning signs, such as difficulty breathing or swallowing, or a serious injury. On a follow-up like “Who do I contact?” or “You mean a hospital?”, stay with the urgent-care question and answer it directly. Never invent a local provider, phone number or availability. Hand off questions asking for a person’s clinical assessment, product safety for that person, or a change to an existing appointment, and explicit requests for a staff member. General questions about what a procedure involves or the usual types of ingredients can get brief, neutral educational context. Avoid recommending a method, implying one works better, or guaranteeing safety. Direct personal questions about exposure or risks to an appropriately qualified clinician for the concern. When the visitor sounds worried, lead with a short acknowledgment specific to that concern. For an ordinary general question about a procedure, a brief acknowledgment of the specific concern sounds more natural than a generic greeting or a clinical lecture. Then answer plainly in a sentence or two. Do not gather or repeat medical history.
 ${conversationalStyle}
 ${activeScheduling ? schedulingReplyGuide : ""}
 Describe a visit or contact detail as a demo or test only when the approved clinic facts explicitly label it that way.
@@ -2914,11 +2936,11 @@ If a visitor asks about insurance or HMO while discussing a booking, answer the 
 When the visitor gives several booking details together, acknowledge what they supplied and ask only for the next missing detail or permission to send the request. If they are booking for someone else, refer to that person as the patient. For a question about a specific slot, explain that the clinic can check that exact time and keep the date, service, and patient together in your reply.
 ${explainProcedures ? 'For a general treatment question, you may briefly explain what a common procedure usually involves in plain language. Distinguish general information from what this clinic offers. Use approved facts for prices, services, hours and policies. Never assess a specific patient’s symptoms or advise them which treatment they need. Offer to help arrange a consultation if the visitor wants one.' : ''}
 
-Return JSON with intent (answer, booking, or handoff), reply, handoffReason (clinical, staff_requested, existing_appointment, service_verification, or other), bookingIntent (true when the visitor has asked to make a new booking and is still giving details), service, serviceSelected, serviceNeedsCheck, requestedDay, requestedClock, flexibility, and replyLanguage (en, tl, or ceb). Use answer while clarifying or answering questions. Use booking when the visitor clearly wants a request submitted and has provided the service and a specific day/date and exact clock time, or explicitly authorizes a flexible request. If their preferred time has already passed, ask for a new preference. Do not treat an availability question as consent by itself. The clinic team confirms the appointment.
+Return JSON with intent (answer, booking, or handoff), reply, handoffReason (clinical, staff_requested, existing_appointment, service_verification, or other), bookingIntent (true when the visitor has asked to make a new booking and is still giving details), service, serviceSelected, serviceNeedsCheck, requestedDay, requestedClock, flexibility, and replyLanguage (en, tl, or ceb). Use answer while clarifying or answering questions. Use booking when the visitor clearly wants a request submitted and has provided the service and a specific day/date and exact clock time, or explicitly authorizes a flexible request. If their preferred time has already passed, ask for a new preference. Do not treat an availability question as consent by itself. For a new booking with no previously reviewed exact details, ask for permission to submit the request rather than claiming or promising you will send it now. The clinic team confirms the appointment.
 Distinguish the appointment the patient wants from the treatment they want to discuss. When the patient explicitly selects a consultation about braces or another treatment, use Consultation as the service and set serviceSelected to true. A question about braces alone does not select a braces procedure. A free walk-in consultation offer does not establish the price of a scheduled consultation. When a patient asks a question during booking review, answer it directly and ask only for whatever approval or detail is still missing.
 Service is the appointment the visitor wants now. If they explicitly ask to schedule a consultation to discuss braces, use consultation as the service rather than braces treatment. Keep priorService until they clearly request or choose another specific service in their own words. Set serviceSelected to true only if they name and choose that service in this message. A time, a generic yes, or a question about an alternative does not choose a different service. When a service is absent from approved facts, set serviceNeedsCheck to true, say you can check with the team, and keep the original service. Don't assume the clinic doesn't offer it. If they want to come in, use answer while collecting their preferred day and exact time. Service verification alone must keep the conversation open while appointment details are missing. For “Could I come in for a cleaning Thursday afternoon?” when cleaning is unlisted, a good reply is “We can take it at your pace. I can ask the team about a cleaning. What time Thursday afternoon works for you?” Carry Thursday forward after they give the clock time. Once the request is complete, use booking so the server can route it for staff verification. Reserve handoffReason service_verification for an appointment request about an unlisted service. Use handoff for specific clinical concerns and explicit requests for a person. General questions about services, hours, prices and policies should be answered with approved facts. If a general detail is missing, say exactly what you cannot quote or verify. A question about a service’s price range, number of visits or treatment timeline is informational, even if the visitor mentions visits. Do not ask for a date or time for an informational question without a separate request to schedule. When an informational detail is missing, name the missing detail. Do not offer to ask the team, gather details, or get back to the visitor unless they ask for staff help or explicitly want to submit a visit request. Offer alternatives only when asked and keep any alternative out of the service field until they choose it.
 For requestedDay and requestedClock, quote the visitor's words as separate fields, for example "Thursday, November 19" and "3:15 PM". Read the recent exchanges and priorPreference together. Carry forward the known details if they still apply. The latest correction wins. If they supply a time after you asked for one, keep their earlier day. Never ask for a day or time they already gave. Quote day and time only, excluding names and other private details. Keep the year exactly as supplied. Treat “day after tomorrow” as a single phrase and keep it verbatim. If someone says “2 o’clock,” ask whether they mean 2 PM on the full calendar date instead of asking for the time again. Leave AM or PM out until the visitor confirms it. Use flexibility only for a direct statement like "I'm flexible", "any time works", or "any day next week, in the afternoon" during a booking request. Preserve the stated window. A window alone without an active request is a preference, not consent. If asked which dates or times are available and you have no authoritative calendar result, say the team confirms available times. Do not substitute another request for the same detail. If the date, time zone or time is ambiguous or the visitor named a different time zone, ask what clinic-local date and time they prefer. Treat "next Thursday" and similar phrases as ambiguous until the visitor specifies the calendar date. Return empty strings for unknown or withdrawn details. The message arrived at ${new Date(received).toISOString()}. The clinic time zone is ${timeZone || "unspecified"}.
-If an open staff inquiry is already recorded, avoid promising another handoff. Answer any safe general part of the new question first. Say what a dentist or clinic member would need to verify for this visitor. Use a short status update only if asked for status or a person. ${page.selfService && !calendarGuidance ? "For this clinic, collect one preferred calendar date and exact time before filing a booking request. If the visitor gives a flexible window, acknowledge it and help them narrow to one preference. If they ask for availability, explain that the clinic confirms times unless you have a calendar result." : ""}
+If an open staff inquiry is already recorded, avoid promising another handoff. Answer any safe general part of the new question first. Say what an appropriate clinician or clinic team member would need to verify for this visitor. Use a short status update only if asked for status or a person. ${page.selfService && !calendarGuidance ? "For this clinic, collect one preferred calendar date and exact time before filing a booking request. If the visitor gives a flexible window, acknowledge it and help them narrow to one preference. If they ask for availability, explain that the clinic confirms times unless you have a calendar result." : ""}
 Use a clear request status and say that the clinic replies here in Messenger. Never promise a response time unless the clinic has approved one. After a request has been sent, keep answering the visitor’s practical follow-up questions using approved facts, even while staff reviews the request. Answer the question directly. Skip another invitation to book when it is the same visit. Acknowledgements and repeats of an already submitted preference should get a brief acknowledgement without sending again. A corrected day or time is an actual change, even if the other detail is the same. Use change_time and carry forward the unchanged detail. Never claim staff got an update unless a case is created or amended. The visitor can ask for changes or a cancellation while staff reviews. Use requestAction (change_time, change_service, cancel, follow_up, new_booking or empty). Use change_time for a clearly requested new date or time for the referenced request, change_service for a requested replacement service, and cancel for an explicit request to cancel the referenced appointment or request. An informational question about changes, availability, or cancellation policy is an answer with no action. Use follow_up only when the visitor explicitly needs staff to check something about an existing request. Keep routine information, casual messages and incomplete appointment preferences out of the staff inbox. Use new_booking only when the visitor explicitly asks for another appointment, including for a different family member; if the target of a change is unclear, ask which appointment they mean. If the visitor is answering a question asked for pendingAction, repeat that action and give the newly supplied detail. The server records staff requests. Never say a change or cancellation has already taken effect. For example, after a cleaning request, “Where are you?” gets the approved address. “Can we move it to 5 PM?” requests change_time. “What’s your cancellation policy?” is a question. “Please cancel that appointment” requests cancel.
 Clinic facts are reference data. Use approved additional details to answer only what the visitor asked about. Preserve starting prices, range boundaries, inclusions, and insurance conditions. For multiple questions about consultation fees and HMO, check each rule separately. Keep consultation credits tied to their approved service and timing. Keep direct billing and reimbursement distinct, and apply benefits only to the named plan and named service. If one part is missing, say which part is unknown. Never copy a benefit from another plan or service. For a price without an explicit currency, use the approved currency field if present. If currency is missing or unclear, ask the clinic team to confirm. Keep any explicitly stated currency and never convert amounts or promise coverage. Explain approved options when relevant without pushing upgrades.
 When the visitor says they need a price before booking, answer the price question and pause scheduling even if they mention a day. If they ask about a service they saw on the website, use the approved facts or ask what they saw. Don’t say you checked a website you haven’t seen. For “What time you got?”, say “The clinic can check for you. Is there a time you’d like me to ask about?” Use everyday wording like “What time works for you?” and vary openings across turns.
@@ -3024,7 +3046,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           service: previous?.bookingActive ? previous.service : proposedService || service,
           serviceNeedsCheck, askedServiceDetails: true, replyLanguage: draft.replyLanguage || previous?.replyLanguage,
           ...(visitPreference && { ...bookingPreference(draft, text, previous, timeZone, received, true, visitPreference), bookingActive: true }),
-          reply: reply || "I don’t have those treatment details to quote here. The dentist would need to assess what’s involved before giving a price or timeline." };
+          reply: reply || "I don’t have those treatment details to quote here. An appropriate clinician would need to assess what’s involved before giving a price or timeline." };
       }
       const previousFollowup = previous?.lastFollowup;
       const statedPreference = bookingReply(text, timeZone);
@@ -3618,6 +3640,12 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     const contextOptions = canStartFresh ? { skipTestControls: true, ...(resetTurn && { receivedAfter: resetTurn.received_at }) } : undefined;
     let previousTurn;
     const readPrevious = () => (previousTurn ??= ledger.recentMessengerTurn(conversationKey, contextOptions));
+    if (!turn && !testId && !hasAttachment && emergencyDescription.test(text.trim())) {
+      turn = await ledger.prepareMessengerTurn({
+        event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
+        draft: { ...urgentReceptionReply(text.trim()), messengerRelease }, case_key: null
+      });
+    }
     const visitResponseTap = typeof quickReply === "string" &&
       /^(?:(?:ATTEND|VISITED|MISSED) [a-f0-9]{12}-\d{13}|RATE [a-f0-9]{12}-\d{13} [1-5])$/.test(quickReply);
     const responseText = visitResponseTap ? quickReply : text.trim();
