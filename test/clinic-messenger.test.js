@@ -331,6 +331,70 @@ test("Isla separates Saturday opening hours from slot questions in English, Taga
   }
 });
 
+test("Isla carries a bare Saturday time through service selection and books only after explicit approval", async () => {
+  const originalTime = clock.now;
+  const f = fixture(null, null, () => ({ intent: "answer", replyLanguage: "en", reply: "What time works best that day?" }));
+  f.route.status = "connected";
+  f.route.location.timezone = "Asia/Manila";
+  f.route.location.messenger_facts = { bookingMode: "requests", services: "Skin consultation: ₱800.",
+    hours: "Monday to Saturday, 10:00 AM to 6:00 PM Manila time. Closed Sunday." };
+  const reservations = [];
+  f.ledger.messengerAutoBookingAvailable = async () => true;
+  f.ledger.reserveMessengerAutoBooking = async (_route, key, _turn, details, primary) => {
+    reservations.push({ details, primary });
+    return { status: "booked", starts_at: "2026-12-26T03:00:00Z", timezone: "Asia/Manila",
+      reference: key.slice(0, 12), version: clock.now };
+  };
+  f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+  const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+  const messenger = f.make({ automaticBooking: true, freshTestThread,
+    pages: new Map([[pageId, { ...page, selfService: true }]]) });
+  const say = async message => {
+    const event = payload("saturday-time-" + ++clock.now, message, clock.now);
+    await messenger.processPayload(event);
+    return event;
+  };
+  const latestReply = () => f.sends.at(-1).message.text;
+  const assertNoBooking = () => {
+    assert.equal(reservations.length, 0);
+    assert.equal(f.cases.size, 0);
+  };
+  try {
+    clock.now = Date.parse("2026-12-21T04:00:00Z");
+    await say("Do you have a slot on Saturday at 11?");
+    assert.match(latestReply(), /what would you like to come in for/i);
+    await say("Skin consultation");
+    assert.match(latestReply(), /Saturday, December 26.*11:00 PM or 11:00 AM/i);
+    await say("huh?");
+    assert.match(latestReply(), /Saturday, December 26.*11:00 PM or 11:00 AM/i);
+    assertNoBooking();
+    await say("11 PM");
+    assert.match(latestReply(), /(?:closed|outside).*11(?::00)? PM.*10:00 AM.*6:00 PM/i);
+    assertNoBooking();
+    await say("k");
+    assertNoBooking();
+    await say("11 AM");
+    await say("Morgan Stagingtest");
+    assert.match(latestReply(), /skin consultation.*Saturday, December 26.*11(?::00)? AM.*Morgan Stagingtest/i);
+    assert.match(latestReply(), /book that time/i);
+    assertNoBooking();
+    for (const unclear of ["ko", "oook", "ok?", "huh?", "huuuh?"]) {
+      await say(unclear);
+      assert.match(latestReply(), /skin consultation.*Saturday, December 26.*11(?::00)? AM.*book that time/i, unclear);
+      assertNoBooking();
+    }
+    const approval = await say("Yes, please.");
+    await messenger.processPayload(approval);
+    assert.equal(reservations.length, 1);
+    assert.equal(reservations[0].primary, "2026-12-26T11:00:00");
+    assert.equal(reservations[0].details.service, "Skin consultation");
+    assert.equal(f.cases.size, 0);
+    assert.match(latestReply(), /booked.*Saturday, December 26.*11:00 AM/i);
+  } finally {
+    clock.now = originalTime;
+  }
+});
+
 test("a signed Messenger setup test becomes one sample only after Meta accepts the reply", async () => {
   const recognize = text => text === "EDEN SETUP TEST signed" ? "setup-one" : null;
   const f = fixture(null, recognize);
