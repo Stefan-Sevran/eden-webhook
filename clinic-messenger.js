@@ -1338,7 +1338,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
   messengerPaused = ledger?.messengerPaused || (() => false),
   calendarPilots = new Map(),
   fetchImpl = fetch, now = Date.now, logger = console, typingIndicators = false, appointmentReminders, freshTestThread,
-  resetOnlyTestThreads = [], automaticBooking = false, staffOfferPilot = false, staffOfferPilotPage, evaluationTrace }) {
+  resetOnlyTestThreads = [], automaticBooking = false, staffOfferPilot = false, staffOfferPilotPage, staffOfferPilotSourceAppId, evaluationTrace }) {
   const processors = new Map();
   const recentConversations = new Map();
   const reminderChannels = appointmentReminders?.channels ?? [];
@@ -3618,8 +3618,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
   }
 
   // Pilot: only a narrowly unambiguous same-day alternative from the Page
-  // can become reply context. Echoes from applications are never trusted as
-  // staff offers; this pilot must not send messages or change bookings on echo.
+  // can become reply context. Application echoes require the explicit staging
+  // source and page allowlist; own echoes are never trusted. No writes to bookings on echo.
   function staffOfferThreadAllowed(pageId, conversationKey) {
     return staffOfferPilot && (conversationKey === freshTestThread ||
       (staffOfferPilotPage === pageId && resetOnlyTestThreads.includes(conversationKey)));
@@ -3638,7 +3638,11 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     logger.info?.("Staff echo pilot received", { source: echoAppId == null ? "native-no-app" :
       String(echoAppId) === String(appId) ? "eden-own-app" : "other-app",
       ...(echoAppId != null && /^\d{1,30}$/.test(String(echoAppId)) && {sourceAppId:String(echoAppId)}) });
-    if (echoAppId != null) return;
+    if (echoAppId != null && (
+      String(echoAppId) === String(appId) ||
+      !staffOfferPilotSourceAppId || String(echoAppId) !== String(staffOfferPilotSourceAppId) ||
+      staffOfferPilotPage !== pageId
+    )) return;
     const previous = await ledger.recentMessengerTurn(conversationKey);
     if (!previous || Date.parse(previous.received_at) >= received) return;
     const reset = await ledger.recentMessengerTurn(conversationKey, {freshTestOnly:true});

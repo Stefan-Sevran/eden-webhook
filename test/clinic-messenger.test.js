@@ -4657,7 +4657,7 @@ test("staff offer pilot binds an explicit patient acceptance to one untouched re
   f.route.location.timezone="Asia/Manila";
   f.route.location.messenger_facts={services:"Skin consultation: ₱800.",hours:"Daily 10 AM to 6 PM Manila time.",bookingMode:"requests"};
   const freshTestThread=outcomeKey("clinic_messenger_thread",accountId,locationId,pageId,sender);
-  const options={pages:new Map([[pageId,{...page,selfService:true}]]),resetOnlyTestThreads:[freshTestThread],staffOfferPilotPage:pageId,staffOfferPilot:true};
+  const options={pages:new Map([[pageId,{...page,selfService:true}]]),resetOnlyTestThreads:[freshTestThread],staffOfferPilotPage:pageId,staffOfferPilotSourceAppId:'263902037430900',staffOfferPilot:true};
   const m=f.make(options);
   await m.processPayload(payload("offer-intake","Can I book a skin consultation on Monday, November 9 at 3 PM? My name is Casey Example.",timestamp));
   await m.processPayload(payload("offer-consent","Yes, please.",timestamp+100));
@@ -4670,12 +4670,14 @@ test("staff offer pilot binds an explicit patient acceptance to one untouched re
   await m.processPayload(echo("own-echo",proposed,timestamp+200,appId));
   assert.equal(f.sends.length,sent);
   assert.equal([...f.turns.values()].filter(t=>t.draft.staffPageEcho).length,0);
+  await m.processPayload(echo("unknown-app",proposed,timestamp+210,"123456789012345"));
+  assert.equal([...f.turns.values()].filter(t=>t.draft.staffPageEcho).length,0);
   await m.processPayload(echo("ambiguous-offer","Would 4 PM or 5 PM work instead?",timestamp+220));
   assert.equal([...f.turns.values()].filter(t=>t.draft.staffAlternative).length,0);
   await m.processPayload(payload("ambiguous-yes","Yes.",timestamp+240));
   assert.match(request.details.requestedTime,/3 PM/);
   const sentBeforeOffer=f.sends.length;
-  await m.processPayload(echo("staff-offer",proposed,timestamp+300));
+  await m.processPayload(echo("staff-offer",proposed,timestamp+300,"263902037430900"));
   assert.equal(f.sends.length,sentBeforeOffer);
   assert.match(request.details.requestedTime,/3 PM/);
   assert.equal([...f.turns.values()].filter(t=>t.draft.staffAlternative).length,1);

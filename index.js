@@ -152,6 +152,8 @@ const clinicMessenger = createClinicMessenger({
   automaticBooking: stagingMessengerSelfService,
   staffOfferPilot: stagingMessengerSelfService,
   staffOfferPilotPage: stagingMessengerSelfService ? "1496550376870981" : undefined,
+  // Controlled Isla Business Suite source observed on signed staging webhooks.
+  staffOfferPilotSourceAppId: stagingMessengerSelfService ? "263902037430900" : undefined,
   calendarPilots: messengerCalendarPilots,
   getStoredPageToken: (pageId, route) => messengerConnect.pageToken(pageId, route),
   readSetupTest: (...args) => messengerConnect.readSetupTest(...args),
