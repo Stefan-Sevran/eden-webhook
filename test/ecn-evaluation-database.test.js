@@ -1,0 +1,79 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {randomUUID} = require("node:crypto");
+const {run,allDevelopment} = require("../scripts/ecn-evaluation-runner.cjs");
+const {createEvaluationDatabase} = require("../scripts/ecn-evaluation-database.cjs");
+const {outcomeKey} = require("../outcome-ledger");
+
+test("staff approval executes real calendar SQL after consent; status comes from SQL view", async()=>{
+  const r=await run(allDevelopment[1],{database:true});
+  assert.equal(r.executionStatus,"completed",JSON.stringify(r.errors));
+  const d=r.database;
+  assert.equal(d.before.calendar.length,0);
+  assert.equal(d.after.calendar.length,1);
+  assert.equal(d.after.calendar[0].starts_at,r.configuration.scenario.expected.appointmentAt);
+  assert.equal(d.after.effectiveStaffStates[0].action,"booked");
+  assert.equal(d.after.effectiveStaffStates[0].actor_user_id,d.owner);
+  const pending=d.after.history.find(x=>x.table_name==="clinic_outcomes"&&x.operation==="INSERT");
+  const booking=d.after.history.find(x=>x.table_name==="clinic_native_calendar_entries"&&x.operation==="INSERT");
+  assert.ok(Number(pending.seq)<Number(booking.seq));
+  assert.equal(d.operations.find(x=>x.name==="insert_clinic_outcome_fixture").context.inboundMessageId,"DEV-02-in-2");
+  assert.equal(d.operations.find(x=>x.name==="save_clinic_calendar_appointment").context.type,"staff_fixture_approval");
+  assert.equal(d.after.calendar[0].source_event_key,d.after.effectiveStaffStates[0].event_key);
+  assert.equal(r.transcript.filter(t=>t.role==="eden"&&/appointment is confirmed/i.test(t.text)).length,1);
+  assert.equal(d.after.deliveries.length,0,"staff confirmation delivery remains simulated");
+  assert.ok(d.migrations.every(x=>/^[a-f0-9]{64}$/.test(x.sha256)));
+});
+test("with no consent or approval there are no database writes", async()=>{
+  const r=await run({...allDevelopment[1],messages:[allDevelopment[1].messages[0]],approve:false},{database:true});
+  assert.equal(r.executionStatus,"completed");
+  assert.equal(r.database.after.calendar.length,0);
+  assert.equal(r.database.after.outcomes.length,0);
+  assert.equal(r.database.after.history.length,0);
+});
+test("auto-booking uses real SQL; rejected confirmation and webhook replay preserve exactly one reservation", async()=>{
+  const r=await run(allDevelopment[2],{database:true});
+  assert.equal(r.executionStatus,"completed",JSON.stringify(r.errors));
+  const d=r.database;
+  assert.equal(d.before.calendar.length,0);
+  assert.equal(d.after.calendar.length,1);
+  assert.equal(d.after.effectiveStaffStates[0].action,"booked");
+  assert.equal(d.after.effectiveStaffStates[0].actor_user_id,null);
+  assert.equal(d.after.deliveries[0].state,"rejected");
+  assert.equal(d.after.outcomes.filter(x=>x.kind==="inquiry.followup_needed").length,1);
+  assert.equal(d.after.history.filter(x=>x.table_name==="clinic_native_calendar_entries"&&x.operation==="INSERT").length,1);
+  assert.equal(r.inboundAttempts[1].messageId,r.inboundAttempts[2].messageId);
+  assert.equal(d.operations.filter(x=>x.name==="reserve_messenger_auto_booking").length,1);
+  assert.ok(d.operations.every(x=>Number(x.auditSeqAfter)>=Number(x.auditSeqBefore)));
+});
+test("SQL-level duplicate reservation, conflicting slot and reschedule/cancellation history", async()=>{
+  const accountId=randomUUID(),locationId=randomUUID(),db=await createEvaluationDatabase({accountId,locationId,mode:"auto"});
+  try {
+    const details={patientName:"Example Test",service:"Skin consultation",pageId:"123456",senderId:"654321"};
+    const key=outcomeKey("db-test","first"),turn=outcomeKey("db-test","turn"),otherKey=outcomeKey("db-test","other"),otherTurn=outcomeKey("db-test","other-turn");
+    const first=await db.reserve(key,turn,details,"2099-12-28 15:00",null);
+    assert.equal(first.status,"booked");
+    assert.deepEqual(await db.reserve(key,turn,details,"2099-12-28 15:00",null),first);
+    assert.equal((await db.reserve(otherKey,otherTurn,details,"2099-12-28 15:30",null)).status,"unavailable");
+    const before=await db.snapshot();
+    assert.equal(before.calendar.length,1);
+    assert.equal(before.outcomes.length,1);
+    const revision=before.history.find(x=>x.table_name==="clinic_followup_actions"&&x.operation==="INSERT").after_row.created_at;
+    await db.save(key,"rescheduled",revision,"2099-12-28 17:00",60);
+    const moved=await db.snapshot();
+    assert.equal(moved.calendar[0].id,before.calendar[0].id);
+    assert.equal(moved.calendar[0].starts_at.toISOString(),"2099-12-28T09:00:00.000Z");
+    const movedRevision=moved.history.filter(x=>x.table_name==="clinic_followup_actions"&&x.operation==="INSERT").at(-1).after_row.created_at;
+    await db.save(key,"cancelled",movedRevision,null,null);
+    const after=await db.snapshot();
+    assert.equal(after.calendar.filter(x=>!x.cancelled).length,0);
+    const changes=after.history.filter(x=>x.table_name==="clinic_native_calendar_entries");
+    assert.deepEqual(changes.map(x=>x.operation),["INSERT","UPDATE","UPDATE"]);
+    assert.equal(changes[1].before_row.cancelled,false);
+    assert.equal(changes[2].after_row.cancelled,true);
+    assert.equal(after.effectiveStaffStates[0].action,"handled");
+    assert.equal(after.effectiveStaffStates[0].recorded_action,"cancelled");
+    // A failed/unavailable competing reservation must not leave partial records.
+    assert.equal(after.outcomes.some(x=>x.event_key===otherKey),false);
+  } finally {await db.close();}
+});
