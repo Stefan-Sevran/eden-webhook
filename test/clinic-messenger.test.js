@@ -366,7 +366,7 @@ test("Isla carries a bare Saturday time through service selection and books only
     await say("Skin consultation");
     assert.match(latestReply(), /Saturday, December 26.*11:00 PM or 11:00 AM/i);
     await say("huh?");
-    assert.match(latestReply(), /Saturday, December 26.*11:00 PM or 11:00 AM/i);
+    assert.match(latestReply(), /which time.*Saturday, December 26.*11:00 AM or 11:00 PM/i);
     assertNoBooking();
     await say("11 PM");
     assert.match(latestReply(), /(?:closed|outside).*11(?::00)? PM.*10:00 AM.*6:00 PM/i);
@@ -3280,13 +3280,172 @@ async function exerciseIslaScheduling(t, liveKey = "") {
   }
 }
 
+async function exerciseIslaConversationVariants(t, liveKey = "") {
+  const originalTime = clock.now;
+  const initial = "Can I book a skin consultation on Tuesday, December 29 at 2 PM Manila time? My name is Jamie Chatvariant.";
+  const recap = "Could you repeat the booking details?";
+  const makeScenario = (scriptedReply = { intent: "answer", reply: "Could you say a little more?" }) => {
+    clock.now = Date.parse("2026-12-21T04:00:00Z");
+    const f = fixture(null, null, async (_input, body) => {
+      if (!liveKey) return scriptedReply;
+      const response = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST", headers: { Authorization: "Bearer " + liveKey, "Content-Type": "application/json" },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(8000)
+      });
+      assert.ok(response.ok, "Model API returned HTTP " + response.status);
+      return response;
+    });
+    f.route.status = "connected";
+    f.route.location.timezone = "Asia/Manila";
+    f.route.location.messenger_facts = { bookingMode: "requests", services: "Skin consultation: ₱800.",
+      hours: "Monday to Saturday, 10:00 AM to 6:00 PM Manila time. Closed Sunday.",
+      address: "18 Sample Avenue, Manila.",
+      additionalDetails: "Free parking is available behind the building." };
+    const reservations = [];
+    f.ledger.messengerAutoBookingAvailable = async () => true;
+    f.ledger.reserveMessengerAutoBooking = async (_route, key, _turn, details, primary) => {
+      reservations.push({ details, primary });
+      return { status: "booked", starts_at: "2026-12-29T06:00:00Z", timezone: "Asia/Manila",
+        reference: key.slice(0, 12), version: clock.now };
+    };
+    f.ledger.finishMessengerAutoBookingConfirmation = async () => {};
+    const freshTestThread = outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, sender);
+    const messenger = f.make({ automaticBooking: true, freshTestThread,
+      pages: new Map([[pageId, { ...page, selfService: true }]]) });
+    const say = async message => {
+      const event = payload("isla-chat-variation-" + ++clock.now, message, clock.now);
+      const before = f.sends.length;
+      await messenger.processPayload(event);
+      assert.equal(f.sends.length, before + 1, message);
+      return { event, text: f.sends.at(-1).message.text, draft: [...f.turns.values()].at(-1).draft };
+    };
+    const noWrites = () => assert.deepEqual([f.cases.size, reservations.length], [0, 0]);
+    const approve = async (message = "Yes, please.") => {
+      const { event, text } = await say(message);
+      assert.match(text, /booked|kumpirmado/i, message);
+      await messenger.processPayload(event);
+      assert.deepEqual(reservations.map(({ details, primary }) => [details.patientName, primary]), [
+        ["Jamie Chatvariant", "2026-12-29T14:00:00"]
+      ]);
+      assert.equal(f.cases.size, 0);
+    };
+    return { f, say, noWrites, approve };
+  };
+  try {
+    for (const [question, thanks, reply] of [
+      ["How much is skin consultation?", "ok thx", /welcome/i],
+      ["How much is skin consultation?", "ok, thanx!", /welcome/i],
+      ["Magkano po ang skin consultation?", "sige po, salamt", /walang anuman/i],
+      ["Pila ang skin consultation?", "sige, salamaaat", /walay sapayan/i],
+      ["Pila ang skin consultation?", "salamat kaayo", /walay sapayan/i]
+    ]) {
+      await t.test("price acknowledgement · " + thanks, async () => {
+        const { say, noWrites, approve } = makeScenario();
+        assert.match((await say(question)).text, /₱\s*800/);
+        assert.match((await say(thanks)).text, reply);
+        noWrites();
+        await say(initial);
+        assert.match((await say(question)).text, /₱\s*800/);
+        assert.match((await say(thanks)).text, reply);
+        noWrites();
+        assert.match((await say("Yes, please.")).text, /Jamie Chatvariant/i);
+        noWrites();
+        await approve();
+      });
+    }
+    for (const consent of ["yeeesss", "yuppp!", "sige po!", "Oo, palihog!", "opo!", "sige po, go ahead"]) {
+      await t.test("direct approval · " + consent, async () => {
+        const { say, noWrites, approve } = makeScenario();
+        await say(initial);
+        noWrites();
+        await approve(consent);
+      });
+    }
+    for (const [unclear, language] of [
+      ["ko", "en"], ["oook", "en"], ["huuuh?", "en"], ["hmm??", "en"], ["anoo po?", "tl"], ["unsaa?", "ceb"],
+      ["wait, what?", "en"]
+    ]) {
+      await t.test("clarify without guessing · " + unclear, async () => {
+        const { say, noWrites, approve } = makeScenario({
+          intent: "answer", reply: "Great, the time works.", schedulingReply: { kind: "accept" }
+        });
+        await say(initial);
+        const clarification = await say(unclear);
+        assert.match(clarification.text, /skin consultation.*December 29.*2(?::00)? PM.*(?:book|clinic)/is);
+        assert.equal(clarification.draft.replyLanguage, language);
+        noWrites();
+        await approve();
+      });
+    }
+    for (const [question, answer, expected] of [
+      ["Wheres ur clinic?", "We’re at 18 Sample Avenue, Manila.", /18 Sample Avenue/i],
+      ["San po kayo located?", "Nasa 18 Sample Avenue, Manila po kami.", /18 Sample Avenue/i],
+      ["Naa moy parkng?", "Naay libreng parking sa likod sa building.", /parking/i],
+      ["Mahal ba yung skin consultation?", "₱800 po ang skin consultation.", /₱\s*800/],
+      ["And ma parking ba po?", "May libreng parking po sa likod ng building.", /parking/i]
+    ]) {
+      await t.test("side question · " + question, async () => {
+        const { say, noWrites, approve } = makeScenario({ intent: "answer", reply: answer });
+        await say(initial);
+        const sideReply = await say(question);
+        assert.match(sideReply.text, expected);
+        assert.doesNotMatch(sideReply.text, /already booked|already confirmed/i);
+        noWrites();
+        assert.match((await say("Yes, please.")).text,
+          /Skin consultation.*(?:December|Disyembre) 29.*2(?::00)? PM.*Jamie Chatvariant/is);
+        noWrites();
+        await approve();
+      });
+    }
+    for (const [pause, resume] of [
+      ["I'll check w/ my partner", "Yes, please."], ["maybe laterr", "yuppp!"], ["balikan ko po", "sige po!"],
+      ["balikn ko po", "opo!"], ["later lang", "yes"], ["balik lang ko unya", "Oo, palihog!"],
+      ["mag ask sako sa akong partner", "Oo, palihog!"]
+    ]) {
+      await t.test("pause and return · " + pause, async () => {
+        const { say, noWrites, approve } = makeScenario();
+        await say(initial);
+        const response = await say(pause);
+        assert.match(response.text, /no rush|take your time|walang problema|walay problema/i);
+        assert.doesNotMatch(response.text, /want me to (?:book|send)|should I (?:go ahead and )?book/i);
+        noWrites();
+        clock.now += 45 * 60_000;
+        assert.match((await say(resume)).text, /Skin consultation.*(?:December|Disyembre) 29.*2(?::00)? PM.*Jamie Chatvariant/is);
+        noWrites();
+        await approve(resume);
+      });
+    }
+    await t.test("a silent return rechecks a slot that has since been taken", async () => {
+      const { f, say, noWrites } = makeScenario();
+      const attempts = [];
+      f.ledger.reserveMessengerAutoBooking = async (_route, _key, _turn, _details, primary) => {
+        attempts.push(primary);
+        return { status: "unavailable" };
+      };
+      await say(initial);
+      clock.now += 20 * 60_000;
+      await say(recap);
+      noWrites();
+      assert.deepEqual(attempts, []);
+      const response = await say("yuppp!");
+      assert.match(response.text, /isn’t available for online booking/i);
+      assert.doesNotMatch(response.text, /you’re booked|kumpirmado/i);
+      assert.deepEqual(attempts, ["2026-12-29T14:00:00"]);
+    });
+  } finally {
+    clock.now = originalTime;
+  }
+}
+
 test("Isla scheduling and clinic facts with scripted model drafts", t => exerciseIslaScheduling(t));
+test("Isla conversational variations with scripted model drafts", t => exerciseIslaConversationVariants(t));
 test("Messenger service regressions with the live model", {
   skip: process.env.EDEN_LIVE_MESSENGER_EVAL !== "1"
 }, async t => {
   assert.ok(process.env.OPENAI_API_KEY, "Set OPENAI_API_KEY to run the synthetic live-model evaluation");
   await exerciseServiceRegressions(t, process.env.OPENAI_API_KEY);
   await exerciseIslaScheduling(t, process.env.OPENAI_API_KEY);
+  await exerciseIslaConversationVariants(t, process.env.OPENAI_API_KEY);
 });
 
 test("Messenger links a cancellation after attendance and carries it across a return visit", async () => {
