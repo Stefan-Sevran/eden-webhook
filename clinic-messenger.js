@@ -149,6 +149,10 @@ function schedulingContext(previous) {
 function interpretSchedulingReply(text, context, proposed, review) {
   if (!context) return null;
   const message = text.trim();
+  // Normalize repeated letters for clarification only. Never use this form as consent.
+  const shortReply = message.toLowerCase().replace(/[.!?…]+$/, "").replace(/([a-z])\1+/g, "$1");
+  if (/^(?:ko|huh|hm|what|sorry|ano po|unsa)$/.test(shortReply) ||
+      (shortReply === "ok" && !plainOkay.test(message))) return { kind: "unclear" };
   if (briefAcknowledgement.test(message) || thanksAcknowledgment.test(message) || casualThanks.test(message)) return { kind: "acknowledge" };
   if (deferring.test(message) || declinesSuggestion.test(message)) return { kind: "decline" };
   if (context.stage === "approve_booking" && review &&
@@ -1203,8 +1207,8 @@ function requestedBookingService(message) {
     .split(/\s+(?:on|at|for)\s+|[.!?,]/, 1)[0].trim();
 }
 
-function approvedBookingService(message, facts) {
-  const subject = requestedBookingService(message);
+function approvedBookingService(message, facts, choosingService = false) {
+  const subject = choosingService ? message.trim().replace(/[.!]+$/, "") : requestedBookingService(message);
   if (!subject || typeof facts?.services !== "string") return "";
   const key = serviceLabel(subject).replace(/\babdomen(?= ultrasound$)/, "abdominal");
   const names = new Set(facts.services.split(/\r?\n/).map(approvedServiceName)
@@ -1510,6 +1514,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if (closed) {
         return {
           ...request, intent: "answer", bookingActive: true, requestedClock: "", requestedTime: "", backupRequestedTime: "",
+          clockToConfirm: "", clockSuggestedPeriod: "", clockNeedsMeridiem: false,
           revisingClosedTime: true, replyLanguage,
           reply: closedTimeReply(requestedClock, closed, replyLanguage, "",
             previous?.revisingClosedTime && !previous.reply?.startsWith("Sorry,"))
@@ -1864,6 +1869,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if (requestedDay && (slot.exact || slot.clock)) {
         if (facts?.bookingMode === "information") return bookingPhoneReferral(facts, slotLanguage);
         return { intent: "answer", replyLanguage: slotLanguage, bookingActive: true, newBooking: true,
+          pendingAction: "slot_inquiry_service",
           requestedDay, dayAnchor: received, requestedClock: slot.exact || "", clockToConfirm: slot.clock || "",
           reply: localizedChoice(slotLanguage,
             "Availability depends on the service. What would you like to come in for? I can help you check or request a time.",
@@ -1968,13 +1974,13 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           ["Just checking, should I send that request to the clinic?", "Want me to ask the clinic to confirm that time?"],
           ["Ipapasa ko ba sa clinic ang request mo?", "Ipa-check ko ba sa clinic ang oras na iyon?"],
           ["Ipadala nako sa clinic ang imong hangyo?", "Ipa-check nako sa clinic ang maong oras?"]);
-      return { ...previous, replyLanguage: language, reply: questions[previous.reply === questions[0] ? 1 : 0] };
+      return { ...previous, replyLanguage: language, reply: questions[previous.reply?.endsWith(questions[0]) ? 1 : 0] };
     };
-    const proposeClock = (request, clock, date, repeated = false) => {
+    const proposeClock = (request, clock, date, askForMeridiem = false) => {
       const closedAM = outsideClinicHours(facts?.hours, clock + " AM", date);
       const closedPM = outsideClinicHours(facts?.hours, clock + " PM", date);
       const period = closedPM && !closedAM ? "AM" : "PM";
-      const needsMeridiem = repeated || Boolean(closedAM && closedPM);
+      const needsMeridiem = askForMeridiem || Boolean(closedAM && closedPM);
       return { ...request, intent: "answer", bookingActive: true, pendingAction: "clarify_booking_clock",
         requestedDay: date, dayLabel: date, requestedTime: date, requestedClock: "", flexibility: "",
         clockToConfirm: clock, clockSuggestedPeriod: period, clockNeedsMeridiem: needsMeridiem,
@@ -1986,6 +1992,18 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           "Ang ibig mo bang sabihin ay " + clock + " " + period + " sa " + date + "?",
           "Pasabot nimo " + clock + " " + period + " sa " + date + "?") };
     };
+    const pendingClock = previous?.pendingAction === "clarify_booking_clock" && previous.clockToConfirm;
+    if (interpretSchedulingReply(message, activeScheduling)?.kind === "unclear") {
+      if (activeScheduling.stage === "approve_booking") {
+        const clarification = clarifyReview();
+        return { ...clarification, intent: "answer", reply: previous.requestedTime
+          ? previous.service + " · " + previous.requestedTime + ". " + clarification.reply
+          : clarification.reply };
+      }
+      if (pendingClock && previous.requestedDay) {
+        return proposeClock(previous, pendingClock, previous.requestedDay, true);
+      }
+    }
     const finalizeIntake = async (request, language) => {
       // Old drafts can carry a review flag. Validate the current slot independently.
       const { intent, reply, pendingAction, awaitingTimeChoice, ...preference } = request;
@@ -2523,7 +2541,14 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         reply: "I can ask the clinic to check. What time were you hoping for?"
       };
     }
-    const pendingClock = previous?.pendingAction === "clarify_booking_clock" && previous.clockToConfirm;
+    if (needsReview && previous?.pendingAction === "slot_inquiry_service" && !serviceQuestion) {
+      const service = approvedBookingService(message, facts, true);
+      if (service) {
+        const request = { ...previous, service };
+        if (request.clockToConfirm) return proposeClock(request, request.clockToConfirm, request.requestedDay, true);
+        return finalizeIntake(request, language);
+      }
+    }
     if (needsReview && previous?.pendingAction === "rebook_slot" && !deferring.test(message) &&
         !serviceQuestion && !requestsPerson.test(message) && !asksCancellationPolicy.test(message)) {
       const slot = parseSchedulingAnswer(message);
@@ -3321,7 +3346,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       return { replyLanguage: language, reply: which("Your current appointment is still booked.",
         "Naka-book pa rin ang kasalukuyan mong appointment.", "Naka-book gihapon ang imong kasamtangang appointment.") };
     }
-    if (interpreted?.kind === "acknowledge" || interpreted?.kind === "accept") {
+    if (["acknowledge", "accept", "unclear"].includes(interpreted?.kind)) {
       return { replyLanguage: language, rescheduleOptions: options, quickReplies: previous.quickReplies,
         identifiedRescheduleVisit: previous.identifiedRescheduleVisit,
         reply: which("Your appointment stays as it is. Tap a specific time if you’d like to move it.",
