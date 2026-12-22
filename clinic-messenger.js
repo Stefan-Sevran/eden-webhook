@@ -51,6 +51,7 @@ const datedAvailabilityQuestion = new RegExp(
 const deferring = /^(?:no thanks|not now|maybe later|just looking|just checking|i(?:['’]ll| will) think about it)[.!…\s]*$/i;
 const pauseBooking = /^(?:(?:maybe |a bit )?later+(?: lang)?|(?:i(?:['’]?ll| will)|let me) (?:check|ask|talk)(?: (?:with|w\/|to))? (?:my )?(?:partner|spouse|family)|balika?n(?: lang)? ko(?: (?:po|muna|po muna))?|balik(?: lang)? ko(?: (?:unya|later))?|mag[- ]?ask (?:sa ?ko|muna) (?:sa )?(?:akong |aking )?(?:partner|asawa|pamilya))[.!…\s]*$/i;
 const clinicLogisticsQuestion = /\b(?:clinic|address|location|located|parki?ng|directions|fees?|prices?)\b/i;
+const parkingAvailabilityQuestion = /^(?:(?:and|also)[,\s]+)?(?:is there|do (?:you|u) have|got|any|may|ma|meron|naa (?:bay?|moy)|naa)\s+(?:free\s+)?parki?ng(?:\s+(?:ba|po|ba po|available))?[.!?\s]*$/i;
 const nextWeekWindow = /^any (day|morning|afternoon|evening) next week(?:\s*,?\s+(?:in the )?(morning|afternoon|evening))?[.!\s]*$/i;
 const asksAvailability = /\b(?:what|which) (?:dates?|days?|times?|slots?|appointments?)\b.{0,80}\b(?:available|open|free|have)\b/i;
 const asksAboutSlot = /\b(?:is (?:that|this|the) (?:slot|time) (?:available|open|free)|is (?:that|this) (?:available|open|free)|do you have (?:that|this) (?:slot|time))\b/i;
@@ -994,6 +995,22 @@ function savedPolicy(facts, label) {
   return unique.size === 1 ? values[0] : "";
 }
 
+function parkingAvailability(facts, language) {
+  const details = [facts?.additionalDetails, facts?.bookingRules].filter(value => typeof value === "string");
+  const notes = new Set(details.flatMap(value => value.split(/\r?\n|(?<=[.!])\s+/))
+    .map(line => line.trim()).filter(line => /^(?:free |paid |no )?parking\b/i.test(line)));
+  if (notes.size !== 1) return localizedChoice(language,
+    "I don’t have confirmed parking details. The clinic can tell you what’s available.",
+    "Wala akong kumpirmadong detalye tungkol sa parking. Puwedeng magtanong sa clinic.",
+    "Wala koy kumpirmadong detalye bahin sa parking. Makapangutana ka sa clinic.");
+  const [note] = notes;
+  if (/^Free parking is available behind the building[.!]?$/i.test(note)) {
+    return localizedChoice(language, note, "May libreng parking po sa likod ng building.",
+      "Naay libreng parking sa likod sa building.");
+  }
+  return note;
+}
+
 function localizedCancellationPolicy(policy, language) {
   if (language === "en") return policy;
   const choose = (tl, ceb) => localizedChoice(language, policy, tl, ceb);
@@ -1779,6 +1796,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       }
     }
     const onlyAsking = browsingOnly.test(message);
+    if (needsReview && parkingAvailabilityQuestion.test(message)) {
+      return { ...previous, intent: "answer", replyLanguage: language, reply: parkingAvailability(facts, language),
+        ...(previous?.pendingAction === "review_booking_request" && { pendingAction: "resume_booking_review" }) };
+    }
     const visitPreference = needsReview && !submitted && !onlyAsking ? statedVisitPreference(message) : null;
     const serviceQuestion = priceQuestion.test(message) || localPriceQuestion.test(message) || serviceCheck.test(message) ||
       (!directBookingRequest.test(message) &&
