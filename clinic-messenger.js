@@ -3664,7 +3664,8 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
     if (!turn && !testId && !hasAttachment && emergencyDescription.test(text.trim())) {
       turn = await ledger.prepareMessengerTurn({
         event_key: eventKey, conversation_key: conversationKey, received_at: new Date(received).toISOString(),
-        draft: { ...urgentReceptionReply(text.trim()), messengerRelease }, case_key: null
+        draft: { ...urgentReceptionReply(text.trim()), intent: "handoff", urgentSafetyAlert: true, messengerRelease },
+        case_key: outcomeKey("clinic_messenger_case", eventKey)
       });
     }
     const visitResponseTap = typeof quickReply === "string" &&
@@ -4004,7 +4005,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         event_key: key, clinic_id: route.location_id, account_id: route.account_id, location_id: route.location_id,
         channel: "facebook_messenger", kind: intent === "booking" ? "booking.requested" : "inquiry.followup_needed",
         status: intent === "booking" ? "AWAITING_CLINIC" : "NEEDS_STAFF",
-        summary: testId ? "Messenger setup test" : turn.draft.staffQuestion ? "Messenger patch-test question" :
+        summary: turn.draft.urgentSafetyAlert ? "Urgent safety concern · review Messenger now" : testId ? "Messenger setup test" : turn.draft.staffQuestion ? "Messenger patch-test question" :
           turn.draft.receptionHandoff ? "Messenger request to speak to reception" : requestAction ? followupTitles[requestAction] :
           intent === "booking" ? "Messenger booking request" : "Messenger conversation needs staff",
         details: {
@@ -4019,6 +4020,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           ...(turn.draft.bookingFor ? { bookingFor: turn.draft.bookingFor } : {}),
           ...(requestAction ? { messengerRequestAction: requestAction } : {}),
           ...(turn.draft.staffQuestion ? { staffQuestion: turn.draft.staffQuestion } : {}),
+          ...(turn.draft.urgentSafetyAlert ? { urgentSafetyAlert: true, messengerRequestAction: "urgent_safety_review" } : {}),
           ...(turn.draft.reportedByPhone && { rescheduleReportedByPhone: true }),
           ...(related ? { relatedRequestKey: targetCaseKey } : {}),
           ...(commentSource ? { commentPilotPostId: commentSource.postId, commentPilotCode: commentSource.code } : {}),
@@ -4035,6 +4037,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       });
     };
     const finishSent = async () => {
+      // The emergency advice is sent before attempting staff persistence. Replays
+      // retry the same idempotent case if the alert write failed after sending.
+      if (turn.draft.urgentSafetyAlert && turn.case_key && !testId) await saveCase(turn.case_key, "handoff");
       await finishAutomaticConfirmation(true);
       if (testId) {
         await saveCase(turn.case_key, "booking");
@@ -4060,7 +4065,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       await ledger.updateMessengerTurn(eventKey, turn.state, "needs_review", isCalendarPilot ? null : turn.case_key);
       return;
     }
-    if (turn.case_key && !testId) await saveCase(turn.case_key, turn.draft.intent);
+    if (turn.case_key && !testId && !turn.draft.urgentSafetyAlert) await saveCase(turn.case_key, turn.draft.intent);
     let replyToSend = turn.draft.reply;
     if (turn.draft.backupAmendment) {
       const {target, time} = turn.draft.backupAmendment;
