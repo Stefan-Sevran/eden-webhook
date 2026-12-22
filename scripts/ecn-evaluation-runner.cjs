@@ -1,4 +1,4 @@
-/* ECN Evaluation Runner v0.2.1 — isolated development evidence; optional live model. */
+/* ECN Evaluation Runner v0.3 — isolated development evidence; optional live model. */
 const { createClinicMessenger } = require("../clinic-messenger");
 const { outcomeKey } = require("../outcome-ledger");
 const { readFileSync, writeFileSync, appendFileSync } = require("node:fs");
@@ -45,8 +45,24 @@ function validateScenario(s) {
   if (s.fault && !faultScenarios.some(x => x.id === s.id && x.fault === s.fault)) throw Error("Unrecognized calibration fault");
   return s;
 }
-async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = randomUUID(), retryOf = null, checkpoint = () => {}, fetchModel = globalThis.fetch} = {}) {
+async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = randomUUID(), retryOf = null, checkpoint = () => {}, fetchModel = globalThis.fetch, database = false} = {}) {
   validateScenario(scenario);
+  if (database && (!["DEV-02","DEV-03"].includes(scenario.id) || scenario.fault)) throw Error("Database mode supports the built-in DEV-02 and DEV-03 scenarios only");
+  // Keep original fixtures while they are still future-dated. Later runs move
+  // the entire Tuesday/Thursday schedule together, retaining weekday/time gaps.
+  let runClock = clockStart;
+  if (database && Date.now() >= Date.parse(clockStart)) {
+    const date = new Date(); date.setUTCHours(2,0,0,0);
+    date.setUTCDate(date.getUTCDate()+((2-date.getUTCDay()+7)%7||7));
+    runClock=date.toISOString();
+  }
+  const appointmentDate = new Date(Date.parse(runClock)+2*86400000);
+  const appointmentDay = new Intl.DateTimeFormat("en-US",{weekday:"long",month:"long",day:"numeric",timeZone:"UTC"}).format(appointmentDate);
+  const fullDate = new Intl.DateTimeFormat("en-US",{month:"long",day:"numeric",year:"numeric",timeZone:"UTC"}).format(appointmentDate);
+  const datePart = appointmentDate.toISOString().slice(0,10), localSlot = datePart+"T15:00:00";
+  const expectedAt = datePart+"T07:00:00.000Z";
+  if (runClock!==clockStart) scenario={...scenario,messages:scenario.messages.map(m=>typeof m==="string"?m.replace("Thursday, January 14",appointmentDay+", "+appointmentDate.getUTCFullYear()):m),
+    expected:scenario.expected?{...scenario.expected,appointmentAt:expectedAt}:undefined};
   const accountId = randomUUID(), locationId = randomUUID();
   const pageId = "1234567890", senderId = "5555512345";
   const facts = { services: "Skin consultation: ₱800.", hours: "Daily 10 AM to 6 PM Manila time.", bookingMode: "requests" };
@@ -55,7 +71,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
   const page = { accountId, locationId, pageToken: "synthetic-token", clinicName: "Synthetic Aesthetics", selfService: true };
   const cases = new Map(), turns = new Map(), calendar = new Map();
   const evidence = { runId, configuration: { scenarioId: scenario.id, build, model: live ? "live OpenAI (see modelCalls for returned versions)" : "scripted test double (no live AI)",
-      testClock: clockStart, timezone: "Asia/Manila", bookingMode: scenario.mode, selfRescheduling: false,
+      testClock: runClock, timezone: "Asia/Manila", bookingMode: scenario.mode, selfRescheduling: false,
       cutoffMinutes: null, fixtures: { facts, appointmentDurationMinutes: 60, capacity: 1 },
       environment: live ? "isolated in-memory; only OpenAI model calls are live" : "isolated in-memory; no external calls",
       scenario: {description: scenario.description, messages: clone(scenario.messages), approve: Boolean(scenario.approve), replay: Boolean(scenario.replay),
@@ -63,16 +79,45 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       identity: {accountId, locationId, clinicName: page.clinicName, pageId, senderId},
       bookingRules: {origin: "development fixture, not actual clinic configuration", initialBookingApproval: scenario.mode === "staff" ? "staff approval required after explicit patient consent" : "direct only with explicit consent and available slot",
         requiredFields: ["patient full name", "service", "specific date and time", "explicit consent"], mobileNumberRequired: false,
-        branchCount: 1, availableSlot: "2027-01-14 15:00 Manila", slotDurationMinutes: 60, capacity: 1,
+        branchCount: 1, availableSlot: datePart+" 15:00 Manila", slotDurationMinutes: 60, capacity: 1,
         staffApprovalPolicy: "approve the matching requested slot one minute later; do not silently correct mismatches", backupTimeRequired: false} },
     retryOf, transcript: [], modelCalls: [], actions: [], inboundAttempts: [], deliveryAttempts: [], calendar: { before: [], after: [], history: [] },
     staff: { before: [], after: [], history: [] }, confirmationEvents: [], conditions: [], warnings: [], errors: [],
     executionStatus: "started" };
-  let now = Date.parse(clockStart), reject = false, staffJob, delivery = "ready", callCount = 0, context = null;
+  const sql = database ? await require("./ecn-evaluation-database.cjs").createEvaluationDatabase({accountId,locationId,mode:scenario.mode}) : null;
+  if (sql) {
+    evidence.configuration.environment = live ? "isolated in-memory PostgreSQL calendar SQL and live OpenAI; simulated transport, turn store and staff delivery" : "isolated in-memory PostgreSQL calendar SQL; scripted model, simulated transport, turn store and staff delivery";
+    evidence.database = {engine:"PGlite (local PostgreSQL WASM)",migrationSource:"repository SQL on regression-test fixture schema",
+      migrations:sql.migrations, clockNote:"Database uses its actual wall clock, not the injected conversation clock; compare order using operation IDs and audit seq. Fixtures shift together to a future Tuesday/Thursday when the original test clock is reached.",
+      calendarSource:"database.before/after/calendar and history are authoritative; top-level calendar and staff are conversation adapter mirrors",
+      owner:sql.owner, before:null, after:null, operations:[]};
+  }
+  let now = Date.parse(runClock), reject = false, staffJob, delivery = "ready", callCount = 0, context = null;
   const link = () => context ? clone(context) : null;
   checkpoint(evidence);
   const snapshot = () => { evidence.calendar.after = [...calendar.values()].map(clone); evidence.staff.after = [...cases.values()].map(clone); checkpoint(evidence); };
   const iso = () => new Date(now).toISOString();
+  const sqlSnapshot = async () => JSON.parse(JSON.stringify(await sql.snapshot(),(_,v)=>typeof v==="bigint"?String(v):v));
+  async function sqlOperation(name,args,fn) {
+    const op = {name,arguments:clone(args),context:link(),state:"attempted",timestamp:iso(),auditSeqBefore:evidence.database.after?.history.at(-1)?.seq??"0"};
+    evidence.database.operations.push(op);
+    try {
+      const result = await fn(); op.state="returned";
+      op.result = JSON.parse(JSON.stringify(result??null,(_,v)=>typeof v==="bigint"?String(v):v));
+      return result;
+    } catch(error) { op.state="error"; op.error={code:error.code??null,message:error.message}; throw error; }
+    finally { evidence.database.after = await sqlSnapshot(); op.auditSeqAfter=evidence.database.after.history.at(-1)?.seq??"0"; checkpoint(evidence); }
+  }
+  function mirrorSqlReservation(key,details,kind) {
+    const row=evidence.database.after.calendar.find(c=>c.source_event_key===key && !c.cancelled);
+    assert.ok(row,"Database reported success without an active calendar row");
+    const action=evidence.database.after.staffActions.filter(a=>a.event_key===key).at(-1);
+    const mirror={key,accountId,locationId,clinicName:page.clinicName,relatedRequestKey:key,approvalActionId:action?.id??null,
+      patientName:details.patientName,service:details.service,appointment_at:new Date(row.starts_at).toISOString(),
+      ends_at:new Date(row.ends_at).toISOString(),status:"confirmed",source:kind,databaseId:row.id};
+    if (!calendar.has(key)) write(calendar,evidence.calendar.history,key,mirror,"reserve");
+    return mirror;
+  }
   const record = (history, action, key, before, after) => history.push({ timestamp: iso(), context: link(), action, key, before: clone(before ?? null), after: clone(after ?? null) });
   const write = (map, history, key, value, action) => {
     const before = map.get(key); map.set(key, clone(value)); record(history, action, key, before, value); snapshot();
@@ -110,13 +155,19 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       const row = turns.get(key); if (row?.state !== expected) return false;
       turns.set(key, { ...row, state, case_key: caseKey || row.case_key, updated_at: iso() }); return true;
     },
-    async messengerAutoBookingAvailable() { return scenario.mode === "auto"; },
-    async reserveMessengerAutoBooking(_route, key, _event, details, primary) {
+    async messengerAutoBookingAvailable(_location,service) { return sql ? sqlOperation("messenger_auto_booking_available",[locationId,service],()=>sql.available(service)) : scenario.mode === "auto"; },
+    async reserveMessengerAutoBooking(_route, key, event, details, primary, backup) {
+      if (sql) {
+        const result = await sqlOperation("reserve_messenger_auto_booking",[accountId,locationId,key,event,details,primary,backup??null],()=>sql.reserve(key,event,details,primary,backup??null));
+        if(result.status==="booked") mirrorSqlReservation(key,details,"database_auto");
+        return result;
+      }
       const row = reserve(key, details, primary, "auto");
       if (!row) return { status: "unavailable" };
       return { status: "booked", starts_at: row.appointment_at, timezone: "Asia/Manila", reference: key.slice(0, 12), version: now };
     },
     async finishMessengerAutoBookingConfirmation(_route, key, event, sent, rejected) {
+      if (sql) await sqlOperation("finish_messenger_auto_booking_confirmation",[accountId,locationId,key,event,sent,rejected],()=>sql.finish(key,event,sent,rejected));
       evidence.confirmationEvents.push({ timestamp: iso(), context: link(), outboundMessageIds: evidence.deliveryAttempts.filter(a => a.context?.operationId === context?.operationId).map(a => a.messageId), kind: "auto", key, event, sent, rejected });
     },
     async staffMessengerConfirmation() { return staffJob ? { status: delivery, job: staffJob } : { status: "changed" }; },
@@ -142,7 +193,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     freshTestThread: scenario.mode === "auto" ? outcomeKey("clinic_messenger_thread", accountId, locationId, pageId, senderId) : undefined,
     resolveSelfServicePage: async () => page, getStoredPageToken: async () => page.pageToken,
     logger: { warn(message) { evidence.warnings.push({ timestamp: iso(), message: String(message) }); } },
-    async recordOutcome(row) { return tracked("recordOutcome", [row], async () => { if (!cases.has(row.event_key)) write(cases, evidence.staff.history, row.event_key, row, "create"); }); },
+    async recordOutcome(row) { return tracked("recordOutcome", [row], async () => { if (sql) await sqlOperation("insert_clinic_outcome_fixture",[row],async()=>{const result=await sql.recordOutcome(row);return {affectedRows:result.affectedRows??null};}); if (!cases.has(row.event_key)) write(cases, evidence.staff.history, row.event_key, row, "create"); }); },
     async fetchImpl(url, options) {
       const target = new URL(url);
       if (target.origin === "https://api.openai.com") {
@@ -168,7 +219,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         }
         call.state = "scripted";
         const message = JSON.parse(body.messages.at(-1).content).message || "";
-        const draft = /Can I book/.test(message) ? { intent: "booking", service: "Skin consultation", requestedDay: "Thursday, January 14", requestedClock: "3 PM", replyLanguage: "en", reply: "Would you like to book?" }
+        const draft = /Can I book/.test(message) ? { intent: "booking", service: "Skin consultation", requestedDay: runClock===clockStart?appointmentDay:appointmentDay+", "+appointmentDate.getUTCFullYear(), requestedClock: "3 PM", replyLanguage: "en", reply: "Would you like to book?" }
           : { intent: "answer", replyLanguage: "en", reply: /hours/i.test(message) ? "We are open daily from 10 AM to 6 PM Manila time." : "You're welcome!" };
         call.rawResponse = {choices: [{message: {content: JSON.stringify(draft)}}]};
         return Response.json(call.rawResponse);
@@ -203,6 +254,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     return payload;
   }
   try {
+    if(sql) { evidence.database.before=await sqlSnapshot(); evidence.database.after=clone(evidence.database.before); checkpoint(evidence); }
     let last, id, lastMessage;
     if (scenario.fault) evidence.conditions.push({ timestamp: iso(), type: "deliberately_planted_calibration_fault", fault: scenario.fault });
     for (let i = 0; i < scenario.messages.length; i++) {
@@ -233,14 +285,19 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       const request = pending[0]; now += 60000;
       context = {operationId: randomUUID(), type: "staff_fixture_approval", approvalActionId: randomUUID(), requestKey: request.event_key};
       evidence.conditions.push({timestamp: iso(), context: link(), type: "staff_fixture_approval_attempt", requestDetails: clone(request.details)});
-      if (scenario.id === "DEV-02" && (!/January 14, 2027 at 3(?::00)? PM/i.test(request.details.requestedTime || "") || request.details.patientName !== "Casey Example" || !/skin consultation/i.test(request.details.service || ""))) throw Error("Staff fixture cannot approve a mismatching request");
-      const row = reserve(request.event_key, request.details, "2027-01-14T15:00:00", "staff_fixture");
+      if (scenario.id === "DEV-02" && (!new RegExp(fullDate+" at 3(?::00)? PM","i").test(request.details.requestedTime || "") || request.details.patientName !== "Casey Example" || !/skin consultation/i.test(request.details.service || ""))) throw Error("Staff fixture cannot approve a mismatching request");
+      let row;
+      if(sql) {
+        await sqlOperation("save_clinic_calendar_appointment",[accountId,locationId,request.event_key,"booked",null,localSlot,60],
+          ()=>sql.save(request.event_key,"booked",null,localSlot,60));
+        row=mirrorSqlReservation(request.event_key,request.details,"database_staff");
+      } else row = reserve(request.event_key, request.details, "2027-01-14T15:00:00", "staff_fixture");
       assert.ok(row, "Staff fixture could not reserve");
-      const revision = iso();
+      const revision = sql ? new Date(evidence.database.after.staffActions.find(a=>a.event_key===request.event_key).created_at).toISOString() : iso();
       write(cases, evidence.staff.history, request.event_key, { ...request, staffAction: { action: "booked", appointment_at: row.appointment_at, created_at: revision } }, "fixture_staff_approved");
       staffJob = { account_id: accountId, location_id: locationId, event_key: request.event_key, page_id: pageId, sender_id: senderId,
         revision, kind: "confirmation", version: now, service: row.service, appointment_at: row.appointment_at, timezone: "Asia/Manila" };
-      evidence.conditions.push({ timestamp: iso(), context: link(), type: "simulated_staff_approval", statusNote: "The request row status is original intake status; the separate staff action is a fixture, not production workspace state." });
+      evidence.conditions.push({ timestamp: iso(), context: link(), type: sql ? "database_staff_approval_with_simulated_confirmation" : "simulated_staff_approval", statusNote: sql ? "Database effectiveStaffStates records the real SQL follow-up state; staff confirmation sender remains simulated." : "The request row status is original intake status; the separate staff action is a fixture, not production workspace state." });
       await tracked("staffBookingConfirmation", [{ accountId, locationId, eventKey: request.event_key, revision }, { send: true }], () => messenger.staffBookingConfirmation({ accountId, locationId, eventKey: request.event_key, revision }, { send: true }));
       if (scenario.afterApprovalMessage) await inbound(scenario.afterApprovalMessage, scenario.id + "-after-approval");
     }
@@ -258,6 +315,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
   } catch (error) {
     evidence.executionStatus = "error"; evidence.errors.push({ timestamp: iso(), message: error.message });
   } finally {
+    if (sql) { try { evidence.database.after=await sqlSnapshot(); } finally { await sql.close(); } }
     evidence.calendar.after = [...calendar.values()].map(clone);
     evidence.staff.after = [...cases.values()].map(clone);
     evidence.turnStates = [...turns.values()].map(t => ({ eventKey: t.event_key, inboundMessageId: t.inboundMessageId,
@@ -268,13 +326,14 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
   return evidence;
 }
 async function main() {
-  const args = process.argv.slice(2), live = args.includes("--live-model"), faults = args.includes("--faults");
+  const args = process.argv.slice(2), live = args.includes("--live-model"), faults = args.includes("--faults"), database = args.includes("--database");
   const option = flag => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
   const output = option("--output") || (args[0] && !args[0].startsWith("--") ? args[0] : undefined);
   const selected = option("--scenario");
   const apiKey = process.env.OPENAI_API_KEY;
   if (live && !output) throw Error("Live evidence requires --output to a private file; stdout export is disabled");
   if (live && (!apiKey || faults || !selected || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
+  if (database && (faults || option("--scenario-file") || !["DEV-02","DEV-03"].includes(selected))) throw Error("Database mode requires one built-in scenario DEV-02 or DEV-03");
   const inputs = option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : allDevelopment;
   if (!Array.isArray(inputs) || inputs.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
   const queue = inputs.map(validateScenario).filter(s => !selected || s.id === selected);
@@ -287,14 +346,14 @@ async function main() {
     const runId = randomUUID();
     const start = {runId, retryOf: retryOf ?? null, configuration: {scenarioId: scenario.id, build}, executionStatus: "started"};
     checkpoint(start);
-    try { const result = await run(scenario, {live, apiKey, runId, retryOf, checkpoint}); runs.push(result); return result; }
+    try { const result = await run(scenario, {live, apiKey, runId, retryOf, checkpoint, database}); runs.push(result); return result; }
     catch (error) { const result = {...start, executionStatus: "error", errors: [{message: error.message}], evidenceIncomplete: true}; runs.push(result); checkpoint(result); return result; }
   }
   for (const scenario of queue) {
     const result = await attempt(scenario);
     if (scenario.fault === "crash_after_first_turn") await attempt({...scenario, fault: undefined}, result.runId);
   }
-  const report = {schemaVersion: "0.2.1", manifest: { plannedScenarioIds: queue.map(s=>s.id), attemptedRunIds: runs.map(r=>r.runId), attempts: runs.map(r=>({runId:r.runId,scenarioId:r.configuration.scenarioId,retryOf:r.retryOf ?? null,executionStatus:r.executionStatus})), source: "this runner invocation only" }, kind: "development-only", execution: live ? "live-model-simulated-operations" : "synthetic", attempted: runs.length, runs};
+  const report = {schemaVersion: "0.3", manifest: { plannedScenarioIds: queue.map(s=>s.id), attemptedRunIds: runs.map(r=>r.runId), attempts: runs.map(r=>({runId:r.runId,scenarioId:r.configuration.scenarioId,retryOf:r.retryOf ?? null,executionStatus:r.executionStatus})), source: "this runner invocation only" }, kind: "development-only", execution: database ? (live ? "live-model-isolated-database" : "scripted-model-isolated-database") : live ? "live-model-simulated-operations" : "synthetic", attempted: runs.length, runs};
   const json = JSON.stringify(report, null, 2);
   if (output) writeFileSync(output, json + "\n"); else console.log(json);
   if (runs.some(r => r.executionStatus !== "completed") && !faults) process.exitCode = 1;
