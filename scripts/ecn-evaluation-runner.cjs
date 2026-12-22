@@ -273,14 +273,15 @@ async function main() {
   const output = option("--output") || (args[0] && !args[0].startsWith("--") ? args[0] : undefined);
   const selected = option("--scenario");
   const apiKey = process.env.OPENAI_API_KEY;
+  if (live && !output) throw Error("Live evidence requires --output to a private file; stdout export is disabled");
   if (live && (!apiKey || faults || !selected || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
   const inputs = option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : allDevelopment;
   if (!Array.isArray(inputs) || inputs.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
   const queue = inputs.map(validateScenario).filter(s => !selected || s.id === selected);
   if (!queue.length) throw Error("No matching scenarios");
   const runs = [], journal = option("--journal") || (output ? output + ".journal.jsonl" : null);
-  if (output) writeFileSync(output, "", {flag: "wx"});
-  if (journal) writeFileSync(journal, "", {flag: "wx"});
+  if (output) writeFileSync(output, "", {flag: "wx", mode: 0o600});
+  if (journal) writeFileSync(journal, "", {flag: "wx", mode: 0o600});
   const checkpoint = evidence => { if (journal) appendFileSync(journal, JSON.stringify(evidence) + "\n"); };
   async function attempt(scenario, retryOf) {
     const runId = randomUUID();
