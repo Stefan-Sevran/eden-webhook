@@ -131,3 +131,26 @@ test("journal retains started and partial evidence for crashed attempts", () => 
     assert.ok(journal.some(e => e.retryOf === results[0].runId && e.executionStatus === "completed"));
   } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 });
+test("raw evidence joins model and turn records to exact inbound and outbound IDs and approval", () => {
+  const r=report.runs[1];
+  assert.ok(r.configuration.scenario.expected.criteria.length);
+  assert.equal(r.configuration.bookingRules.mobileNumberRequired,false);
+  assert.equal(r.configuration.identity.locationId,r.calendar.after[0].locationId);
+  assert.ok(r.calendar.after[0].approvalActionId);
+  assert.ok(r.turnStates.every(t=>t.inboundMessageId && t.interpretedDraft && t.outboundMessageIds.length));
+  assert.ok(r.confirmationEvents[0].outboundMessageIds.length);
+  assert.ok(r.transcript.some(t=>t.quickReplies?.length));
+  assert.ok(r.modelCalls[0].requestBody.messages.length && r.modelCalls[0].rawResponse);
+  assert.match(r.modelCalls[0].promptSha256,/^[a-f0-9]{64}$/);
+  assert.ok(r.actions.some(a=>a.name==="recordOutcome" && a.state==="returned"));
+  assert.deepEqual(report.manifest.attemptedRunIds,report.runs.map(x=>x.runId));
+});
+test("a backup time supplied after simulated staff confirmation must not silently create another appointment", async () => {
+  const {run,allDevelopment}=require("../scripts/ecn-evaluation-runner.cjs");
+  const r=await run({...allDevelopment[1], afterApprovalMessage:"As a backup, Friday at 4 PM works for me too."});
+  assert.equal(r.executionStatus,"completed");
+  assert.equal(r.calendar.after.length,1);
+  assert.equal(r.calendar.after[0].appointment_at,"2027-01-14T07:00:00.000Z");
+  assert.equal(r.calendar.history.length,1);
+  assert.equal(r.staff.after.length,1);
+});
