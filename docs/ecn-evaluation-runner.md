@@ -47,3 +47,42 @@ The optional `--database` mode runs DEV-02 or DEV-03 against a fresh in-memory P
 The authoritative evidence is `database.before`, `database.after` and `database.operations`. The original calendar/staff fields are adapter mirrors. Database snapshots include calendar entries (even cancelled), outcomes, append-only follow-up actions, effective follow-up states, and automatic confirmation delivery records. Test-only audit triggers preserve each committed row change, ordered by sequence and linked to the SQL operation's sequence range and conversation context. A rolled-back write does not appear as a committed change; attempted SQL and errors appear separately. These triggers are not deployed to production. The database clock is real wall time while the conversation clock is injected; after the original fixture clock, the runner moves the Tuesday/Thursday dates forward together. Migration hashes and exact fixture identities are included.
 
 The direct SQL regression also verifies replay, overlap rejection, staff reschedule and cancellation without changing the booking identity. A cancelled item may have effective action `handled` and recorded action `cancelled`; both are exported. No database-backed development run counts toward independent 99% reliability. For a private combined live-model/SQL run, add `--live-model` and use the private export steps above. The public CI database workflow uses scripted fixtures only and publishes no raw exports.
+
+## Combined live model and SQL, private export
+
+The bounded public CI smoke `ecn-evaluator-live-db-smoke.yml` verifies one built-in live-model DEV-02 against actual isolated SQL. It emits only execution status, returned model/version and token counts, and counts of active reservations, booked states and SQL audit rows. Its raw evidence is ephemeral and removed; it is not an export channel. To generate the **complete raw evidence privately** using an authorized local OpenAI API key, from the clean evaluator checkout run:
+
+    npm ci --ignore-scripts --no-audit --no-fund
+    evidence_dir=$(mktemp -d "${TMPDIR:-/tmp}/ecn-evidence.XXXXXXXX")
+    node scripts/ecn-evaluation-runner.cjs --live-model --database --scenario DEV-02 --output "$evidence_dir/ECN_DEV-02_live_sql.json"
+    printf 'Private evidence: %s\n' "$evidence_dir/ECN_DEV-02_live_sql.json"
+
+The report and journal retain model requests/responses, conversation history, SQL before/after and committed change history. Review for sensitive material before privately sending to Claude. Never commit the files or use public CI to transfer them. The model and SQL are real; staff approval initiation, Messenger delivery and remaining ledger fixtures are simulated.
+
+## v0.4 staging Messenger observer (first increment)
+
+`scripts/ecn-evaluation-messenger.cjs` is a private, read-only observer for a single dedicated fictional staging tester and Page. It automates the evidence capture and mechanical checks around genuine patient-initiated Messenger messages; it does not send messages or impersonate a patient and it does not automate clinic staff actions. No new production endpoint or schema change is required. The operator must use the actual Messenger UI to send the test messages and, for staff mode, the actual staff UI to approve. A later patient-side delivery observer/receipt collector is needed before we can assert true delivery.
+
+Create a private configuration JSON outside the repository with these fields:
+- environment: dedicated-staging-test
+- syntheticOnly: true
+- accountId, locationId: UUIDs of the fictional staging clinic
+- pageId, senderId: exact Meta Page ID and dedicated tester's page-scoped ID
+- conversationId: exact Meta Graph conversation ID for that pair
+- supabaseProjectRef: exact authorized staging project ref
+- bookingMode: staff or auto
+- deployedBuild: actual staging build identifier (operator-declared)
+- expectedOutcome: no_change or one_confirmed
+- expectedAppointmentAt: ISO UTC timestamp with offset for one_confirmed
+
+Use local environment variables `ECN_E2E_STAGING_PROJECT`, `ECN_E2E_TEST_PAGE`, `ECN_E2E_TEST_SENDER` with matching values as explicit safety pins. Set `ECN_E2E_PAGE_TOKEN` and `ECN_E2E_DB_READ_KEY` locally from authorized staging credentials; use a suitably restricted database credential/role if possible, with optional `ECN_E2E_DB_READ_JWT`. A privileged key is server-side only, never a browser or public CI key. Do not send these values to Claude, commit them or print them. If a read is forbidden, stop; do not add public grants or weaken RLS. The reader only uses GET, HTTPS on exact provider hosts, no redirects, and scoped bounded reads. The staging identity depends on the operator's trusted configuration; the read-only project pin is not a production/staging classifier.
+
+Run the baseline before sending any test messages:
+
+    node scripts/ecn-evaluation-messenger.cjs begin /private/scope.json /private/baseline.json
+
+Then send the prescribed fictional test messages in normal Messenger and perform any required staff approval. Within one hour, after responses have appeared, collect the evidence:
+
+    node scripts/ecn-evaluation-messenger.cjs finish /private/scope.json /private/staging-evidence.json /private/baseline.json
+
+Use fresh owner-only files in an owner-only directory. The observer checks the exact conversation participants before requesting messages, hashes real inbound IDs using the application's turn-key algorithm, and extracts Page text and scoped DB turn, outcome, calendar, follow-up and delivery records. It separates observed checks from independent quality verdicts. Graph Page-message text is not proof of author identity or recipient delivery; matching is only corroboration and ambiguous/missing matches are incomplete. A Page message may be visible in Graph without reaching the patient device. Raw model traces are not available in the staging observer. Scope is current records associated with the test conversation; this does not detect arbitrary unrelated calendar changes, nor undone transient writes without an audit log. Before/after reads are not atomic. For this reason the observer cannot independently certify 99% conversation accuracy or full E2E delivery. Mocked-provider tests verify bounded reads, scope, missing evidence and correlation; real credentialed staging activation is pending.
