@@ -1,14 +1,20 @@
-# ECN Evaluation Runner v0.1
+# ECN Evaluation Runner v0.2
 
-Internal engineering tool, not a clinic workspace feature. Launch from the repository root:
+Internal engineering tool; no deployment, real calendar access, or actual Meta delivery.
 
-    node scripts/ecn-evaluation-runner.cjs /tmp/ecn-development-evidence.json
+From the repository root:
+
+    node scripts/ecn-evaluation-runner.cjs --output /tmp/ecn-dev.json
+    node scripts/ecn-evaluation-runner.cjs --faults --output /tmp/ecn-faults.json
+    node scripts/ecn-evaluation-runner.cjs --scenario DEV-02 --output /tmp/ecn-one.json
     node --test test/ecn-evaluation-runner.test.js
 
-Omit the output argument to write JSON to stdout. The specified file must not already exist.
+With an authorized OPENAI_API_KEY already set, one built-in development scenario can opt into actual model calls:
 
-The runner invokes the existing Messenger handler with a fixed test clock (12 January 2027, 10 AM Manila), fresh synthetic identities and an in-memory ledger, scripted model replies and simulated Meta responses. It never contacts external services. Staff approval, calendar reservation and send acceptance are test doubles: this verifies evidence wiring, not actual database constraints, actual Meta delivery, live-model quality or clinical safety. Self-rescheduling, conditional dialogue and external scenario import are deferred.
+    node scripts/ecn-evaluation-runner.cjs --live-model --scenario DEV-02 --output /tmp/ecn-live-model.json
 
-JSON includes all attempted runs, fixture configuration and code fingerprint, inbound attempts and message IDs, simulated delivered transcript, separate send attempts, confirmation status, calendar and staff snapshots/change history, fault conditions and warnings/errors. It deliberately omits quality verdicts; execution status describes harness completion only. Local tests validate the evidence plumbing separately. Avoid interpreting them as a 99% score.
+Live mode only permits the existing OpenAI chat-completions endpoint, disables redirects, caps calls per run at eight, and records requested and returned model identifiers, usage and provider errors (not secrets). It flags incomplete model evidence rather than silently labeling fallback responses live. All calendars, staff actions and Meta transport are still simulated. External scenario loading is offline-only in v0.2, limited to 50 scenarios and 20 messages each; an external JSON array can contain id, mode (staff/auto), description and messages (string or {ifReplyIncludes, then, otherwise}); first message must be literal. Conditional rules use case-insensitive substring checks on the last delivered reply; evidence records why a branch was taken. This is not a general patient agent.
 
-Keep evidence exports local, not committed. Do not put independent scenarios or real patient data in this repository. Later execution of sealed evaluator scenarios requires separately controlled input and raw evidence export, with no internal verdict supplied to the evaluator. For future live runs use a dedicated test-only tenant and explicit authorization, not the production calendar or real contact details.
+Fault calibration deliberately plants five failure types at the simulated boundaries (not in production code): false confirmation, duplicate reservation on replay, unauthorized reservation and undo, acceptance without delivery, and partial interruption followed by a new linked run. They demonstrate that evidence can expose failure, not that the real database or real model will prevent it.
+
+Output JSON has no pass/fail quality judgments. Execution status only states whether the harness completed. Sending attempts, simulated Messenger acceptance, simulated patient delivery (including unknown), and application turn states are separate. Output uses exclusive creation. A companion JSONL journal records every attempt start, checkpoints and terminal record with run IDs, so a process termination can leave a recoverable partial trace. The journal is not an atomic database log; it does not guarantee persistence across machine failure. Never include independent holdout or real patient data in repository files, CI artifacts or logs. Test only fictional fixtures. Actual calendar SQL, real Messenger delivery receipts, staff concurrency and self-rescheduling remain future work.
