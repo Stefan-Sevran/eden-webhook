@@ -3440,6 +3440,18 @@ async function exerciseIslaConversationVariants(t, liveKey = "") {
         await approve();
       });
     }
+    await t.test("an informal parking question leaves an unlisted detail unconfirmed", async () => {
+      const { f, say, noWrites, approve } = makeScenario({
+        intent: "booking", reply: "Great, I booked that time for you."
+      });
+      delete f.route.location.messenger_facts.additionalDetails;
+      await say(initial);
+      assert.match((await say("And ma parking ba po?")).text, /wala akong kumpirmadong detalye.*parking/i);
+      noWrites();
+      assert.match((await say("sige po")).text, /Jamie Chatvariant/);
+      noWrites();
+      await approve("sige po");
+    });
     for (const [pause, resume] of [
       ["I'll check w/ my partner", "Yes, please."], ["maybe laterr", "yuppp!"], ["balikan ko po", "sige po!"],
       ["balikn ko po", "opo!"], ["later lang", "yes"], ["balik lang ko unya", "Oo, palihog!"],
