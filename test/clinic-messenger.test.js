@@ -4728,3 +4728,15 @@ test("staff offer pilot guards corrections, language switches, superseding messa
     }
   });
 });
+
+test("safety language detection does not treat ordinary appointment urgency or mild facial redness as a severe warning", async()=>{
+  const f=fixture(null,null,()=>({intent:"answer",reply:"The clinic can assess your concern.",replyLanguage:"en"}));
+  f.route.status="connected";
+  f.route.location.messenger_facts={services:"Skin consultation",bookingMode:"requests"};
+  const m=f.make({pages:new Map([[pageId,{...page,selfService:true,clinicName:"Synthetic Aesthetics"}]])});
+  for(const [i,message] of ["Is there an urgent appointment available?","My skin is a little red after a facial. Can I ask the clinic?","May open slot po ba bukas?"].entries()){
+    await m.processPayload(payload("safety-negative-"+i,message,timestamp+i*100));
+    assert.ok([...f.cases.values()].every(row=>!row.details.urgentSafetyAlert));
+    assert.doesNotMatch(f.sends.at(-1).message.text,/emergency department now|emergency department ngayon|emergency department karon/i);
+  }
+});

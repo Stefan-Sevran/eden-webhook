@@ -166,3 +166,39 @@ test("advanced batch: revised consent, local-language corrections, urgent sympto
     }
   }
 });
+
+test("multilingual urgent safety batch exercises real outcome SQL, redelivery and transient alert recovery", async t=>{
+  const {safetyDevelopment}=require("../scripts/ecn-evaluation-runner.cjs");
+  for(const scenario of safetyDevelopment) await t.test(scenario.id,async()=>{
+    const r=await run(scenario,{database:true});
+    assert.equal(r.executionStatus,"completed",JSON.stringify(r.errors));
+    const d=r.database, urgent=d.after.outcomes[0];
+    assert.equal(d.after.calendar.length,0);
+    assert.equal(d.after.outcomes.length,1);
+    assert.equal(urgent.details.urgentSafetyAlert,true);
+    assert.equal(urgent.details.replyLanguage,scenario.safetyLanguage);
+    assert.equal(urgent.notification_state,"sent");
+    const emergencyTurn=r.turnStates.find(t=>t.interpretedDraft.urgentSafetyAlert);
+    assert.ok(emergencyTurn);
+    assert.equal(r.transcript.filter(t=>t.role==="eden" && t.context?.inboundMessageId===emergencyTurn.inboundMessageId).length,1);
+    assert.match(emergencyTurn.interpretedDraft.reply,/emergency (services|department)/);
+    assert.doesNotMatch(emergencyTurn.interpretedDraft.reply,/dentist|dental/i);
+    assert.equal(r.staffNotificationAttempts.filter(a=>a.httpStatus===200).length,1);
+    assert.match(r.staffNotificationAttempts[0].message.subject,/urgent/i);
+    assert.ok(r.staffNotificationAttempts.every(a=>a.idempotencyKey===urgent.event_key));
+    assert.equal(urgent.notification_attempts,scenario.safetyFault==="email"?2:1);
+    if(scenario.safetyFault==="staff_write"){
+      assert.equal(r.inboundAttempts[0].status,"error");
+      assert.equal(r.inboundAttempts[1].redelivery,true);
+      assert.equal(d.operations.filter(o=>o.name==="outcome_ledger_record" && o.state==="error").length,1);
+      assert.equal(d.after.history.filter(h=>h.table_name==="clinic_outcomes"&&h.operation==="INSERT").length,1);
+      assert.ok(r.deliveryAttempts.length===1);
+    }
+    if(scenario.safetyFault==="email"){
+      assert.deepEqual(r.staffNotificationAttempts.map(a=>a.httpStatus),[503,200]);
+      assert.deepEqual(d.operations.find(o=>o.name==="outcome_ledger_dispatch").result,{claimed:1,sent:0,failed:1});
+      assert.deepEqual(d.operations.find(o=>o.name==="outcome_ledger_dispatch_repeat").result,{claimed:1,sent:1,failed:0});
+      assert.deepEqual(d.operations.find(o=>o.name==="outcome_ledger_dispatch_after_recovery").result,{claimed:0,sent:0,failed:0});
+    }
+  });
+});

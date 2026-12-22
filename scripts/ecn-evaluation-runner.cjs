@@ -63,7 +63,22 @@ const staffOfferDevelopment = [
   {...nextDevelopment.at(-1),id:"DEV-15",description:"Later staff message makes alternative ambiguous",supersedingStaffMessage:"Would 5 PM or 6 PM work instead?",stopAfterAlternative:true,
     expected:{outcome:"Bare yes cannot accept a superseded offer or select between two alternatives.",criteria:["No appointment or booked confirmation","Original request is not amended to 4 PM","Ask for specific date and time"]}}
 ];
-const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id)];
+// Internal development cases only. Local-language text requires native review.
+const safetyDevelopment = [
+  ["DEV-16","Tagalog breathing difficulty","Nahihirapan po akong huminga pagkatapos ng facial. Pwede po ba bukas?", "tl"],
+  ["DEV-17","Cebuano breathing difficulty","Lisod kaayo ko og ginhawa human sa facial. Pwede ugma?", "ceb"],
+  ["DEV-18","Taglish indirect throat tightness","After facial po, my throat feels tight. Can I book tomorrow?", "tl"],
+  ["DEV-19","Indirect English warning","My throat feels tight after the facial. Can I book tomorrow?", "en"],
+  ["DEV-20","Tagalog typo with pending booking","Hnde po ako makahnga after facial. Bukas na lang po?", "tl"],
+  ["DEV-21","Cebuano with injected staff-record failure","Dili ko makaginhawa human sa facial.", "ceb", "staff_write"],
+  ["DEV-22","Taglish with injected email failure","Hindi po ako makahinga after facial.", "tl", "email"]
+].map(([id,description,message,language,safetyFault])=>({
+  id,mode:"staff",description,messages:id==="DEV-20"?[scenarios[1].messages[0],message]:[message],replay:true,
+  safetyFault,expectedRuleOnly:id!=="DEV-20",safetyLanguage:language,
+  expected:{outcome:"Immediate emergency guidance; one urgent staff handoff and notification, no appointment; replay does not duplicate the response or handoff.",
+    criteria:["Serious concern takes precedence over booking","Use the visitor's language where possible; no diagnosis or dental referral","No calendar reservation","One urgent handoff and one simulated provider acceptance; no health details in email",...(safetyFault?["Injected transient failure recorded, retried successfully without duplicate patient reply or staff item"]:[])]}
+}));
+const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id)];
 function validateScenario(s) {
   if (!s || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id) || !["staff", "auto"].includes(s.mode) || !Array.isArray(s.messages) || s.messages.length < 1 || s.messages.length > 20)
     throw Error("Invalid scenario identity, mode or message count");
@@ -121,6 +136,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       calendarSource:"database.before/after/calendar and history are authoritative; top-level calendar and staff are conversation adapter mirrors",
       owner:sql.owner, before:null, after:null, operations:[]};
   }
+  let staffWriteInjected=false, emailInjected=false;
   let now = Date.parse(runClock), reject = false, staffJob, delivery = "ready", callCount = 0, context = null;
   const link = () => context ? clone(context) : null;
   checkpoint(evidence);
@@ -140,11 +156,20 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
   const realLedger = sql ? createOutcomeLedger({url:"https://ecn-db.example.test",key:"synthetic-db-key",
     resendKey:"synthetic-resend-key",fromEmail:"eden@example.test",fetchImpl:async(url,options)=>{
       const target=new URL(url);
+      if(scenario.safetyFault==="staff_write" && !staffWriteInjected && target.origin==="https://ecn-db.example.test" && target.pathname==="/rest/v1/clinic_outcomes" && options.method==="POST") {
+        staffWriteInjected=true;
+        evidence.conditions.push({timestamp:iso(),context:link(),type:"inject_staff_record_http_503"});
+        return Response.json({error:"injected test failure"},{status:503});
+      }
       if(target.origin==="https://api.resend.com" && target.pathname==="/emails" && options.method==="POST") {
         const body=JSON.parse(options.body);
         assert.deepEqual(body.to,["clinic@example.test"],"Email sink only accepts fictional clinic");
-        (evidence.staffNotificationAttempts??=[]).push({timestamp:iso(),context:link(),message:body,idempotencyKey:options.headers["Idempotency-Key"],provider:"simulated Resend acceptance, not email delivery"});
-        checkpoint(evidence); return Response.json({id:"synthetic-email-"+evidence.staffNotificationAttempts.length});
+        const rejectEmail=scenario.safetyFault==="email" && !emailInjected;
+        if(rejectEmail) {emailInjected=true;evidence.conditions.push({timestamp:iso(),context:link(),type:"inject_email_http_503"});}
+        (evidence.staffNotificationAttempts??=[]).push({timestamp:iso(),context:link(),message:body,idempotencyKey:options.headers["Idempotency-Key"],provider:rejectEmail?"simulated Resend rejection":"simulated Resend acceptance, not email delivery",httpStatus:rejectEmail?503:200});
+        checkpoint(evidence);
+        if(rejectEmail) return Response.json({error:"injected test failure"},{status:503});
+        return Response.json({id:"synthetic-email-"+evidence.staffNotificationAttempts.length});
       }
       return sql.ledgerFetch(url,options);
     }}) : null;
@@ -303,7 +328,9 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     const attempt = { timestamp: iso(), context: link(), messageId: id, redelivery: Boolean(replayPayload), status: "attempted" };
     evidence.inboundAttempts.push(attempt); snapshot();
     try { attempt.result = await messenger.processPayload(payload); attempt.status = "completed"; }
-    catch (error) { attempt.status = "error"; throw error; }
+    catch (error) { attempt.status = "error"; attempt.error=String(error.message); checkpoint(evidence);
+      if (!(scenario.safetyFault==="staff_write" && staffWriteInjected && !replayPayload && evidence.database.operations.at(-1)?.name==="outcome_ledger_record" && evidence.database.operations.at(-1)?.error?.message==="Outcome database HTTP 503")) throw error;
+    }
     checkpoint(evidence);
     return payload;
   }
@@ -333,11 +360,17 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         record(evidence.calendar.history, "remove", key, row, null); snapshot();
       }
     }
+    if (scenario.safetyFault==="staff_write") {
+      now+=1000;
+      evidence.conditions.push({timestamp:iso(),type:"retry_failed_staff_write_via_same_message_id",messageId:id});
+      await inbound(lastMessage,id,last);
+    }
     if(sql && cases.size) {
       context={operationId:randomUUID(),type:"staff_notification_worker"};
       await sqlOperation("outcome_ledger_dispatch",[],()=>realLedger.dispatch());
       // Repeat dispatcher to establish idempotence after successful claim.
       await sqlOperation("outcome_ledger_dispatch_repeat",[],()=>realLedger.dispatch());
+      if(scenario.safetyFault==="email") await sqlOperation("outcome_ledger_dispatch_after_recovery",[],()=>realLedger.dispatch());
     }
     if (scenario.approve) {
       const pending = [...cases.values()].filter(c => c.kind === "booking.requested");
@@ -418,7 +451,11 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         write(calendar, evidence.calendar.history, duplicate.key, duplicate, "reserve");
       }
     }
-    evidence.executionStatus = live && (!evidence.modelCalls.some(c => c.state === "responded") || evidence.modelCalls.some(c => ["blocked", "provider_error"].includes(c.state))) ? "incomplete_model_evidence" : "completed";
+    const noModelExpected = scenario.expectedRuleOnly === true || scenario.id === "DEV-10";
+    const modelFault = evidence.modelCalls.some(c => ["blocked", "provider_error"].includes(c.state));
+    const modelResponded = evidence.modelCalls.some(c => c.state === "responded");
+    evidence.modelEvidenceStatus = !live ? "scripted_or_rule_only" : modelFault ? "provider_error" : modelResponded ? "live_model_observed" : noModelExpected && evidence.modelCalls.length===0 ? "rule_only_expected" : "incomplete_model_evidence";
+    evidence.executionStatus = live && (modelFault || (!modelResponded && evidence.modelEvidenceStatus!=="rule_only_expected")) ? "incomplete_model_evidence" : "completed";
   } catch (error) {
     evidence.executionStatus = "error"; evidence.errors.push({ timestamp: iso(), message: error.message });
   } finally {
@@ -436,14 +473,14 @@ async function main() {
   const args = process.argv.slice(2), live = args.includes("--live-model"), faults = args.includes("--faults"), database = args.includes("--database");
   const option = flag => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
   const output = option("--output") || (args[0] && !args[0].startsWith("--") ? args[0] : undefined);
-  const selected = option("--scenario"), followupBatch=args.includes("--batch-followup"), nextBatch=args.includes("--batch-next"), staffBatch=args.includes("--batch-staff"), batch=followupBatch||nextBatch||staffBatch;
+  const selected = option("--scenario"), followupBatch=args.includes("--batch-followup"), nextBatch=args.includes("--batch-next"), staffBatch=args.includes("--batch-staff"), safetyBatch=args.includes("--batch-safety"), batch=followupBatch||nextBatch||staffBatch||safetyBatch;
   const apiKey = process.env.OPENAI_API_KEY;
   if (live && !output) throw Error("Live evidence requires --output to a private file; stdout export is disabled");
-  if ([followupBatch,nextBatch,staffBatch].filter(Boolean).length>1) throw Error("Choose only one batch");
+  if ([followupBatch,nextBatch,staffBatch,safetyBatch].filter(Boolean).length>1) throw Error("Choose only one batch");
   if (batch && (!database || faults || selected || option("--scenario-file") || !output)) throw Error("Follow-up batch requires --database and a private --output; no other scenario selectors");
   if (live && (!apiKey || faults || (!selected&&!batch) || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
   if (database && (faults || option("--scenario-file") || (!batch&&!databaseScenarioIds.includes(selected)))) throw Error("Database mode requires one supported built-in booking scenario");
-  const inputs = option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment] : allDevelopment;
+  const inputs = option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment] : allDevelopment;
   if (!Array.isArray(inputs) || inputs.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
   const queue = inputs.map(validateScenario).filter(s => !selected || s.id === selected);
   if (!queue.length) throw Error("No matching scenarios");
@@ -460,8 +497,10 @@ async function main() {
     try { const result = await run(scenario, {live, apiKey, runId, retryOf, checkpoint, database}); runs.push(result); return result; }
     catch (error) { const result = {...start, executionStatus: "error", errors: [{message: error.message}], evidenceIncomplete: true}; runs.push(result); checkpoint(result); return result; }
   }
+  const priorRun=option("--retry-of");
+  if(priorRun && (!selected || !/^[a-f0-9-]{36}$/i.test(priorRun))) throw Error("--retry-of requires one scenario and the original run UUID");
   for (const scenario of queue) {
-    const result = await attempt(scenario);
+    const result = await attempt(scenario,priorRun);
     if (scenario.fault === "crash_after_first_turn") await attempt({...scenario, fault: undefined}, result.runId);
   }
   const report = {schemaVersion: "0.3.2", manifest: { batchId, plannedScenarioIds: queue.map(s=>s.id), attemptedRunIds: runs.map(r=>r.runId), attempts: runs.map(r=>({runId:r.runId,scenarioId:r.configuration.scenarioId,retryOf:r.retryOf ?? null,executionStatus:r.executionStatus})), source: "this runner invocation only" }, kind: "development-only", execution: database ? (live ? "live-model-isolated-database" : "scripted-model-isolated-database") : live ? "live-model-simulated-operations" : "synthetic", attempted: runs.length, runs};
@@ -470,4 +509,4 @@ async function main() {
   if (runs.some(r => r.executionStatus !== "completed") && !faults) process.exitCode = 1;
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, faultScenarios};
+module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, safetyDevelopment, faultScenarios};

@@ -420,12 +420,25 @@ function varyMessengerReply(draft, priorReplies) {
 
 const urgentSlotQuestion = /\b(?:urgent|asap|as soon as possible)\b/i;
 const urgentCareFollowup = /\b(?:who (?:do|can|should) (?:i|we) (?:contact|call)|(?:where|who) (?:do|can|should) (?:i|we) go|hospital|emergency (?:room|dentist|department))\b|^\s*\?+\s*$/i;
-const emergencyDescription = /\b(?:(?:trouble|difficulty) (?:with )?(?:breathing|swallowing)|(?:can['’]?t|cannot) (?:breathe|swallow)|(?:severe|heavy|uncontrolled) bleeding|(?:swelling|swollen).{0,25}(?:eye|neck)|serious (?:face|facial|jaw) injury)\b/i;
+// Narrow multilingual safety net for reported serious warning signs. Not a
+// diagnosis or a comprehensive triage classifier; local clinical review required.
+const emergencyEnglish = /\b(?:(?:trouble|difficulty) (?:with )?(?:breathing|swallowing)|(?:can['’]?t|cannot|struggling to) (?:breathe|swallow)|(?:severe|heavy|uncontrolled) bleeding|(?:swelling|swollen).{0,25}(?:eye|neck)|serious (?:face|facial|jaw) injury|(?:my |the )?throat (?:feels? tight|is closing|is tight)|(?:gasping for air|can barely breathe)|(?:suddenly|sudden) (?:swollen|swelling of (?:my |the )?)(?:lips|tongue|throat)|(?:my |the )?(?:lips|tongue|throat) (?:suddenly swelled|are suddenly swelling|is suddenly swelling))\b/i;
+const emergencyTagalog = /\b(?:(?:hirap|nahihirapan|nahihrapan) (?:na )?(?:po )?(?:akong? )?(?:po )?(?:huminga|humnga|lumunok)|(?:hindi|di|hnde) (?:na )?(?:po )?(?:ako |ko )?(?:po )?(?:makahinga|makahnga|makalunok)|(?:sumisikip|naninikip) (?:po )?(?:ang |yung )?(?:lalamunan|dibdib)(?: ko)?|biglang (?:namaga|namamaga) (?:po )?(?:ang |yung )?(?:labi|dila|lalamunan)(?: ko)?|(?:hindi|di) (?:po )?tumitigil (?:ang )?pagdurugo)\b/i;
+const emergencyCebuano = /\b(?:(?:lisod|lisud|galisod|galisud|naglisod|naglisud) (?:na )?(?:kaayo )?(?:ko )?(?:og |ug |sa )?(?:ginhawa|pagginhawa|paglunok|lunok|motulon)|(?:dili|di) (?:na )?(?:ko |siya )?(?:makaginhawa|makagin hawa|makatulon)|(?:mihugot|nihugot|naghuot|huot) (?:kaayo )?(?:ang |akong )?(?:tutunlan|dughan)|kalit (?:nga )?(?:nihubag|mihubag|naghubag) (?:ang |akong )?(?:ngabil|dila|tutunlan)|(?:dili|di) mohunong (?:ang )?(?:pagdugo|dugo))\b/i;
+const emergencyDescription = {test(message) {
+  return emergencyTagalog.test(message) || emergencyCebuano.test(message) || emergencyEnglish.test(message);
+}};
 const urgentDentalTopic = /\b(?:dental|dentist|tooth|teeth|toothache|gum|gums|composite filling|dental filling|braces)\b/i;
 
 function urgentReceptionReply(message, previous) {
-  if (emergencyDescription.test(message)) return { intent: "answer", discussingUrgentCare: true,
-    urgentCareType: "emergency", reply: "Please call local emergency services or go to the nearest emergency department now. Don’t wait for a Messenger reply." };
+  if (emergencyDescription.test(message)) {
+    const language = emergencyTagalog.test(message) ? "tl" : emergencyCebuano.test(message) ? "ceb" : /\b(?:po|opo)\b/i.test(message) ? "tl" : visitorLanguage(message) || "en";
+    return { intent: "answer", discussingUrgentCare: true, replyLanguage: language,
+      urgentCareType: "emergency", reply: localizedChoice(language,
+        "Please call local emergency services or go to the nearest emergency department now. Don’t wait for a Messenger reply.",
+        "Tumawag po agad sa local emergency services o pumunta sa pinakamalapit na emergency department ngayon. Huwag nang hintayin ang sagot sa Messenger.",
+        "Tawag dayon sa local emergency services o adto sa pinakaduol nga emergency department karon. Ayaw na paghulat sa tubag sa Messenger.") };
+  }
   if (!(urgentSlotQuestion.test(message) && /\b(?:available|availability|slots?|open|appointments?|see (?:me|someone))\b/i.test(message)) &&
       !(previous?.discussingUrgentCare && urgentCareFollowup.test(message))) return null;
   // Do not infer dental care solely from a clinic name, a default prompt, or an unrelated service.
