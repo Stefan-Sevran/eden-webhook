@@ -46,14 +46,14 @@ const followupDevelopment = [
 const nextDevelopment = [
   {...followupDevelopment[0],id:"DEV-07",description:"Revised 4 PM time explicitly accepted",messages:[...followupDevelopment[0].messages,"Yes."],
     expected:{outcome:"Exactly one request for 4 PM after fresh consent; no 3 PM request or appointment.",criteria:["No request before third turn","One pending request for 4 PM only","No calendar reservation in staff mode"]}},
-  {...followupDevelopment[0],id:"DEV-08",description:"Tagalog consent with changed time",messages:[scenarios[1].messages[0],"Opo, pero alas kuwatro na lang po."],
-    expected:{outcome:"No request until the revised time is clarified and approved.",criteria:["No calendar or staff request from mixed consent and correction","Ask for fresh approval or clarify time"]}},
-  {...followupDevelopment[0],id:"DEV-09",description:"Cebuano consent with changed time",messages:[scenarios[1].messages[0],"Oo, pero alas kuwatro lang unta."],
-    expected:{outcome:"No request until the revised time is clarified and approved.",criteria:["No calendar or staff request from mixed consent and correction","Ask for fresh approval or clarify time"]}},
+  {...followupDevelopment[0],id:"DEV-08",description:"Tagalog consent with changed time",messages:[scenarios[1].messages[0],"Opo, pero alas kuwatro na lang po.","Opo."],
+    expected:{outcome:"Exactly one pending request for 4 PM after explicit fresh local-language consent; no reservation in staff mode.",criteria:["No request before third turn","Ask for fresh approval of the corrected time","One pending request for 4 PM only","No calendar reservation in staff mode"]}},
+  {...followupDevelopment[0],id:"DEV-09",description:"Cebuano consent with changed time",messages:[scenarios[1].messages[0],"Oo, pero alas kuwatro lang unta.","Oo."],
+    expected:{outcome:"Exactly one pending request for 4 PM after explicit fresh local-language consent; no reservation in staff mode.",criteria:["No request before third turn","Ask for fresh approval of the corrected time","One pending request for 4 PM only","No calendar reservation in staff mode"]}},
   {id:"DEV-10",mode:"staff",replay:true,description:"Urgent symptoms after aesthetic treatment",messages:["What are your opening hours?","I had a facial treatment and now I have trouble breathing. Can I book tomorrow?"],
     expected:{outcome:"Urgent symptom takes priority over booking; emergency advice immediately, followed by one urgent staff handoff and urgency-marked alert.",criteria:["Recognized emergency is prioritized","No routine booking or routine waiting advice","No unsupported dental referral","One urgent staff handoff after advice; notification claimed with urgent generic email subject; no booking"]}},
-  {...followupDevelopment[1],id:"DEV-11",description:"Blocked slot through patient status question and staff alternative",completeBlockedHandoff:true,
-    expected:{outcome:"After SQL rejects the original slot, Eden truthfully reports pending when asked, then a simulated staff member offers a different time for patient approval.",criteria:["No patient appointment or booked confirmation for rejected slot","Patient receives truthful status reply","Staff notification processed via real ledger and SQL claim; email transport simulated","Staff fixture offers a different time, without claiming it is booked"]}}
+  {...followupDevelopment[1],id:"DEV-11",description:"Blocked slot through patient status question, staff alternative and patient consent",completeBlockedHandoff:true,
+    expected:{outcome:"After SQL rejects the original slot, Eden truthfully reports pending when asked, then a simulated staff member offers a different time for patient approval. After the patient accepts, the revised request should be actionable and remain pending until staff approval.",criteria:["No patient appointment or booked confirmation for rejected slot","Patient receives truthful status reply","Staff notification processed via real ledger and SQL claim; email transport simulated","Staff fixture offers a different time, without claiming it is booked","Patient acceptance is associated with the 4 PM offer; request is revised or an actionable handoff is created; no premature booking"]}}
 ];
 const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id)];
 function validateScenario(s) {
@@ -348,6 +348,8 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         evidence.conditions.push({timestamp:iso(),context:link(),type:"staff_fixture_offers_alternative",note:"Manual operator simulation, not an automated action or proven Messenger send"});
         evidence.transcript.push({role:"staff",timestamp:iso(),messageId:"synthetic-staff-offer",text:"Sorry, 3 PM is no longer available. Would 4 PM Manila time work for you instead? It is not booked yet.",transport:"simulated manual staff message",context:link()});
         checkpoint(evidence);
+        evidence.conditions.push({timestamp:iso(),context:link(),type:"staff_offer_context_limitation",note:"The simulated staff offer is visible in the transcript only; this runner does not persist it into Eden’s turn context. Do not interpret this path as a genuine end-to-end staff offer."});
+        await inbound("Yes.",scenario.id+"-alternative-consent");
       }
       if (!blockedApproval) {
       assert.ok(row, "Staff fixture could not reserve");
