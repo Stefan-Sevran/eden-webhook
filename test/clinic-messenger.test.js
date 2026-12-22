@@ -4890,3 +4890,21 @@ test("unverified deposit and refund policy is not invented by the model",async()
   await m.processPayload(payload("approved-deposit","Do you require a deposit?",timestamp+100));
   assert.equal(f.sends.at(-1).message.text,"A ₱200 deposit is required.");
 });
+
+test("cancellation status is read-only and reflects the original scoped appointment",async()=>{
+  const f=fixture();
+  f.route.status="connected"; f.route.location.timezone="Asia/Manila";
+  f.route.location.messenger_facts={services:"Skin consultation",bookingMode:"requests"};
+  const booking={event_key:"original-cancellation-status",account_id:accountId,location_id:locationId,kind:"booking.requested",
+    details:{pageId,senderId:sender,service:"Skin consultation",requestedTime:"Monday, November 9 at 3 PM"},
+    staffAction:{action:"booked",appointment_at:"2099-12-28T07:00:00Z"}};
+  f.cases.set(booking.event_key,booking);
+  const m=f.make({pages:new Map([[pageId,{...page,selfService:true}]])});
+  await m.processPayload(payload("cancel-status-booked","Am I cancelled now?",timestamp));
+  assert.match(f.sends.at(-1).message.text,/still booked/);
+  booking.staffAction={action:"handled",recorded_action:"cancelled"};
+  await m.processPayload(payload("cancel-status-actual","Has my appointment been cancelled?",timestamp+100));
+  assert.match(f.sends.at(-1).message.text,/confirmed that your appointment is cancelled/);
+  assert.equal(f.cases.size,1);
+  assert.equal(f.modelInputs.length,0);
+});

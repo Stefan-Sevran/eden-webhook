@@ -2033,9 +2033,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         const approved = savedPolicy(facts,label);
         const hasRelatedFacts = [facts?.bookingRules,facts?.additionalDetails].some(value=>typeof value==="string"&&pattern.test(value));
         if (approved || !hasRelatedFacts) return { ...previous, intent:"answer", replyLanguage:language,
-          reply:approved || localizedChoice(language,"I don’t have a confirmed "+label+" to quote. The clinic can verify that for you.",
-            "Wala akong kumpirmadong policy tungkol dito. Makukumpirma po ito ng clinic.",
-            "Wala koy kumpirmadong policy bahin ani. Makumpirma kini sa clinic.") };
+          reply:approved || localizedChoice(language,"I don’t have a confirmed "+label+" to quote. Please ask for a staff reply here in Messenger, or contact reception.",
+            "Wala akong kumpirmadong policy tungkol dito. Puwede po kayong humiling ng sagot mula sa staff dito sa Messenger.",
+            "Wala koy kumpirmadong policy bahin ani. Pwede kang mangayo og tubag sa staff dinhi sa Messenger.") + clinicCallOption(facts,language) };
       }
     }
     const lastSentence = message.split(/(?<=[.!?])\s+/).at(-1);
@@ -3438,6 +3438,34 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
   async function patientCancellation(route, pageId, senderId, text, received, previous) {
     const language = visitorLanguage(text) || previous?.replyLanguage || "en";
     const which = (en, tl, ceb) => localizedChoice(language, en, tl, ceb);
+    // Status questions are read-only. Resolve the actual booking, not the
+    // cancellation handoff row (which is intentionally never a calendar action).
+    const cancellationStatus = /^(?:am i|are we|is (?:my |our |the )?(?:appointment|booking|visit|request)|has (?:my |our |the )?(?:appointment|booking|visit|request) been|(?:did|have) (?:you|they|the clinic)) (?:cancelled|canceled|cancel)(?: (?:now|yet|already|it|my (?:appointment|booking)))?[.!?\s]*$/i.test(text)
+      || /^(?:cancelled|canceled|na[- ]?cancel|nakansela|kanselado|gi[- ]?cancel) na (?:po )?ba (?:ang )?(?:appointment ko|booking ko|ako|ko|akong appointment|akong booking)[.!?\s]*$/i.test(text);
+    if (cancellationStatus) {
+      const unknown = which("I can’t verify that your appointment has been cancelled. Please check with the clinic team here.",
+        "Hindi ko makumpirma na kanselado na ang appointment mo. Mag-check po muna sa clinic dito.",
+        "Dili nako makumpirma nga na-cancel na ang appointment. Pangutan-a ang clinic dinhi.");
+      let reply = unknown;
+      try {
+        const bookings = await ledger.messengerCancellationBookings(route,pageId,senderId,new Date(received-referenceWindow).toISOString());
+        const target = previous?.targetCaseKey || previous?.lastFollowup?.targetCaseKey;
+        const matching = target ? bookings.filter(b=>b.event_key===target) : bookings;
+        if (matching.length===1) {
+          const booking=matching[0], status=staffActionOf(booking);
+          if (status==="cancelled") reply=which("The clinic has confirmed that your appointment is cancelled.",
+            "Kinumpirma ng clinic na kanselado na ang appointment mo.", "Gikumpirma sa clinic nga na-cancel na ang appointment.");
+          else if (["booked","rescheduled","restored"].includes(status)) reply=which("Your appointment is still booked. I can’t confirm a cancellation until the clinic updates your appointment.",
+            "Naka-book pa rin ang appointment mo. Hindi pa kumpirmado ang cancellation hangga’t hindi ito ina-update ng clinic.",
+            "Naka-book gihapon ang appointment. Dili pa kumpirmado ang cancellation hangtod ma-update kini sa clinic.");
+          else if (!status) reply=which("Your booking request is still pending. I can’t confirm a cancellation until the clinic updates it.",
+            "Pending pa ang booking request mo. Hindi pa kumpirmado ang cancellation hangga’t hindi ito ina-update ng clinic.",
+            "Pending pa ang booking request. Dili pa kumpirmado ang cancellation hangtod ma-update kini sa clinic.");
+        }
+      } catch { logger.warn("Clinic Messenger cancellation status lookup unavailable"); }
+      return {intent:"answer",replyLanguage:language,reply,
+        ...(previous?.targetCaseKey && {targetCaseKey:previous.targetCaseKey})};
+    }
     const localizedCancel = /^(?:paki[- ]?(?:cancel|kansela|kanselahin)(?: po)? (?:ang )?(?:appointment|booking|request) ko|(?:kanselahin|i[- ]?cancel) (?:po )?(?:ang )?(?:appointment|booking|request) ko|i[- ]?cancel palihog (?:ang )?akong (?:appointment|booking|request)|palihog (?:i[- ]?cancel|kanselahon) (?:ang )?akong (?:appointment|booking|request))[.!\s]*$/i.exec(text);
     const command = localizedCancel || /^(?:(?:oh|ah|hi|hey|sorry|actually)[!,.…\s]+)*(?:(?:please|kindly)\s+|(?:(?:i|we)\s+(?:(?:really\s+)?(?:need|want|have|would like) to|must|gotta)|(?:i|we)[’']d like to)\s+|(?:can|could|would) you\s+(?:please\s+)?)?cancel(?:l?ing)?\b[\s,:-]*/i.exec(text);
     const conditional = /\b(?:if|unless|instead of|not sure|might|or reschedule|don[’']t cancel|do not cancel|kung|basta|huwag|ayaw)\b/i.test(text);

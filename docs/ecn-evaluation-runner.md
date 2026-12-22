@@ -124,3 +124,12 @@ For genuine staging Messenger tests, confirm that the page and workspace are ded
     node scripts/ecn-evaluation-runner.cjs --live-model --database --batch-conversation --output "$evidence_dir/ECN_conversation_live_sql.json"
 
 DEV-29 checks split name/service/date/time intake interrupted by a fee question; DEV-30 checks a visit ending after closing and a corrected preference; DEV-31 checks split intake with actual automatic reservation SQL; DEV-32 asks about an unverified deposit policy. The duration check uses explicit clinic duration facts or the scoped automatic booking rule when available. The final SQL reservation remains authoritative. These are exposed development scenarios, not independent reliability evidence. The private live-model run still simulates Messenger delivery and uses isolated PGlite, not the production database.
+
+### Safety and reliability development batch
+
+    evidence_dir=$(mktemp -d)
+    node scripts/ecn-evaluation-runner.cjs --live-model --database --batch-reliability --output "$evidence_dir/ECN_reliability_live_sql.json"
+
+DEV-33–35 cover cancellation requests and status checks without unauthorized calendar writes; DEV-36–39 cover broader warning signs and stale consent after urgent advice; DEV-40 deliberately sets an automatic 90-minute rule and a generic 60-minute clinic fact, verifies production ledger duration lookup and actual SQL reservation length; DEV-41 offers a concrete route to staff for unknown policy. These are development tests; clinical and native-speaker review remain required. DEV-39's offline model classification is scripted, not proof of live semantic detection.
+
+The duration read now exercises the production ledger's scoped table GET using the existing service-role SELECT privilege; the isolated adapter no longer calls the private normalization SQL function directly. No permission changes or deployment are required for this evaluator correction. Actual production database permissions have not been checked remotely. Successful automatic reservations create the calendar row and a linked effective booked Daily Action record atomically. The current reservation SQL intentionally stores notification_state=not_configured (no separate staff email on automatic bookings); the evaluator exposes both records, and does not imply staff were actively notified or saw the UI. Whether to add an opt-in automatic-booking email is a separate product decision. As before, real Messenger/email delivery and production scheduler behavior are not established by this isolated batch.

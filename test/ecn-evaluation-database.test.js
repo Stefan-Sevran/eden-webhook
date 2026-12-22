@@ -292,3 +292,45 @@ test("split conversation intake preserves fields; closing time and actual auto r
     if(scenario.id==="DEV-30") assert.match(r.transcript[1].text,/latest start.*5:00 PM/i);
   }
 });
+
+test("reliability batch checks cancellation state, emergency handoff and non-default duration", async()=>{
+  const {reliabilityDevelopment}=require("../scripts/ecn-evaluation-runner.cjs");
+  for(const scenario of reliabilityDevelopment){
+    const r=await run(scenario,{database:true});
+    assert.equal(r.executionStatus,"completed",JSON.stringify(r.errors));
+    const d=r.database, rows=d.after.outcomes, calendar=d.after.calendar;
+    const id=scenario.id, last=r.transcript.at(-1).text;
+    if(id==="DEV-33"||id==="DEV-34"){
+      const booking=rows.find(x=>x.kind==="booking.requested");
+      const tasks=rows.filter(x=>x.details.messengerRequestAction==="cancel");
+      assert.equal(tasks.length,1);
+      assert.equal(tasks[0].details.relatedRequestKey,booking.event_key);
+      assert.equal(tasks[0].notification_state,"sent");
+      assert.equal(calendar.length,id==="DEV-33"?1:0);
+      if(id==="DEV-33"){
+        assert.equal(calendar[0].cancelled,false);
+        assert.match(last,/still booked.*can’t confirm a cancellation/i);
+      }
+    }else if(["DEV-36","DEV-37","DEV-38","DEV-39"].includes(id)){
+      assert.equal(calendar.length,0);
+      assert.equal(rows.length,1);
+      assert.equal(rows[0].details.urgentSafetyAlert,true);
+      assert.equal(rows[0].notification_state,"sent");
+      assert.match(r.transcript[3].text,/emergency services/);
+    }else if(id==="DEV-40"){
+      assert.equal(calendar.length,1);
+      assert.equal(Date.parse(calendar[0].ends_at)-Date.parse(calendar[0].starts_at),90*60000);
+      assert.equal(new Date(calendar[0].starts_at).getUTCHours(),8);
+      assert.match(r.transcript[1].text,/4:30 PM/);
+      const lookups=d.operations.filter(x=>x.name==="automatic_service_duration");
+      assert.ok(lookups.length>=2);
+      assert.ok(lookups.every(x=>x.result===90&&!x.error));
+      assert.equal(d.after.effectiveStaffStates[0].action,"booked");
+      assert.equal(rows[0].notification_state,"not_configured");
+    }else{
+      assert.equal(rows.length,0);
+      assert.equal(calendar.length,0);
+      if(id==="DEV-41") assert.match(last,/ask for a staff reply here in Messenger/);
+    }
+  }
+});

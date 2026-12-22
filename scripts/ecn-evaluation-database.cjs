@@ -2,7 +2,7 @@
 const {readFileSync} = require("node:fs");
 const {resolve} = require("node:path");
 const {randomUUID, createHash} = require("node:crypto");
-async function createEvaluationDatabase({accountId,locationId,mode}) {
+async function createEvaluationDatabase({accountId,locationId,mode,durationMinutes=60}) {
   const {PGlite} = require("@electric-sql/pglite");
   const {btree_gist} = require("@electric-sql/pglite/contrib/btree_gist");
   const db = new PGlite({extensions:{btree_gist}});
@@ -126,7 +126,7 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
       await db.query("insert into public.clinic_messenger_auto_booking_pilots values ($1)",[locationId]);
       await as("authenticated",async()=>{
         await db.query("select public.workspace_messenger_auto_booking($1,p_select_eden=>true)",[locationId]);
-        await db.query("select public.workspace_messenger_auto_booking($1,'Skin consultation',true,array[0,1,2,3,4,5,6]::smallint[],'10:00','18:00',60,0)",[locationId]);
+        await db.query("select public.workspace_messenger_auto_booking($1,'Skin consultation',true,array[0,1,2,3,4,5,6]::smallint[],'10:00','18:00',$2,0)",[locationId,durationMinutes]);
       });
     }
     // Test-only committed-row audit: same transaction as the underlying change.
@@ -163,6 +163,15 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
       const target = new URL(url), body = JSON.parse(options.body || "{}");
       if (target.origin !== "https://ecn-db.example.test") throw Error("Unexpected database endpoint");
       const method = options.method;
+      if (target.pathname === "/rest/v1/clinic_messenger_auto_booking_rules" && (!method || method === "GET")) {
+        const service = target.searchParams.get("service");
+        if (target.searchParams.get("location_id") !== "eq."+locationId || !service?.startsWith("eq.") ||
+            target.searchParams.get("select") !== "duration_minutes" || target.searchParams.get("limit") !== "1")
+          throw Error("Unexpected duration lookup scope");
+        return Response.json((await as("service_role",()=>db.query(
+          "select duration_minutes from public.clinic_messenger_auto_booking_rules where location_id=$1 and service=$2 limit 1",
+          [locationId,service.slice(3)]))).rows);
+      }
       if (target.pathname === "/rest/v1/clinic_outcomes" && method === "POST" && target.searchParams.get("on_conflict")==="event_key") {
         const result=await as("service_role",()=>db.query(`insert into public.clinic_outcomes
           (event_key,account_id,location_id,clinic_id,kind,channel,status,summary,details,notify_to,notification_state)
@@ -200,7 +209,6 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
       [accountId,locationId,key,event,details,primary,backup])).rows[0].result);
     const available = service=>as("service_role",async()=>(await db.query(
       "select public.messenger_auto_booking_available($1,$2) as result",[locationId,service])).rows[0].result);
-    const duration = service=>as("service_role",async()=>(await db.query("select duration_minutes from public.clinic_messenger_auto_booking_rules where location_id=$1 and service=public.messenger_auto_booking_service($2)",[locationId,service])).rows[0]?.duration_minutes ?? null);
     const finish = (key,event,sent,rejected)=>as("service_role",()=>db.query(
       "select public.finish_messenger_auto_booking_confirmation($1,$2,$3,$4,$5,$6)",
       [accountId,locationId,key,event,sent,Boolean(rejected)]));
@@ -211,7 +219,7 @@ async function createEvaluationDatabase({accountId,locationId,mode}) {
     const updateUrgentTurn=(key,state)=>db.query("update public.clinic_messenger_turns set state=$2,updated_at=now() where event_key=$1",[key,state]);
     const ageUrgentTurns=()=>db.query("update public.clinic_messenger_turns set updated_at=now()-interval '31 seconds' where draft ? 'urgentRecovery'");
     const ageNotificationClaims=()=>db.query("update public.clinic_outcomes set notification_claimed_at=now()-interval '61 seconds' where notification_state='retry'");
-    return {owner,migrations,snapshot,ledgerFetch,save,blockSlot,reserve,available,duration,finish,persistUrgentTurn,updateUrgentTurn,ageUrgentTurns,ageNotificationClaims,close:()=>db.close()};
+    return {owner,migrations,snapshot,ledgerFetch,save,blockSlot,reserve,available,finish,persistUrgentTurn,updateUrgentTurn,ageUrgentTurns,ageNotificationClaims,close:()=>db.close()};
   } catch(error) { await db.close(); throw error; }
 }
 module.exports = {createEvaluationDatabase};
