@@ -1,0 +1,41 @@
+name: ECN live model and isolated database smoke
+on:
+  push:
+    branches:
+      - codex/ecn-evaluation-runner-v01
+    paths:
+      - '.github/workflows/ecn-evaluator-live-db-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live-database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: One bounded built-in development scenario
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "::error::Live model unavailable."
+            exit 1
+          fi
+          umask 077
+          evidence_dir=$(mktemp -d "$RUNNER_TEMP/ecn-live-db.XXXXXXXX")
+          trap 'rm -rf "$evidence_dir"' EXIT
+          result=0
+          node scripts/ecn-evaluation-runner.cjs --live-model --database --scenario DEV-02 --output "$evidence_dir/report.json" || result=$?
+          node - "$evidence_dir/report.json" "$result" <<'NODE'
+          const fs=require("node:fs");
+          const report=JSON.parse(fs.readFileSync(process.argv[2],"utf8"));
+          const a=report.runs[0], d=a.database?.after, models=a.modelCalls??[];
+          const summary={executionStatus:a.executionStatus,modelCalls:models.map(m=>({state:m.state,returnedModel:m.returnedModel,usage:m.usage})),calendarEngine:a.database?.engine,activeReservations:d?.calendar?.filter(c=>!c.cancelled).length??null,effectiveStaffBooked:d?.effectiveStaffStates?.filter(s=>s.action==="booked").length??null,sqlAuditRows:d?.history?.length??null,transport:"simulated",staffDelivery:"simulated",rawEvidenceExported:false};
+          console.log(JSON.stringify(summary));
+          if(Number(process.argv[3])||a.executionStatus!=="completed"||!models.some(m=>m.state==="responded")||summary.activeReservations!==1||summary.effectiveStaffBooked!==1)process.exitCode=1;
+          NODE
