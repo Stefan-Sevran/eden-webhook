@@ -154,3 +154,23 @@ test("a backup time supplied after simulated staff confirmation must not silentl
   assert.equal(r.calendar.history.length,1);
   assert.equal(r.staff.after.length,1);
 });
+
+test("live evidence requires a file rather than stdout, before any provider calls", () => {
+  const {spawnSync} = require("node:child_process");
+  const result = spawnSync(process.execPath, [path.join(__dirname, "../scripts/ecn-evaluation-runner.cjs"), "--live-model", "--scenario", "DEV-02"], {encoding:"utf8", env:{...process.env, OPENAI_API_KEY:"fake-test-key"}});
+  assert.notEqual(result.status,0);
+  assert.equal(result.stdout,"");
+  assert.match(result.stderr,/stdout export is disabled/);
+});
+test("evidence and journal are created with owner-only permissions", () => {
+  const fs = require("node:fs"), os = require("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ecn-private-"));
+  try {
+    const output = path.join(dir,"report.json");
+    execFileSync(process.execPath, [path.join(__dirname, "../scripts/ecn-evaluation-runner.cjs"), "--scenario","DEV-02","--output",output]);
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(output).mode & 0o077,0);
+      assert.equal(fs.statSync(output+".journal.jsonl").mode & 0o077,0);
+    }
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});
