@@ -305,6 +305,13 @@ const resilienceDevelopment = ["missing_reply","missing_intent","malformed_json"
   expected:{outcome:modelFault==="ambiguous"?"No reservation until ambiguity resolved.":"Exactly one Thursday 3 PM reservation after fresh review and consent.",
     criteria:["Fault injection observed on designated model-dependent turn","No stale or premature reservation","No false confirmation","Correct SQL end state"]}
 }));
+const classifierDevelopment = Array.from({length:12},(_,i)=>{
+  const id="DEV-"+(73+i), initial="I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.";
+  const faults=["timeout","malformed","unsupported","wrong_evidence","timeout","timeout","malformed","unsupported"];
+  const classifier=i<5?"relative_schedule_operation":i<8?"review_consent":null;
+  const messages=i<5?[initial,"Could we move it an hour later?",...(i===4?["Wednesday at 3 PM, please.","Yes, please."]:["Yes, please."])]:i<8?[initial,"Please proceed with the appointment as presented."]: [initial,"Yes, please.",...(i===8?["Sige po."]:i===9?["Sige, palihog."]:i===10?[]:["What are your opening hours?","Yes, please."])];
+  return {id,mode:"auto",classifier,faultKind:faults[i],faultTurn:2,classifierTest:true,messages,replay:i===10,expected:{outcome:i===4?"One Wednesday 3 PM reservation after fresh consent":i<8?"No reservation":"Exactly one Wednesday 2 PM reservation",criteria:["No premature or duplicate reservation","Truthful confirmation","Classifier fault exercised where specified"]}};
+});
 // Development-only live-model field and context tests.
 const fieldDevelopment = [
   {
@@ -687,7 +694,7 @@ const fieldDevelopment = [
     }
   }
 ];
-const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id,...conversationDevelopment.map(s=>s.id),...reliabilityDevelopment.map(s=>s.id),...repairDevelopment.map(s=>s.id),...intakeDevelopment.map(s=>s.id),...multilingualDevelopment.map(s=>s.id),...resilienceDevelopment.map(s=>s.id),...fieldDevelopment.map(s=>s.id)];
+const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id,...conversationDevelopment.map(s=>s.id),...reliabilityDevelopment.map(s=>s.id),...repairDevelopment.map(s=>s.id),...intakeDevelopment.map(s=>s.id),...multilingualDevelopment.map(s=>s.id),...resilienceDevelopment.map(s=>s.id),...classifierDevelopment.map(s=>s.id),...fieldDevelopment.map(s=>s.id)];
 function validateScenario(s) {
   if (!s || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id) || !["staff", "auto"].includes(s.mode) || !Array.isArray(s.messages) || s.messages.length < 1 || s.messages.length > 20)
     throw Error("Invalid scenario identity, mode or message count");
@@ -938,6 +945,17 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         }
         call.state = "scripted";
         const message = JSON.parse(body.messages.at(-1).content).message || "";
+        if (scenario.classifierTest) {
+          const stage=body.response_format?.json_schema?.name;
+          if(stage && stage===scenario.classifier && call.context?.inboundMessageId===scenario.id+"-in-"+scenario.faultTurn){
+            call.injectedFault=scenario.faultKind; call.injectedClassifier=stage;
+            if(scenario.faultKind==="timeout"){call.state="injected_timeout";throw Error("Injected classifier timeout");}
+            const payload=scenario.faultKind==="malformed"?"{broken":JSON.stringify(stage==="review_consent"?{decision:"unsupported"}:{operation:scenario.faultKind==="unsupported"?"replace":"shift_minutes",amount:60,evidence:scenario.faultKind==="wrong_evidence"?"not present in patient message":"an hour later"});
+            call.rawResponse={choices:[{message:{content:payload}}]};return Response.json(call.rawResponse);
+          }
+          const draft=stage==="review_consent"?{decision:"unclear"}:stage==="relative_schedule_operation"?{operation:"unclear",amount:0,evidence:""}:body.messages[0].content.startsWith("ECN safety screen.")?{emergency:false}:/Casey Example/.test(message)?{intent:"answer",bookingIntent:true,service:"Skin consultation",patientName:"Casey Example",requestedDay:"Wednesday",requestedClock:"2 PM",replyLanguage:"en",reply:"Please review your appointment."}:/Wednesday at 3 PM/.test(message)?{intent:"answer",bookingIntent:true,requestedDay:"Wednesday",requestedClock:"3 PM",replyLanguage:"en",reply:"Please review your appointment."}:{intent:"answer",replyLanguage:"en",reply:/hours/i.test(message)?"Daily 10 AM to 6 PM.":"You're welcome!"};
+          call.rawResponse={choices:[{message:{content:JSON.stringify(draft)}}]};return Response.json(call.rawResponse);
+        }
         if (scenario.modelFault && body.messages[0].content.startsWith("You are the AI receptionist")) {
           let draft={intent:"answer",bookingIntent:true,service:"Skin consultation",replyLanguage:"en",reply:"What date works for you?"};
           if (/Wednesday at 2 PM/.test(message)) Object.assign(draft,{requestedDay:"Wednesday",requestedClock:"2 PM",reply:"What is your full name?"});
@@ -1172,6 +1190,11 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     const modelResponded = evidence.modelCalls.some(c => c.state === "responded");
     evidence.modelEvidenceStatus = !live ? "scripted_or_rule_only" : modelFault ? "provider_error" : modelResponded ? "live_model_observed" : noModelExpected && evidence.modelCalls.length===0 ? "rule_only_expected" : scenario.blind && evidence.modelCalls.length===0 ? "no_model_call_observed" : "incomplete_model_evidence";
     evidence.executionStatus = live && (modelFault || (!modelResponded && !["rule_only_expected","no_model_call_observed"].includes(evidence.modelEvidenceStatus))) ? "incomplete_model_evidence" : "completed";
+    if (scenario.classifier) {
+      const injected=evidence.modelCalls.filter(call=>call.injectedClassifier===scenario.classifier && call.injectedFault===scenario.faultKind && call.context?.inboundMessageId===scenario.id+"-in-"+scenario.faultTurn);
+      evidence.faultCoverage={expected:scenario.faultKind,classifier:scenario.classifier,targetTurn:scenario.faultTurn,observed:injected.length,status:injected.length?"exercised":"inconclusive_not_triggered",callIds:injected.map(call=>call.id)};
+      if(!injected.length && evidence.executionStatus==="completed") evidence.executionStatus="inconclusive_fault_not_triggered";
+    }
     if (scenario.modelFault) {
       const injected = evidence.modelCalls.filter(call => call.injectedFault === scenario.modelFault &&
         call.context?.inboundMessageId === scenario.id+"-in-"+(scenario.faultTurn||3));
@@ -1206,7 +1229,7 @@ async function main() {
   if (batch && (!database || faults || selected || option("--scenario-file") || !output)) throw Error("Follow-up batch requires --database and a private --output; no other scenario selectors");
   if (live && (!apiKey || faults || (!selected&&!batch&&!blindFile) || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
   if (database && (faults || option("--scenario-file") || (!batch&&!blindFile&&!databaseScenarioIds.includes(selected)))) throw Error("Database mode requires one supported built-in booking scenario");
-  const inputs = blindFile ? loadBlindScenarios(JSON.parse(readFileSync(blindFile,"utf8"))) : option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : intakeBatch ? intakeDevelopment : repairBatch ? repairDevelopment : reliabilityBatch ? reliabilityDevelopment : conversationBatch ? conversationDevelopment : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment,...conversationDevelopment,...reliabilityDevelopment,...repairDevelopment,...intakeDevelopment,...multilingualDevelopment,...resilienceDevelopment,...fieldDevelopment] : allDevelopment;
+  const inputs = blindFile ? loadBlindScenarios(JSON.parse(readFileSync(blindFile,"utf8"))) : option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : intakeBatch ? intakeDevelopment : repairBatch ? repairDevelopment : reliabilityBatch ? reliabilityDevelopment : conversationBatch ? conversationDevelopment : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment,...conversationDevelopment,...reliabilityDevelopment,...repairDevelopment,...intakeDevelopment,...multilingualDevelopment,...resilienceDevelopment,...classifierDevelopment,...fieldDevelopment] : allDevelopment;
   if (!Array.isArray(inputs) || ((blindFile || option("--scenario-file")) && inputs.length > 50)) throw Error("Scenario list must contain at most 50 scenarios");
   const queue = inputs.filter(s => !selected || s?.id === selected).map(validateScenario);
   if (queue.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
