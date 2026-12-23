@@ -2838,12 +2838,51 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if (serviceQuestion) {
         return answer("I don’t have those details to quote here. If the website lists something different, you can share what you saw.");
       }
+      // Recover explicit scheduling evidence even when the model is unavailable.
+      // Never authorize a write from this fallback.
+      if (needsReview && previous?.bookingActive) {
+        const days = [...message.matchAll(dayMention)];
+        const hasClock = clockMention.test(message) || /\b(?:alas|a las)\b/i.test(message);
+        if (days.length || hasClock) {
+          const clean = { ...previous, bookingReviewKey: undefined, autoBookingOffered: false,
+            awaitingTimeChoice: false, requestedTime: "", dayLabel: "", flexibility: "",
+            backupRequestedTime: "", replyLanguage: language };
+          const ambiguous = /\?|\b(?:or|either|except|unless|if|kung|kundi|hindi|dili|not|ayaw|backup|cancel)\b/i.test(message);
+          const date = days.length === 1 && concreteChangeDay(days[0][1], timeZone, received);
+          const tail = date ? message.slice(days[0].index + days[0][0].length) : message;
+          const tokens = tail.replace(/[,.!?;]+/g, " ").trim().split(/\s+/).slice(0, 40);
+          const clocks = [];
+          for (let i = 0; i < tokens.length; i++) {
+            for (let n = 1; n <= Math.min(7, tokens.length - i); n++) {
+              const phrase = tokens.slice(i, i + n).join(" ");
+              const parsed = (timeZone === "Asia/Manila" && readPhilippineClock(phrase)) || readChatClock(phrase);
+              if (parsed?.exact) clocks.push({ i, end: i+n, exact: parsed.exact });
+            }
+          }
+          const maximal = clocks.filter(a => !clocks.some(b => b.i <= a.i && b.end >= a.end && (b.i < a.i || b.end > a.end)));
+          const unique = new Set(maximal.map(a => clockMinutes(a.exact)));
+          if (!ambiguous && date && hasClock && unique.size === 1) {
+            evaluationTrace?.({rule:"incomplete_response_schedule_recovery",decision:"grounded_new_preference"});
+            return finalizeIntake({ ...clean, requestedDay: date, dayAnchor: received,
+              requestedClock: maximal[0].exact }, language);
+          }
+          evaluationTrace?.({rule:"incomplete_response_schedule_recovery",decision:"invalidate_and_clarify"});
+          return { ...clean, intent: "answer", requestedDay: "", requestedClock: "",
+            pendingAction: "correct_booking_date", reply: localizedChoice(language,
+              "What date and exact time would you prefer? I haven't booked anything.",
+              "Anong araw at eksaktong oras po ang gusto ninyo? Wala pa pong na-book.",
+              "Unsang adlaw ug eksaktong oras ang gusto nimo? Wala pa koy gi-book.") };
+        }
+      }
       if (previous?.pendingAction === "review_booking_request" && previous.requestedTime) {
         return { ...answer("I have " + previous.requestedTime + " on your request. Would you like to keep it or change something?"),
           awaitingTimeChoice: true };
       }
       if (previous?.bookingActive) {
-        return answer("Could you tell me what you’d like to add or change for this visit?");
+        return { ...answer(localizedChoice(language,
+          "Could you tell me what you’d like to add or change for this visit?",
+          "Ano po ang gusto ninyong idagdag o baguhin sa appointment?",
+          "Unsay gusto nimong idugang o usbon sa appointment?")), replyLanguage: language };
       }
       if (directBookingRequest.test(message)) {
         return answer("Which service would you like to come in for, and what day and time suit you?");
