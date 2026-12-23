@@ -2569,7 +2569,7 @@ test("Harborlight handles a later time outside the saved hours without losing an
     assert.equal([...f.turns.values()].at(-1).draft.requestedClock, "4 pm");
     assert.match(await say("Backup: 6 PM"), /closed at 6 pm/i);
     assert.match(await say("Can I do cleaning at 3 pm instead?"),
-      /Monday, December 14, 2026 at 3 pm.*(?:Would you like me to|Should I) (?:go ahead and )?book/i);
+      /Monday, December 14, 2026 at 3(?::00)? pm.*(?:Would you like me to|Should I) (?:go ahead and )?book/i);
     assert.equal(reserved, undefined);
     assert.equal(f.cases.size, 0);
     assert.match(await say("Yes"), /You’re booked/);
