@@ -2575,6 +2575,13 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         return {...clean,bookingLifecycle:decision==="conditional"?"conditional":decision==="defer"?"deferred":previous.bookingLifecycle,reply:variants.find(v=>v!==previous.reply)||variants[0]};
       }
     }
+    const reviewingBooking = ["review_booking_request", "resume_booking_review"].includes(previous?.pendingAction);
+    if (needsReview && reviewingBooking && pauseBooking.test(message)) {
+      const pauseLanguage = detectedLanguage || (/\b(?:unya|akong|sako)\b/i.test(message) ? "ceb" : language);
+      return { ...previous, intent: "answer", pendingAction: "resume_booking_review", replyLanguage: pauseLanguage,
+        reply: localizedChoice(pauseLanguage, "No rush. We can pick up here when you’re ready.",
+          "Walang problema. Ituloy natin kapag handa ka na.", "Walay problema. Ipadayon nato kung andam na ka.") };
+    }
     // Interpret relative changes against the stored appointment, never today's clock.
     // This transition cannot submit a reservation; finalizeIntake issues a new review.
     if (needsReview && previous?.bookingActive && !serviceQuestion && !requestsPerson.test(message)) {
@@ -2636,13 +2643,6 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
               "Unsang bag-ong adlaw ug oras ang gusto nimo? Wala pay na-book.")};
         }
       }
-    }
-    const reviewingBooking = ["review_booking_request", "resume_booking_review"].includes(previous?.pendingAction);
-    if (needsReview && reviewingBooking && pauseBooking.test(message)) {
-      const pauseLanguage = detectedLanguage || (/\b(?:unya|akong|sako)\b/i.test(message) ? "ceb" : language);
-      return { ...previous, intent: "answer", pendingAction: "resume_booking_review", replyLanguage: pauseLanguage,
-        reply: localizedChoice(pauseLanguage, "No rush. We can pick up here when you’re ready.",
-          "Walang problema. Ituloy natin kapag handa ka na.", "Walay problema. Ipadayon nato kung andam na ka.") };
     }
     if (needsReview && previous?.pendingAction === "resume_booking_review") {
       const prompt = reviewRequest(previous, previous.patientName, language, timeZone);
