@@ -2916,7 +2916,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       let semanticConsent = false;
       let consentIntent = "unclear";
       let consentClassifierFailed = false;
-      if (reviewMatches && !changesDay && !interpreted && !reviewBackup && !serviceQuestion &&
+      if (reviewMatches && !changesDay && !acknowledgesStaffRequest && !interpreted && !reviewBackup && !serviceQuestion &&
           !previous.awaitingTimeChoice &&
           !/[?]/.test(message) &&
           !clockMention.test(message) && !requestsPerson.test(message) && !emergencyDescription.test(message) &&
