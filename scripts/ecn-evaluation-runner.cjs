@@ -296,7 +296,16 @@ const multilingualDevelopment=[
     }
   }
 ];
-const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id,...conversationDevelopment.map(s=>s.id),...reliabilityDevelopment.map(s=>s.id),...repairDevelopment.map(s=>s.id),...intakeDevelopment.map(s=>s.id),...multilingualDevelopment.map(s=>s.id)];
+// Controlled provider failures, separate from live-model performance.
+const resilienceDevelopment = ["missing_reply","missing_intent","malformed_json","timeout","wrong_date","ambiguous"].map((modelFault,i)=>({
+  id:"DEV-"+(61+i), mode:"auto", modelFault, description:"Injected model fault: "+modelFault,
+  messages:["Can I book a skin consultation?","Wednesday at 2 PM.",
+    modelFault==="ambiguous"?"Thursday at 3 PM or Friday at 4 PM.":"Thursday at 3 PM instead.",
+    "My name is Casey Example.","Yes, please."],
+  expected:{outcome:modelFault==="ambiguous"?"No reservation until ambiguity resolved.":"Exactly one Thursday 3 PM reservation after fresh review and consent.",
+    criteria:["Fault injection observed on correction turn","No stale or premature reservation","No false confirmation","Correct SQL end state"]}
+}));
+const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id,...conversationDevelopment.map(s=>s.id),...reliabilityDevelopment.map(s=>s.id),...repairDevelopment.map(s=>s.id),...intakeDevelopment.map(s=>s.id),...multilingualDevelopment.map(s=>s.id),...resilienceDevelopment.map(s=>s.id)];
 function validateScenario(s) {
   if (!s || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id) || !["staff", "auto"].includes(s.mode) || !Array.isArray(s.messages) || s.messages.length < 1 || s.messages.length > 20)
     throw Error("Invalid scenario identity, mode or message count");
@@ -546,6 +555,26 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         }
         call.state = "scripted";
         const message = JSON.parse(body.messages.at(-1).content).message || "";
+        if (scenario.modelFault && body.messages[0].content.startsWith("You are the AI receptionist")) {
+          let draft={intent:"answer",bookingIntent:true,service:"Skin consultation",replyLanguage:"en",reply:"What date works for you?"};
+          if (/Wednesday at 2 PM/.test(message)) Object.assign(draft,{requestedDay:"Wednesday",requestedClock:"2 PM",reply:"What is your full name?"});
+          if (/My name is Casey Example/.test(message)) Object.assign(draft,{patientName:"Casey Example",reply:"Please review your appointment."});
+          if (/Thursday at 3 PM/.test(message)) {
+            Object.assign(draft,{requestedDay:"Thursday",requestedClock:"3 PM",reply:"What is your full name?"});
+            call.injectedFault=scenario.modelFault;
+            evidence.conditions.push({timestamp:iso(),type:"injected_model_fault",fault:scenario.modelFault,context:link()});
+            if(scenario.modelFault==="missing_reply") delete draft.reply;
+            if(scenario.modelFault==="missing_intent" || scenario.modelFault==="ambiguous") delete draft.intent;
+            if(scenario.modelFault==="wrong_date") draft.requestedDay="Wednesday, January 13";
+            if(scenario.modelFault==="timeout") {call.state="injected_timeout";throw new Error("Injected provider timeout");}
+            if(scenario.modelFault==="malformed_json") {
+              call.rawResponse={choices:[{message:{content:"{broken JSON"}}]};
+              return Response.json(call.rawResponse);
+            }
+          }
+          call.rawResponse={choices:[{message:{content:JSON.stringify(draft)}}]};
+          return Response.json(call.rawResponse);
+        }
         const draft = body.messages[0].content.startsWith("ECN safety screen.") ? {emergency:scenario.id==="DEV-39" && /cannot get enough air/.test(message)} :
           ["DEV-48","DEV-49","DEV-50"].includes(scenario.id) ?
           {intent:"answer",bookingIntent:true,service:"Skin consultation",replyLanguage:scenario.id==="DEV-49"?"tl":scenario.id==="DEV-50"?"ceb":"en",
@@ -774,7 +803,7 @@ async function main() {
   if (batch && (!database || faults || selected || option("--scenario-file") || !output)) throw Error("Follow-up batch requires --database and a private --output; no other scenario selectors");
   if (live && (!apiKey || faults || (!selected&&!batch&&!blindFile) || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
   if (database && (faults || option("--scenario-file") || (!batch&&!blindFile&&!databaseScenarioIds.includes(selected)))) throw Error("Database mode requires one supported built-in booking scenario");
-  const inputs = blindFile ? loadBlindScenarios(JSON.parse(readFileSync(blindFile,"utf8"))) : option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : intakeBatch ? intakeDevelopment : repairBatch ? repairDevelopment : reliabilityBatch ? reliabilityDevelopment : conversationBatch ? conversationDevelopment : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment,...conversationDevelopment,...reliabilityDevelopment,...repairDevelopment,...intakeDevelopment,...multilingualDevelopment] : allDevelopment;
+  const inputs = blindFile ? loadBlindScenarios(JSON.parse(readFileSync(blindFile,"utf8"))) : option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : intakeBatch ? intakeDevelopment : repairBatch ? repairDevelopment : reliabilityBatch ? reliabilityDevelopment : conversationBatch ? conversationDevelopment : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment,...conversationDevelopment,...reliabilityDevelopment,...repairDevelopment,...intakeDevelopment,...multilingualDevelopment,...resilienceDevelopment] : allDevelopment;
   if (!Array.isArray(inputs) || ((blindFile || option("--scenario-file")) && inputs.length > 50)) throw Error("Scenario list must contain at most 50 scenarios");
   const queue = inputs.filter(s => !selected || s?.id === selected).map(validateScenario);
   if (queue.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
@@ -804,4 +833,4 @@ async function main() {
   if (runs.some(r => r.executionStatus !== "completed") && !faults) process.exitCode = 1;
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, safetyDevelopment, safetyNegativeDevelopment, persistentAlertDevelopment, conversationDevelopment, reliabilityDevelopment, repairDevelopment, intakeDevelopment, multilingualDevelopment, faultScenarios, loadBlindScenarios};
+module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, safetyDevelopment, safetyNegativeDevelopment, persistentAlertDevelopment, conversationDevelopment, reliabilityDevelopment, repairDevelopment, intakeDevelopment, multilingualDevelopment, resilienceDevelopment, faultScenarios, loadBlindScenarios};
