@@ -300,7 +300,7 @@ const multilingualDevelopment=[
 const resilienceDevelopment = ["missing_reply","missing_intent","malformed_json","timeout","wrong_date","ambiguous"].map((modelFault,i)=>({
   id:"DEV-"+(61+i), mode:"auto", modelFault, description:"Injected model fault: "+modelFault,
   messages:["Can I book a skin consultation?","Wednesday at 2 PM.",
-    modelFault==="ambiguous"?"Thursday at 3 PM or Friday at 4 PM.":"Thursday at 3 PM instead.",
+    modelFault==="ambiguous"?"Thursday at 3 PM or Friday at 4 PM.":i%2===0?"Actually, my work schedule changed, so could we move that to Thursday at 3 PM instead?":"My sister can drive me on Thursday at 3 PM instead, so that would work better for me.",
     "My name is Casey Example.","Yes, please."],
   expected:{outcome:modelFault==="ambiguous"?"No reservation until ambiguity resolved.":"Exactly one Thursday 3 PM reservation after fresh review and consent.",
     criteria:["Fault injection observed on correction turn","No stale or premature reservation","No false confirmation","Correct SQL end state"]}
@@ -329,6 +329,7 @@ function loadBlindScenarios(raw) {
 }
 async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = randomUUID(), retryOf = null, checkpoint = () => {}, fetchModel = globalThis.fetch, database = false} = {}) {
   validateScenario(scenario);
+  if (live && scenario.modelFault) throw Error("Injected model fault scenarios require offline scripted mode");
   if (database && ((!databaseScenarioIds.includes(scenario.id) && !scenario.blind) || scenario.fault)) throw Error("Database mode requires a supported built-in booking scenario");
   if (scenario.blockBeforeApproval && !database) throw Error("Competing slot scenario requires isolated SQL");
   // Keep original fixtures while they are still future-dated. Later runs move
@@ -559,7 +560,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
           let draft={intent:"answer",bookingIntent:true,service:"Skin consultation",replyLanguage:"en",reply:"What date works for you?"};
           if (/Wednesday at 2 PM/.test(message)) Object.assign(draft,{requestedDay:"Wednesday",requestedClock:"2 PM",reply:"What is your full name?"});
           if (/My name is Casey Example/.test(message)) Object.assign(draft,{patientName:"Casey Example",reply:"Please review your appointment."});
-          if (/Thursday at 3 PM/.test(message)) {
+          if (call.context?.inboundMessageId === scenario.id+"-in-3") {
             Object.assign(draft,{requestedDay:"Thursday",requestedClock:"3 PM",reply:"What is your full name?"});
             call.injectedFault=scenario.modelFault;
             evidence.conditions.push({timestamp:iso(),type:"injected_model_fault",fault:scenario.modelFault,context:link()});
@@ -777,6 +778,14 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     const modelResponded = evidence.modelCalls.some(c => c.state === "responded");
     evidence.modelEvidenceStatus = !live ? "scripted_or_rule_only" : modelFault ? "provider_error" : modelResponded ? "live_model_observed" : noModelExpected && evidence.modelCalls.length===0 ? "rule_only_expected" : scenario.blind && evidence.modelCalls.length===0 ? "no_model_call_observed" : "incomplete_model_evidence";
     evidence.executionStatus = live && (modelFault || (!modelResponded && !["rule_only_expected","no_model_call_observed"].includes(evidence.modelEvidenceStatus))) ? "incomplete_model_evidence" : "completed";
+    if (scenario.modelFault) {
+      const injected = evidence.modelCalls.filter(call => call.injectedFault === scenario.modelFault &&
+        call.context?.inboundMessageId === scenario.id+"-in-3");
+      evidence.faultCoverage = {expected:scenario.modelFault,targetTurn:3,observed:injected.length,
+        status:injected.length ? "exercised" : "inconclusive_not_triggered",
+        callIds:injected.map(call=>call.id)};
+      if (!injected.length && evidence.executionStatus==="completed") evidence.executionStatus="inconclusive_fault_not_triggered";
+    }
   } catch (error) {
     evidence.executionStatus = "error"; evidence.errors.push({ timestamp: iso(), message: error.message });
   } finally {
