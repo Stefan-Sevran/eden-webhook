@@ -916,7 +916,12 @@ function bookingPreference(draft, text, previous, timeZone, received, collecting
   const singleDay = days.length === 1 && !dateAlternatives ? days[0][1] : "";
   const uniqueDay = explicitBooking || /\bday\s+after\s+tomorrow$/i.test(singleDay) ? singleDay : "";
   const correctedDay = collecting && dateCorrection(text)?.requestedDay;
-  let requestedDay = shortReply.requestedDay || correctedDay || uniqueDay ||
+  // A single explicitly quoted calendar day in an active intake takes
+  // precedence over stale state and clock-only interpretations.
+  const intakeDay = collecting && previous?.bookingActive && singleDay &&
+    !text.includes("?") && !/\b(?:kung|kundi|hindi|dili|ayaw|unless|backup|cancel)\b/i.test(text)
+    ? singleDay : "";
+  let requestedDay = intakeDay || shortReply.requestedDay || correctedDay || uniqueDay ||
     quotedPreference(draft.requestedDay, text, undefined, dayPreference);
   let dayAnchor = requestedDay && requestedDay.toLowerCase() !== previous?.requestedDay?.toLowerCase() ? received : previous?.dayAnchor ?? received;
   if (!requestedDay && (!explicitBooking || !days.length)) {
@@ -963,6 +968,14 @@ function bookingPreference(draft, text, previous, timeZone, received, collecting
         dayAnchor = received;
       }
     }
+  }
+  // Never retain a clock-only update on a different, unresolved day.
+  if (collecting && previous?.bookingActive && days.length &&
+      days.some(([, quote]) => concreteChangeDay(quote, timeZone, received) !==
+        concreteChangeDay(requestedDay, timeZone, dayAnchor))) {
+    requestedDay = "";
+    requestedClock = "";
+    dayAnchor = received;
   }
   const dayLabel = calendarDay(requestedDay, timeZone, dayAnchor);
   const requestedTime = [dayLabel, requestedClock].filter(Boolean).join(" at ");
