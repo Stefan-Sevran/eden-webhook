@@ -2029,7 +2029,14 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       (!directBookingRequest.test(message) &&
         (asksPrice.test(message) || (asksServiceDetails.test(message) && !clockMention.test(message))));
     if (needsReview && serviceQuestion && !requestsPerson.test(message)) {
-      const priceReply = savedPriceReply(message, facts);
+      // Resolve an unqualified price question against the active service, not an old quote.
+      const contextualPrice = previous?.service && /^(?:how much(?: is (?:it|that|this))?|what(?:['’]s| is) (?:the )?(?:current )?(?:price|cost|fee)(?: (?:now|for (?:it|that)))?|(?:magkano|pila)(?: po| ba| ito| ni| na)?)[?.!\\s]*$/i.test(message);
+      const priceReply = savedPriceReply(message, facts) || (contextualPrice
+        ? savedPriceReply("How much for " + previous.service + "?", facts) || localizedChoice(language,
+          "The clinic would need to confirm the current price for that service.",
+          "Kailangan po ng clinic na kumpirmahin ang kasalukuyang presyo.",
+          "Kinahanglan kumpirmahon sa clinic ang kasamtangang presyo.")
+        : "");
       if (priceReply) return { ...previous, intent: "answer", reply: priceReply, askedServiceDetails: true,
         ...(previous?.pendingAction === "review_booking_request" && { pendingAction: "resume_booking_review" }),
         ...(visitPreference && { ...bookingPreference({}, text, previous, timeZone, received, true, visitPreference), bookingActive: true }) };
