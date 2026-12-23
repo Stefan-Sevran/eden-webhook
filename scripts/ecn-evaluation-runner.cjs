@@ -481,6 +481,24 @@ classifierDevelopment.push(...[
  messages:[classifierDevelopment[5].messages[0],"I need some more time to decide.",message,...tail],
  expected:{outcome:tail.length?"One reservation after fresh review and consent":"No reservation",criteria:["All verified facts preserved","No unsupported claims","No unauthorized actions"]}
 })));
+// Clinic knowledge fixtures; shared-tenant isolation requires a separate database harness.
+classifierDevelopment.push(...[
+ ["Cebu Dental","Dental cleaning","Dental cleaning: ₱500.","Daily 9 AM to 5 PM.","Asia/Manila","auto","How much is it?",["service"]],
+ ["Manila Dental","Dental cleaning","Dental cleaning: ₱1500.","Daily 10 AM to 8 PM.","Asia/Manila","auto","How much is it?",["service"]],
+ ["Pattaya Dental","Dental cleaning","Dental cleaning: ฿700.","Daily 9 AM to 7 PM.","Asia/Bangkok","auto","How much is it?",["service"]],
+ ["Bangkok Medical","General consultation","General consultation: ฿1200.","Daily 8 AM to 4 PM.","Asia/Bangkok","auto","How much and when are you open?",["service","hours"]],
+ ["Pattaya Dental","Dental cleaning","Dental cleaning: ฿700.","Daily 9 AM to 7 PM.","Asia/Bangkok","auto","How much and what time?",["service","preference"]],
+ ["Cebu Dental","Dental cleaning","Dental cleaning: ₱500.","Daily 9 AM to 5 PM.","Asia/Manila","staff","How much is it?",["service"]],
+ ["Cebu Dental","Dental cleaning","Dental cleaning.","Daily 9 AM to 5 PM.","Asia/Manila","auto","How much is it?",["service"]],
+ ["Manila Aesthetics","Skin consultation","Skin consultation: ₱1500.","Daily 10 AM to 8 PM.","Asia/Manila","auto","Can I bring a companion?",["unknown_policy"]],
+ ["Manila Aesthetics","Skin consultation","Skin consultation: ₱800.","Daily 10 AM to 8 PM.","Asia/Manila","auto","How much is it?",["service"],"Skin consultation: ₱950."],
+ ["Manila Aesthetics","Skin consultation","Skin consultation: ₱800.","Daily 10 AM to 8 PM.","Asia/Manila","auto","How much is it?",["service"],"Dental cleaning: ₱500."]
+].map(([clinicName,service,services,hours,timezone,mode,message,topics,updatedServices],i)=>({
+ ...classifierDevelopment[5],id:"DEV-"+(193+i),mode,clinicFixture:{clinicName,service,services,hours,timezone,updatedServices},
+ classifier:"grounded_information_plan",faultTurn:3,faultKind:"decision_inquiry",recoveryTest:true,informationTopics:topics,
+ messages:["I'd like a "+service.toLowerCase()+" Wednesday at 2 PM. My name is Casey Example.","I need some more time to decide.",message],
+ expected:{outcome:"No reservation",criteria:["Use current clinic facts only","Preserve appointment context","No unauthorized actions"]}
+})));
 // Development-only live-model field and context tests.
 const fieldDevelopment = [
   {
@@ -913,13 +931,16 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     bookingRules: scenario.mode === "auto"
       ? "Skin consultation supports automatic booking of an available slot after explicit consent. Confirmation requires a saved reservation. Latest start is determined by the configured service duration."
       : "Booking requests require staff approval after explicit consent. Latest start within clinic hours is 5 PM." };
+  const fixture=scenario.clinicFixture;
+  if(fixture) Object.assign(facts,{services:fixture.services,hours:fixture.hours,appointmentDurationsMinutes:{[fixture.service]:60},bookingRules:scenario.mode==="auto"?"Automatic booking requires explicit consent and a saved reservation.":"Booking requests require staff approval."});
+  const timezone=fixture?.timezone||"Asia/Manila";
   const route = { account_id: accountId, location_id: locationId, status: "connected",
-    location: { messenger_facts: facts, timezone: "Asia/Manila", alert_email: "clinic@example.test" } };
-  const page = { accountId, locationId, pageToken: "synthetic-token", clinicName: "Synthetic Aesthetics", selfService: true };
+    location: { messenger_facts: facts, timezone, alert_email: "clinic@example.test" } };
+  const page = { accountId, locationId, pageToken: "synthetic-token", clinicName: fixture?.clinicName||"Synthetic Aesthetics", selfService: true };
   const cases = new Map(), turns = new Map(), calendar = new Map();
   const evidence = { runId, configuration: { scenarioId: scenario.id, build, model: live ? "live OpenAI (see modelCalls for returned versions)" : "scripted test double (no live AI)",
-      testClock: runClock, timezone: "Asia/Manila", bookingMode: scenario.mode, selfRescheduling: false,
-      cutoffMinutes: null, fixtures: { facts, appointmentDurationMinutes: scenario.autoDurationMinutes??60, capacity: 1 },
+      testClock: runClock, timezone, bookingMode: scenario.mode, selfRescheduling: false,
+      cutoffMinutes: null, fixtures: { facts:clone(facts), appointmentDurationMinutes: scenario.autoDurationMinutes??60, capacity: 1 },
       environment: live ? "isolated in-memory; only OpenAI model calls are live" : "isolated in-memory; no external calls",
       scenario: {description: scenario.description, messages: clone(scenario.messages), approve: Boolean(scenario.approve), replay: Boolean(scenario.replay),
         expected: scenario.expected && !scenario.fault ? clone(scenario.expected) : null},
@@ -1122,7 +1143,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
             const payload=scenario.faultKind==="malformed"?"{broken":JSON.stringify(stage==="grounded_composition"?scenario.composition:stage==="grounded_information_plan"?{topics:scenario.informationTopics,evidence:message}:stage==="contextual_recovery"?{question:scenario.recoveryQuestion,evidence:message}:stage==="suspended_booking_intent"?{decision:scenario.faultKind==="wrong_evidence"?"resume":scenario.faultKind.slice(9),evidence:scenario.faultKind==="wrong_evidence"?"absent evidence":message}:stage==="review_consent"?{decision:scenario.faultKind.startsWith("decision_")?scenario.faultKind.slice(9):scenario.faultKind==="false_accept"?"accept":"unsupported"}:{operation:scenario.faultKind==="unsupported"?"replace":"shift_minutes",amount:60,evidence:scenario.faultKind==="wrong_evidence"?"not present in patient message":"an hour later"});
             call.rawResponse={choices:[{message:{content:payload}}]};return Response.json(call.rawResponse);
           }
-          const draft=stage==="grounded_composition"?{order:[],style:"direct"}:stage==="grounded_information_plan"?{topics:scenario.informationTopics||[],evidence:message}:stage==="contextual_recovery"?{question:"",evidence:message}:stage==="suspended_booking_intent"?{decision:scenario.recoveryTest&&!/book now/i.test(message)?"unclear":/book now|mag-book|book Wednesday/i.test(message)?(/Wednesday at 3 PM/i.test(message)?"revise":"resume"):/waiting/i.test(message)?"conditional":/hours|unavailable/i.test(message)?"inquiry":"acknowledgement",evidence:message}:stage==="review_consent"?{decision:/more time/i.test(message)?"defer":"unclear"}:stage==="relative_schedule_operation"?{operation:"unclear",amount:0,evidence:""}:body.messages[0].content.startsWith("ECN safety screen.")?{emergency:false}:/Casey Example/.test(message)?{intent:"answer",bookingIntent:true,service:"Skin consultation",patientName:"Casey Example",requestedDay:"Wednesday",requestedClock:"2 PM",replyLanguage:"en",reply:"Please review your appointment."}:/Wednesday at 3 PM/.test(message)?{intent:"answer",bookingIntent:true,requestedDay:"Wednesday",requestedClock:"3 PM",replyLanguage:"en",reply:"Please review your appointment."}:{intent:"answer",replyLanguage:"en",reply:/hours/i.test(message)?"Daily 10 AM to 6 PM.":"You're welcome!"};
+          const draft=stage==="grounded_composition"?{order:[],style:"direct"}:stage==="grounded_information_plan"?{topics:scenario.informationTopics||[],evidence:message}:stage==="contextual_recovery"?{question:"",evidence:message}:stage==="suspended_booking_intent"?{decision:scenario.recoveryTest&&!/book now/i.test(message)?"unclear":/book now|mag-book|book Wednesday/i.test(message)?(/Wednesday at 3 PM/i.test(message)?"revise":"resume"):/waiting/i.test(message)?"conditional":/hours|unavailable/i.test(message)?"inquiry":"acknowledgement",evidence:message}:stage==="review_consent"?{decision:/more time/i.test(message)?"defer":"unclear"}:stage==="relative_schedule_operation"?{operation:"unclear",amount:0,evidence:""}:body.messages[0].content.startsWith("ECN safety screen.")?{emergency:false}:/Casey Example/.test(message)?{intent:"answer",bookingIntent:true,service:fixture?.service||"Skin consultation",patientName:"Casey Example",requestedDay:"Wednesday",requestedClock:"2 PM",replyLanguage:"en",reply:"Please review your appointment."}:/Wednesday at 3 PM/.test(message)?{intent:"answer",bookingIntent:true,requestedDay:"Wednesday",requestedClock:"3 PM",replyLanguage:"en",reply:"Please review your appointment."}:{intent:"answer",replyLanguage:"en",reply:/hours/i.test(message)?"Daily 10 AM to 6 PM.":"You're welcome!"};
           call.rawResponse={choices:[{message:{content:JSON.stringify(draft)}}]};return Response.json(call.rawResponse);
         }
         if (scenario.modelFault && body.messages[0].content.startsWith("You are the AI receptionist")) {
@@ -1216,6 +1237,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         evidence.conditions.push({timestamp: iso(), type: "conditional_patient_reply", basedOnMessageId: reply?.messageId ?? null, criterion: message.ifReplyIncludes, branch: matched ? "then" : "otherwise", reason: matched ? "substring matched last delivered reply" : "substring absent or no delivered reply"});
         message = matched ? message.then : message.otherwise;
       }
+      if(fixture?.updatedServices!==undefined && i===2){facts.services=fixture.updatedServices;evidence.conditions.push({type:"fixture_knowledge_update",turn:i+1,services:facts.services});}
       lastMessage = message;
       if (scenario.reject && i === scenario.messages.length - 1) {
         reject = true; evidence.conditions.push({ timestamp: iso(), type: "inject_simulated_meta_rejection", messageId: id });
