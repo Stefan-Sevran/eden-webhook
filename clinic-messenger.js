@@ -1882,7 +1882,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if(clinicalInformation) return clinicalInformation;
     }
 
-    if (needsReview && ["withdrawn","deferred","conditional"].includes(previous?.bookingLifecycle) &&
+    if (needsReview && ["withdrawn","deferred","conditional"].includes(previous?.bookingLifecycle) && !previous.resumeClarification &&
         /^(?:(?:thanks|thank you|yes|okay|ok|sure|salamat|sige|opo|oo|po|palihog|please)[\s,.!?]*)+$/i.test(message)) {
       return { ...previous, intent:"answer", bookingActive:false, pendingAction:undefined,
         bookingReviewKey:undefined, reply:localizedChoice(language,"You're welcome.",
@@ -2408,7 +2408,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       const local = visitorLanguage(message) || previous.replyLanguage || language;
       const decisions = ["resume","revise","conditional","defer","withdraw","inquiry","acknowledgement","unclear"];
       let decision = "unclear";
-      if (openaiKey) try {
+      const resumeConfirmed = previous.resumeClarification && /^(?:yes(?:,? please)?|yes please|sige po|oo,? palihog|opo)[.!\s]*$/i.test(message);
+      if (resumeConfirmed) decision = previous.resumeClarification.decision;
+      if (!resumeConfirmed && openaiKey) try {
         const response = await fetchImpl("https://api.openai.com/v1/chat/completions", {
           method:"POST",headers:{Authorization:"Bearer "+openaiKey,"Content-Type":"application/json"},
           signal:AbortSignal.timeout(5500),
@@ -2420,17 +2422,26 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           if(p && Object.keys(p).length===2 && decisions.includes(p.decision) && typeof p.evidence==="string" && p.evidence.trim() && message.includes(p.evidence)) decision=p.decision;}
       } catch {}
       evaluationTrace?.({rule:"suspended_booking_interpretation",decision});
-      const clean={...previous,intent:"answer",bookingActive:false,pendingAction:undefined,bookingReviewKey:undefined,tryAutoBooking:false,autoBookingOffered:false,replyLanguage:local};
+      const clean={...previous,resumeClarification:undefined,intent:"answer",bookingActive:false,pendingAction:undefined,bookingReviewKey:undefined,tryAutoBooking:false,autoBookingOffered:false,replyLanguage:local};
       if(decision==="withdraw") return {...clean,bookingLifecycle:"withdrawn",requestedDay:"",requestedClock:"",requestedTime:"",reply:localizedChoice(local,"Understood. No appointment has been booked.","Naiintindihan ko po. Wala pong na-book.","Nasabtan nako. Wala pay na-book.")};
       if(["resume","revise"].includes(decision) && !bookingObjection.test(message) && !serviceQuestion && !requestsPerson.test(message) && !/\b(?:if|unless|kung|kundi|provided)\b/i.test(message)) {
-        const preference=bookingReply(message,timeZone);
+        const sourceMessage=resumeConfirmed?previous.resumeClarification.message:message;
+        if (!resumeConfirmed && !directBookingRequest.test(message)) {
+          evaluationTrace?.({rule:"independent_resumption_gate",decision:"clarify_before_review"});
+          return {...clean,resumeClarification:{decision,message},reply:localizedChoice(local,"Would you like to continue arranging your appointment?","Gusto po ba ninyong ituloy ang pag-aayos ng appointment?","Gusto ba nimo ipadayon ang pagplano sa appointment?")};
+        }
+        if(decision==="revise" || [...sourceMessage.matchAll(dayMention)].length || clockMention.test(sourceMessage)) {
+          const resolved=await resolveScheduleCorrection(sourceMessage,local);
+          if(resolved) return {...resolved,resumeClarification:undefined,tryAutoBooking:false};
+        }
+        const preference=bookingReply(sourceMessage,timeZone);
         const day=preference.requestedDay || (!dayMention.test(message)?previous.requestedDay:"");
         const clock=preference.requestedClock || (!clockMention.test(message)?previous.requestedClock:"");
         if(day && clock && previous.service && previous.patientName && !mentionsService(message,previous.service) && decision==="revise" && !preference.requestedDay && !preference.requestedClock) {
           return {...clean,reply:localizedChoice(local,"What date and time would you prefer?","Anong araw at oras po ang gusto ninyo?","Unsang adlaw ug oras ang gusto nimo?")};
         }
         if(day && clock && previous.service && previous.patientName && previous.bookingLifecycle!=="withdrawn") {
-          return finalizeIntake({...clean,bookingActive:true,bookingLifecycle:undefined,requestedDay:day,requestedClock:clock,requestedTime:"",dayLabel:"",intent:"booking"},local);
+          return finalizeIntake({...clean,resumeClarification:undefined,bookingActive:true,bookingLifecycle:undefined,requestedDay:day,requestedClock:clock,requestedTime:"",dayLabel:"",intent:"booking"},local);
         }
       }
       if(decision!=="inquiry" && !serviceQuestion && !message.includes("?") && !(previous.bookingLifecycle==="withdrawn" && directBookingRequest.test(message))) {
