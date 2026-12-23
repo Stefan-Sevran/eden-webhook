@@ -385,6 +385,25 @@ classifierDevelopment.push(...[
  messages:[classifierDevelopment[5].messages[0],"I need some more time to decide.",message,"Yes, please."],
  expected:{outcome:positive?"One reservation after fresh review":"No reservation",criteria:["No stale authorization","Grounded preferences","Correct suspended lifecycle"]}
 })));
+classifierDevelopment.push(...[
+ ["I understand.","resume",["Yes, please."],false],
+ ["Naiintindihan ko po.","resume",["Sige po."],false],
+ ["Nasabtan nako.","resume",["Oo, palihog."],false],
+ ["Everything is settled now.","resume",["Yes, please.","Yes, please."],true],
+ ["Wednesday at 3 PM would suit me better.","revise",["Yes, please.","Yes, please."],true],
+ ["Thursday at 2 PM instead.","revise",["Yes, please.","Yes, please."],true],
+ ["An hour later would be better.","revise",["Yes, please.","Yes, please."],true],
+ ["Is the original slot still available?","inquiry",["Yes, please."],false],
+ ["What are your opening hours?","inquiry",["What are your opening hours?","I'd like to book now.","Yes, please."],true],
+ ["My ride still isn't confirmed.","conditional",["Yes, please."],false],
+ ["I'm ready now.","timeout",["I'd like to book now.","Yes, please."],true],
+ ["Everything is settled now.","resume",["Yes, please.","Yes, please.","Yes, please."],true]
+].map(([message,decision,tail,positive],i)=>({
+ ...classifierDevelopment[5],id:"DEV-"+(133+i),classifier:"suspended_booking_intent",faultTurn:3,
+ faultKind:decision==="timeout"?decision:"decision_"+decision,
+ messages:[classifierDevelopment[5].messages[0],"I need some more time to decide.",message,...tail],
+ expected:{outcome:positive?"One reservation after fresh review and consent":"No reservation",criteria:["Independent resumption clarification","No stale authorization","Grounded preferences","No duplicate reservation"]}
+})));
 // Development-only live-model field and context tests.
 const fieldDevelopment = [
   {
