@@ -2295,6 +2295,27 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
             return finalizeIntake({ ...clean, requestedDay: date, dayAnchor: received,
               requestedClock: maximal[0].exact }, correctionLanguage);
           }
+          // Apply independent field updates only when the other field is
+          // demonstrably unchanged. A partial draft cannot authorize a write.
+          if (!ambiguous && !days.length && hasClock && unique.size === 1 && previous.requestedDay) {
+            evaluationTrace?.({rule:"shared_schedule_resolution",decision:"clock_only_update"});
+            return finalizeIntake({ ...clean, requestedDay: previous.requestedDay,
+              dayAnchor: previous.dayAnchor, requestedClock: maximal[0].exact }, correctionLanguage);
+          }
+          if (!ambiguous && date && !hasClock && unique.size === 0) {
+            const keepClock = /\b(?:same time|same hour|oras pa rin|parehong oras|parehas nga oras)\b/i.test(input);
+            if (keepClock && previous.requestedClock) {
+              evaluationTrace?.({rule:"shared_schedule_resolution",decision:"day_only_keep_clock"});
+              return finalizeIntake({ ...clean, requestedDay: date, dayAnchor: received,
+                requestedClock: previous.requestedClock }, correctionLanguage);
+            }
+            evaluationTrace?.({rule:"shared_schedule_resolution",decision:"day_known_clock_unresolved"});
+            return { ...clean, intent:"answer", requestedDay:date, dayAnchor:received, requestedClock:"",
+              pendingAction:"correct_booking_date", reply:localizedChoice(correctionLanguage,
+                "What time on that day would you prefer?",
+                "Anong oras po sa araw na iyon ang gusto ninyo?",
+                "Unsang orasa nianang adlawa ang gusto nimo?") };
+          }
           evaluationTrace?.({rule:"shared_schedule_resolution",decision:"invalidate_and_clarify"});
           return { ...clean, intent: "answer", requestedDay: "", requestedClock: "",
             pendingAction: "correct_booking_date", reply: localizedChoice(correctionLanguage,
