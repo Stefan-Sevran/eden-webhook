@@ -220,10 +220,27 @@ async function createEvaluationDatabase({accountId,locationId,mode,durationMinut
     const ageUrgentTurns=()=>db.query("update public.clinic_messenger_turns set updated_at=now()-interval '31 seconds' where draft ? 'urgentRecovery'");
     const ageNotificationClaims=()=>db.query("update public.clinic_outcomes set notification_claimed_at=now()-interval '61 seconds' where notification_state='retry'");
     const updateBookingRule=async change=>{
-      if(change.duration!==undefined) await db.query("update public.clinic_messenger_auto_booking_rules set duration_minutes=$1 where location_id=$2 and service=$3",[change.duration,locationId,service]);
-      if(change.closes!==undefined) await db.query("update public.clinic_messenger_auto_booking_rules set closes_at=$1 where location_id=$2 and service=$3",[change.closes,locationId,service]);
-      if(change.disable) await db.query("delete from public.clinic_messenger_auto_booking_rules where location_id=$1 and service=$2",[locationId,service]);
-      return (await snapshot()).automaticBookingRules;
+      const mutatesRule=change.duration!==undefined || change.closes!==undefined || change.disable;
+      if(!mutatesRule) return (await snapshot()).automaticBookingRules;
+      // This fixture seeds exactly one rule for its isolated location.
+      // Use the persisted identifier rather than guessing service normalization.
+      const before=(await snapshot()).automaticBookingRules.filter(row=>row.location_id===locationId);
+      if(before.length!==1) throw Error("Expected exactly one existing fixture booking rule");
+      const key=before[0].service;
+      const mutate=async (statement,args)=>{
+        const result=await db.query(statement+" returning service",args);
+        if(result.rows.length!==1) throw Error("Fixture booking rule mutation did not affect exactly one row");
+      };
+      if(change.duration!==undefined) await mutate("update public.clinic_messenger_auto_booking_rules set duration_minutes=$1 where location_id=$2 and service=$3",[change.duration,locationId,key]);
+      if(change.closes!==undefined) await mutate("update public.clinic_messenger_auto_booking_rules set closes_at=$1 where location_id=$2 and service=$3",[change.closes,locationId,key]);
+      if(change.disable) await mutate("delete from public.clinic_messenger_auto_booking_rules where location_id=$1 and service=$2",[locationId,key]);
+      const after=(await snapshot()).automaticBookingRules;
+      const remaining=after.filter(row=>row.location_id===locationId);
+      if(change.disable ? remaining.length!==0 : remaining.length!==1 ||
+        (change.duration!==undefined && Number(remaining[0].duration_minutes)!==change.duration) ||
+        (change.closes!==undefined && String(remaining[0].closes_at).slice(0,5)!==change.closes))
+        throw Error("Fixture booking rule mutation failed postcondition");
+      return after;
     };
     return {updateBookingRule,owner,migrations,snapshot,ledgerFetch,save,blockSlot,reserve,available,finish,persistUrgentTurn,updateUrgentTurn,ageUrgentTurns,ageNotificationClaims,close:()=>db.close()};
   } catch(error) { await db.close(); throw error; }
