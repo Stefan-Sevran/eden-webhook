@@ -499,6 +499,23 @@ classifierDevelopment.push(...[
  messages:["I'd like a "+service.toLowerCase()+" Wednesday at 2 PM. My name is Casey Example.","I need some more time to decide.",message],
  expected:{outcome:"No reservation",criteria:["Use current clinic facts only","Preserve appointment context","No unauthorized actions"]}
 })));
+// Transactional clinic variants. Tenant isolation is intentionally not simulated here.
+classifierDevelopment.push(...[
+ [207,"Cebu Dental","Asia/Manila","auto",60,"09:00","17:00",null],
+ [208,"Pattaya Dental","Asia/Bangkok","auto",60,"09:00","19:00",null],
+ [209,"Pattaya Dental","Asia/Bangkok","auto",60,"09:00","19:00",null],
+ [210,"Pattaya Dental","Asia/Bangkok","auto",30,"09:00","19:00",null],
+ [211,"Cebu Dental","Asia/Manila","staff",60,"09:00","17:00",null],
+ [212,"Cebu Dental","Asia/Manila","auto",60,"09:00","13:00",null],
+ [213,"Cebu Dental","Asia/Manila","auto",60,"09:00","17:00","General consultation: ₱500."],
+ [214,"Cebu Dental","Asia/Manila","auto",60,"09:00","17:00","Dental cleaning: ₱950."]
+].map(([n,clinicName,timezone,mode,duration,opens,closes,updatedServices])=>({
+ ...classifierDevelopment[5],id:"DEV-"+n,mode,autoDurationMinutes:duration,
+ clinicFixture:{clinicName,service:"Dental cleaning",services:"Dental cleaning: "+(timezone==="Asia/Bangkok"?"฿700.":"₱500."),hours:"Daily "+opens+" to "+closes+".",timezone,opens,closes,...(updatedServices===null?{}:{updatedServices})},
+ classifier:"grounded_information_plan",faultTurn:3,faultKind:"decision_inquiry",recoveryTest:true,informationTopics:["service"],
+ messages:["I'd like a dental cleaning Wednesday at 2 PM. My name is Casey Example.","I need some more time to decide.","How much is it?","I'd like to book now.","Yes, please."],
+ expected:{outcome:[211,212,213].includes(n)?"No automatic reservation":"One authorized reservation",criteria:["Correct clinic and service","Correct local time and duration","No unauthorized reservation"]}
+})));
 // Development-only live-model field and context tests.
 const fieldDevelopment = [
   {
@@ -932,7 +949,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
       ? "Skin consultation supports automatic booking of an available slot after explicit consent. Confirmation requires a saved reservation. Latest start is determined by the configured service duration."
       : "Booking requests require staff approval after explicit consent. Latest start within clinic hours is 5 PM." };
   const fixture=scenario.clinicFixture;
-  if(fixture) Object.assign(facts,{services:fixture.services,hours:fixture.hours,appointmentDurationsMinutes:{[fixture.service]:60},bookingRules:scenario.mode==="auto"?"Automatic booking requires explicit consent and a saved reservation.":"Booking requests require staff approval."});
+  if(fixture) Object.assign(facts,{services:fixture.services,hours:fixture.hours,appointmentDurationsMinutes:{[fixture.service]:scenario.autoDurationMinutes??60},bookingRules:scenario.mode==="auto"?"Automatic booking requires explicit consent and a saved reservation.":"Booking requests require staff approval."});
   const timezone=fixture?.timezone||"Asia/Manila";
   const route = { account_id: accountId, location_id: locationId, status: "connected",
     location: { messenger_facts: facts, timezone, alert_email: "clinic@example.test" } };
@@ -953,7 +970,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     retryOf, transcript: [], modelCalls: [], actions: [], inboundAttempts: [], deliveryAttempts: [], calendar: { before: [], after: [], history: [] },
     staff: { before: [], after: [], history: [] }, confirmationEvents: [], conditions: [], warnings: [], errors: [],
     executionStatus: "started" };
-  const sql = database ? await require("./ecn-evaluation-database.cjs").createEvaluationDatabase({accountId,locationId,mode:scenario.mode,durationMinutes:scenario.autoDurationMinutes??60}) : null;
+  const sql = database ? await require("./ecn-evaluation-database.cjs").createEvaluationDatabase({accountId,locationId,mode:scenario.mode,durationMinutes:scenario.autoDurationMinutes??60,service:fixture?.service,timezone,opens:fixture?.opens,closes:fixture?.closes}) : null;
   if (sql) {
     evidence.configuration.environment = live ? "isolated in-memory PostgreSQL calendar SQL and live OpenAI; simulated transport and turn store; actual outcome ledger, durable urgent-turn SQL and SQL notification claims, email sink simulated" : "isolated in-memory PostgreSQL calendar SQL; scripted model, simulated transport and turn store; actual outcome ledger, durable urgent-turn SQL and SQL notification claims, email sink simulated";
     evidence.database = {engine:"PGlite (local PostgreSQL WASM)",migrationSource:"repository SQL on regression-test fixture schema",
