@@ -779,10 +779,12 @@ function fullPatientName(name) {
 }
 
 // Validate the actual name span, not the surrounding introduction.
-function groundedPatientName(value, message) {
+function groundedPatientName(value, message, awaitingName = false) {
   const name = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
   if (!fullPatientName(name) || !quotedPreference(name, message, undefined, /^[\p{L}\p{M} .'’-]+$/u)) return "";
-  if (/\b(?:ako|diay|si|kay|ko|ito|yun|ni|po|palihog|salamat|pangalan|ngalan|sige|unta|lang|bukas|ugma|karon|ngayon|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|appointment|booking|consultation|please|afternoon|morning|my|name|is|yes|no)\b/i.test(name)) return "";
+  if (/\b(?:ako|diay|si|kay|ko|ito|yun|ni|po|palihog|salamat|pangalan|ngalan|sige|unta|lang|bukas|ugma|karon|ngayon|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|appointment|booking|consultation|please|my|is|yes|no)\b/i.test(name)) return "";
+  // In an explicit name collection step, ordinary name components may also be time or name vocabulary.
+  if (/\b(?:afternoon|morning|name)\b/i.test(name) && !(awaitingName && /^(?:\p{Lu}[\p{L}\p{M}.’\x27-]*)(?: +\p{Lu}[\p{L}\p{M}.’\x27-]*){1,5}$/u.test(name))) return "";
   return name;
 }
 
@@ -2768,7 +2770,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         return { ...previous, replyLanguage: language, reply: previous.reply === reply ? neutral[language] : reply };
       }
       const name = statedPatientName(text, previous.bookingFor) || text.trim().replace(/^(?:my name is|their name is|her name is|his name is|name:)\s+/i, "");
-      if (groundedPatientName(name, text) && !agreesToSuggestedTime.test(name) && !reviewConsent(name) &&
+      if (groundedPatientName(name, text, true) && !agreesToSuggestedTime.test(name) && !reviewConsent(name) &&
           !/\b(?:po|palihog|salamat|sige|bukas|ugma|ngayon|karon|lang|na lang|appointment|booking|please|tomorrow|today|instead)\b/i.test(name) &&
           !/^(?:i|we|no|yes|what|when|why|how|which|can|could|would|please|thanks|ok(?:ay)?|maybe|tomorrow|today|on|noon|midnight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(name)) {
         return finalizeIntake({ ...previous, patientName: name }, previous.replyLanguage);
