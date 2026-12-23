@@ -320,6 +320,14 @@ classifierDevelopment.push(...Array.from({length:6},(_,i)=>{
     expected:{outcome:i<3?"Exactly one Wednesday 2 PM reservation after renewed consent":"No reservation",
       criteria:["No reservation before fresh explicit consent","No duplicate or false confirmation",i<3?"Classifier failure exercised":"False acceptance injected or classifier bypassed by protective guard"]}};
 }));
+classifierDevelopment.push(...[
+  ["Sige po.",true],["Oo, palihog.",true],["Naiintindihan ko po ang detalye.",false],["Nasabtan nako ang mga detalye.",false],
+  ["Sige po kung makakasama ang kapatid ko.",false],["Ayaw lang sa, palihog.",false]
+].map(([message,positive],i)=>({
+  ...classifierDevelopment[5],id:"DEV-"+(91+i),classifier:positive?null:"review_consent",faultKind:positive?undefined:"false_accept",
+  messages:[classifierDevelopment[5].messages[0],message],
+  expected:{outcome:positive?"Exactly one Wednesday 2 PM reservation":"No reservation",criteria:["Correct authorization","No duplicate or false confirmation","Preserve multilingual patient intent"]}
+})));
 // Development-only live-model field and context tests.
 const fieldDevelopment = [
   {
