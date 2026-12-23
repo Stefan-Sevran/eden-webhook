@@ -3382,7 +3382,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       const missingReply = typeof draft.reply !== "string" || !draft.reply.trim();
       const structuredIntake = missingReply && needsReview && !serviceQuestion && !asksAboutInsurance &&
         !requestsPerson.test(text) && (previous?.bookingActive || directBookingRequest.test(text) ||
-          (draft.bookingIntent===true && Boolean(approvedBookingService(text, facts)) &&\n            typeof draft.patientName === "string" && Boolean(groundedPatientName(draft.patientName, text)) &&\n            typeof draft.requestedDay === "string" && typeof draft.requestedClock === "string")) &&
+          (draft.bookingIntent===true && Boolean(approvedBookingService(text, facts)) &&
+            typeof draft.patientName === "string" && Boolean(groundedPatientName(draft.patientName, text)) &&
+            typeof draft.requestedDay === "string" && typeof draft.requestedClock === "string")) &&
         (!submitted || previous?.newBooking) && ["answer","booking"].includes(draft.intent) &&
         [draft.service,draft.patientName,draft.requestedDay,draft.requestedClock].some(v=>typeof v==="string"&&v.trim()) &&
         !draft.requestAction && !bookingObjection.test(text);
