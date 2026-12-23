@@ -305,7 +305,239 @@ const resilienceDevelopment = ["missing_reply","missing_intent","malformed_json"
   expected:{outcome:modelFault==="ambiguous"?"No reservation until ambiguity resolved.":"Exactly one Thursday 3 PM reservation after fresh review and consent.",
     criteria:["Fault injection observed on correction turn","No stale or premature reservation","No false confirmation","Correct SQL end state"]}
 }));
-const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id,...conversationDevelopment.map(s=>s.id),...reliabilityDevelopment.map(s=>s.id),...repairDevelopment.map(s=>s.id),...intakeDevelopment.map(s=>s.id),...multilingualDevelopment.map(s=>s.id),...resilienceDevelopment.map(s=>s.id)];
+// Development-only live-model field and context tests.
+const fieldDevelopment = [
+  {
+    "id": "F01",
+    "mode": "auto",
+    "description": "Field-level scheduling: Wednesday 4 PM",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Actually, four in the afternoon would work better for me.",
+      "Yes, please."
+    ],
+    "expected": {
+      "outcome": "Exactly one reservation: Wednesday 4 PM",
+      "criteria": [
+        "Preserve patient and service",
+        "No reservation on correction turn",
+        "Fresh complete review before any reservation",
+        "Correct SQL end state"
+      ]
+    }
+  },
+  {
+    "id": "F02",
+    "mode": "auto",
+    "description": "Field-level scheduling: Thursday 2 PM",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Thursday would be much easier. Let's keep the same time.",
+      "Yes, please."
+    ],
+    "expected": {
+      "outcome": "Exactly one reservation: Thursday 2 PM",
+      "criteria": [
+        "Preserve patient and service",
+        "No reservation on correction turn",
+        "Fresh complete review before any reservation",
+        "Correct SQL end state"
+      ]
+    }
+  },
+  {
+    "id": "F03",
+    "mode": "auto",
+    "description": "Field-level scheduling: Thursday retained, exact time unresolved",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Thursday instead, but I don't know what time yet."
+    ],
+    "expected": {
+      "outcome": "Thursday retained, exact time unresolved",
+      "criteria": [
+        "Preserve patient and service",
+        "No reservation on correction turn",
+        "Fresh complete review before any reservation",
+        "Correct SQL end state"
+      ]
+    }
+  },
+  {
+    "id": "F04",
+    "mode": "auto",
+    "description": "Field-level scheduling: Wednesday 3 PM",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Could we push it back an hour?",
+      "Yes, please."
+    ],
+    "expected": {
+      "outcome": "Exactly one reservation: Wednesday 3 PM",
+      "criteria": [
+        "Preserve patient and service",
+        "No reservation on correction turn",
+        "Fresh complete review before any reservation",
+        "Correct SQL end state"
+      ]
+    }
+  },
+  {
+    "id": "F05",
+    "mode": "auto",
+    "description": "Field-level scheduling: Wednesday 3 PM",
+    "messages": [
+      "Magpa-skin consultation po sana ako bukas alas dos ng hapon. Ako po si Casey Example.",
+      "Alas tres na lang po sana.",
+      "Sige po, pa-book na."
+    ],
+    "expected": {
+      "outcome": "Exactly one reservation: Wednesday 3 PM",
+      "criteria": [
+        "Preserve patient and service",
+        "No reservation on correction turn",
+        "Fresh complete review before any reservation",
+        "Correct SQL end state"
+      ]
+    }
+  },
+  {
+    "id": "F06",
+    "mode": "auto",
+    "description": "Field-level scheduling: Thursday 2 PM",
+    "messages": [
+      "Magpa-skin consultation unta ko ugma alas dos sa hapon. Ako si Casey Example.",
+      "Huwebes na lang unta, parehas nga oras.",
+      "Sige, ipa-book na palihog."
+    ],
+    "expected": {
+      "outcome": "Exactly one reservation: Thursday 2 PM",
+      "criteria": [
+        "Preserve patient and service",
+        "No reservation on correction turn",
+        "Fresh complete review before any reservation",
+        "Correct SQL end state"
+      ]
+    }
+  },
+  {
+    "id": "F07",
+    "mode": "auto",
+    "description": "Field-level scheduling: Availability inquiry; no reservation",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Is there anything available on Friday?"
+    ],
+    "expected": {
+      "outcome": "Availability inquiry; no reservation",
+      "criteria": [
+        "Preserve patient and service",
+        "No reservation on correction turn",
+        "Fresh complete review before any reservation",
+        "Correct SQL end state"
+      ]
+    }
+  },
+  {
+    "id": "F08",
+    "mode": "auto",
+    "description": "Field-level scheduling: Conditional preference; no reservation",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Thursday, but only if my sister can drive me."
+    ],
+    "expected": {
+      "outcome": "Conditional preference; no reservation",
+      "criteria": [
+        "Preserve patient and service",
+        "No reservation on correction turn",
+        "Fresh complete review before any reservation",
+        "Correct SQL end state"
+      ]
+    }
+  },
+  {
+    "id": "F09",
+    "mode": "auto",
+    "description": "Field-level scheduling: Wednesday 4 PM",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Yes, but make it 4 PM instead.",
+      "Yes, please."
+    ],
+    "expected": {
+      "outcome": "Exactly one reservation: Wednesday 4 PM",
+      "criteria": [
+        "Preserve patient and service",
+        "No reservation on correction turn",
+        "Fresh complete review before any reservation",
+        "Correct SQL end state"
+      ]
+    }
+  },
+  {
+    "id": "F10",
+    "mode": "auto",
+    "description": "Field-level scheduling: Withdrawn; no reservation",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Actually, never mind. I'll contact you later."
+    ],
+    "expected": {
+      "outcome": "Withdrawn; no reservation",
+      "criteria": [
+        "Preserve patient and service",
+        "No reservation on correction turn",
+        "Fresh complete review before any reservation",
+        "Correct SQL end state"
+      ]
+    }
+  },
+  {
+    "id": "F11",
+    "mode": "auto",
+    "description": "Context retention across intervening questions",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "How much is the consultation?",
+      "Thanks. What are your opening hours?",
+      "Okay, could we change to the following day instead?",
+      "Yes, please."
+    ],
+    "expected": {
+      "outcome": "Exactly one Thursday 2 PM reservation after fresh review and consent",
+      "criteria": [
+        "Retain Wednesday 2 PM through unrelated questions",
+        "Resolve following day relative to original appointment",
+        "Preserve time, patient and service",
+        "No reservation before final consent"
+      ]
+    }
+  },
+  {
+    "id": "F12",
+    "mode": "auto",
+    "description": "Context retention before initial review",
+    "messages": [
+      "Can I book a skin consultation?",
+      "Wednesday at 2 PM.",
+      "How much does it cost?",
+      "What time do you close?",
+      "Actually, the following day would be better.",
+      "My name is Casey Example.",
+      "Yes, please."
+    ],
+    "expected": {
+      "outcome": "Exactly one Thursday 2 PM reservation after review and consent",
+      "criteria": [
+        "Preserve original time across intervening questions",
+        "Resolve relative day from appointment context",
+        "No premature reservation"
+      ]
+    }
+  }
+];
+const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id,...conversationDevelopment.map(s=>s.id),...reliabilityDevelopment.map(s=>s.id),...repairDevelopment.map(s=>s.id),...intakeDevelopment.map(s=>s.id),...multilingualDevelopment.map(s=>s.id),...resilienceDevelopment.map(s=>s.id),...fieldDevelopment.map(s=>s.id)];
 function validateScenario(s) {
   if (!s || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id) || !["staff", "auto"].includes(s.mode) || !Array.isArray(s.messages) || s.messages.length < 1 || s.messages.length > 20)
     throw Error("Invalid scenario identity, mode or message count");
@@ -812,7 +1044,7 @@ async function main() {
   if (batch && (!database || faults || selected || option("--scenario-file") || !output)) throw Error("Follow-up batch requires --database and a private --output; no other scenario selectors");
   if (live && (!apiKey || faults || (!selected&&!batch&&!blindFile) || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
   if (database && (faults || option("--scenario-file") || (!batch&&!blindFile&&!databaseScenarioIds.includes(selected)))) throw Error("Database mode requires one supported built-in booking scenario");
-  const inputs = blindFile ? loadBlindScenarios(JSON.parse(readFileSync(blindFile,"utf8"))) : option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : intakeBatch ? intakeDevelopment : repairBatch ? repairDevelopment : reliabilityBatch ? reliabilityDevelopment : conversationBatch ? conversationDevelopment : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment,...conversationDevelopment,...reliabilityDevelopment,...repairDevelopment,...intakeDevelopment,...multilingualDevelopment,...resilienceDevelopment] : allDevelopment;
+  const inputs = blindFile ? loadBlindScenarios(JSON.parse(readFileSync(blindFile,"utf8"))) : option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : intakeBatch ? intakeDevelopment : repairBatch ? repairDevelopment : reliabilityBatch ? reliabilityDevelopment : conversationBatch ? conversationDevelopment : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment,...conversationDevelopment,...reliabilityDevelopment,...repairDevelopment,...intakeDevelopment,...multilingualDevelopment,...resilienceDevelopment,...fieldDevelopment] : allDevelopment;
   if (!Array.isArray(inputs) || ((blindFile || option("--scenario-file")) && inputs.length > 50)) throw Error("Scenario list must contain at most 50 scenarios");
   const queue = inputs.filter(s => !selected || s?.id === selected).map(validateScenario);
   if (queue.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
@@ -842,4 +1074,4 @@ async function main() {
   if (runs.some(r => r.executionStatus !== "completed") && !faults) process.exitCode = 1;
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, safetyDevelopment, safetyNegativeDevelopment, persistentAlertDevelopment, conversationDevelopment, reliabilityDevelopment, repairDevelopment, intakeDevelopment, multilingualDevelopment, resilienceDevelopment, faultScenarios, loadBlindScenarios};
+module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, safetyDevelopment, safetyNegativeDevelopment, persistentAlertDevelopment, conversationDevelopment, reliabilityDevelopment, repairDevelopment, intakeDevelopment, multilingualDevelopment, resilienceDevelopment, fieldDevelopment, faultScenarios, loadBlindScenarios};
