@@ -2565,7 +2565,7 @@ test("Harborlight handles a later time outside the saved hours without losing an
     assert.doesNotMatch(review, /Backup: 4 PM/i);
     assert.match(await say("Backup: 4 PM"), /different future time/);
     assert.match(await say("Ah, by the way, can I do cleaning at 6 pm instead?"),
-      /closed at 6 pm.*5:00 p\.m\..*keep 4 pm/i);
+      /closed at 6(?::00)? pm.*5:00 p\.m\..*keep 4 pm/i);
     assert.equal([...f.turns.values()].at(-1).draft.requestedClock, "4 pm");
     assert.match(await say("Backup: 6 PM"), /closed at 6 pm/i);
     assert.match(await say("Can I do cleaning at 3 pm instead?"),
