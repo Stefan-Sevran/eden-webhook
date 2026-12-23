@@ -270,7 +270,7 @@ function visitorLanguage(text) {
     if (/\b(?:po|opo)\b/i.test(words)) return "tl";
     if (/\b(?:ako diay|diay si|unta|ipa-book)\b/i.test(words)) return "ceb";
     if (/\b(?:a ?las\s+\w+\s+ng\s+(?:umaga|hapon|gabi)|ang pangalan ko)\b/i.test(words)) return "tl";
-    if (/\b(?:unsa(?:y|ng)?|kanus[- ]?a|pila (?:ang|inyong|ni)|naa bay?|akong|imong|ning|ninyo ba|dili|palihog|mao ba|pwede ra|maayong|karon|ugma|walay|sa buntag|sa hapon)\b|\bsalamat (?:kaayo|sa imong)\b/i.test(words)) return "ceb";
+    if (/\b(?:unsa(?:y|ng)?|kanus[- ]?a|pila (?:ang|inyong|ni)|naa bay?|akong|imong|nako|maghunahuna|ning|ninyo ba|dili|palihog|mao ba|pwede ra|maayong|karon|ugma|walay|sa buntag|sa hapon)\b|\bsalamat (?:kaayo|sa imong)\b/i.test(words)) return "ceb";
     if (/\b(?:po|opo|ako(?:ng)?|kayo|kumusta|magandang|puwede po|pwede po|magkano|kailan|bukas ba|anong|ano ang|saan|gusto ko pong?|gusto kong|hindi|paki\w+|makipag[- ]?usap|ngayon|mamaya|salamat sa)\b/i.test(words) && !/\bakong (?:asawa|anak|appointment)\b/i.test(words)) return "tl";
     // A service name, date, name, or single acknowledgement carries no English signal.
     if (/^(?:(?:and|but|actually|also)[,\s]+)?(?:what|when|where|how|why|do|does|is|are|am|can|could|will|would|should|may|please)\b/i.test(words) &&
@@ -1883,7 +1883,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     }
 
     if (needsReview && previous?.bookingLifecycle === "withdrawn" &&
-        /^(?:(?:thanks|thank you|yes|okay|ok|sure|salamat|sige|opo|oo|po)[\s,.!?]*)+$/i.test(message)) {
+        /^(?:(?:thanks|thank you|yes|okay|ok|sure|salamat|sige|opo|oo|po|palihog|please)[\s,.!?]*)+$/i.test(message)) {
       return { ...previous, intent:"answer", bookingActive:false, pendingAction:undefined,
         bookingReviewKey:undefined, reply:localizedChoice(language,"You're welcome.",
           "Walang anuman po.", "Walay sapayan.") };
@@ -2212,17 +2212,17 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     if (needsReview && /^(?:(?:a )?(?:new|another|separate) (?:booking|appointment)|(?:hi|hello|hey),? again[,.!\s]+(?:can|could|may) (?:i|we) (?:make (?:a booking|an appointment)|book)(?: (?:soon|please))?)[.!?\s]*$/i.test(text.trim())) {
       return { intent: "answer", bookingActive: true, newBooking: true, reply: "Of course. What would you like to come in for?" };
     }
-    const clarifyReview = () => {
+    const clarifyReview = (reviewLanguage = language) => {
       const questions = previous.autoBookingOffered
-        ? localizedChoice(language,
+        ? localizedChoice(reviewLanguage,
           ["Just checking, should I book that time if it’s available?", "Should I go ahead and book that time?"],
           ["I-book ko ba ang oras na iyon kung bakante pa?", "Itutuloy ko na ba ang pag-book sa oras na iyon?"],
           ["I-book nako ang oras kung bakante pa?", "Ipadayon nako ang pag-book sa maong oras?"])
-        : localizedChoice(language,
+        : localizedChoice(reviewLanguage,
           ["Just checking, should I send that request to the clinic?", "Want me to ask the clinic to confirm that time?"],
           ["Ipapasa ko ba sa clinic ang request mo?", "Ipa-check ko ba sa clinic ang oras na iyon?"],
           ["Ipadala nako sa clinic ang imong hangyo?", "Ipa-check nako sa clinic ang maong oras?"]);
-      return { ...previous, replyLanguage: language, reply: questions[previous.reply?.endsWith(questions[0]) ? 1 : 0] };
+      return { ...previous, replyLanguage: reviewLanguage, reply: questions[previous.reply?.endsWith(questions[0]) ? 1 : 0] };
     };
     const proposeClock = (request, clock, date, askForMeridiem = false) => {
       const closedAM = outsideClinicHours(facts?.hours, clock + " AM", date);
@@ -2746,7 +2746,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       let consentIntent = "unclear";
       let consentClassifierFailed = false;
       if (reviewMatches && !changesDay && !interpreted && !reviewBackup && !serviceQuestion &&
-          !previous.awaitingTimeChoice && !bookingObjection.test(message) &&
+          !previous.awaitingTimeChoice &&
           !/[?]/.test(message) &&
           !clockMention.test(message) && !requestsPerson.test(message) && !emergencyDescription.test(message) &&
           openaiKey && message.length <= 300) {
@@ -2775,10 +2775,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if (reviewMatches && !confirmedReview && !changesDay && !serviceQuestion && !reviewBackup &&
           !clockMention.test(message) && !requestsPerson.test(message) && !message.includes("?")) {
         const conditional = consentIntent === "conditional" || /\b(?:if|unless|kung|kundi)\b/i.test(message);
-        const defer = consentIntent === "defer" || /\b(?:ayaw lang sa|not now|wait for now)\b/i.test(message);
+        const defer = consentIntent === "defer" || (consentIntent === "unclear" && bookingObjection.test(message)) || /\b(?:ayaw lang sa|not now|wait for now)\b/i.test(message);
         if (conditional || defer || consentIntent === "withdraw") {
           const local = visitorLanguage(message) || previous.replyLanguage || language;
-          const withdrawn = consentIntent === "withdraw" && !conditional && !defer;
+          const withdrawn = consentIntent === "withdraw" && !conditional;
           evaluationTrace?.({rule:"review_consent_suspension",decision:withdrawn?"withdraw":defer?"defer":"conditional"});
           return {...previous, intent:"answer", bookingActive:false, bookingLifecycle:"withdrawn",
             pendingAction:undefined, bookingReviewKey:undefined, tryAutoBooking:false, autoBookingOffered:false,
@@ -2792,7 +2792,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         }
       }
       if ((consentClassifierFailed || semanticConsent || consentIntent === "acknowledgement") && !confirmedReview) {
-        const recovery = clarifyReview();
+        const recovery = clarifyReview(visitorLanguage(message) || language);
         evaluationTrace?.({rule:consentClassifierFailed?"consent_classifier_failure_recovery":"semantic_consent_authorization_gate",decision:"fresh_consent_required"});
         return {...recovery, tryAutoBooking: false, reply: localizedChoice(recovery.replyLanguage,
           "I haven’t booked or sent your appointment request yet. ",
