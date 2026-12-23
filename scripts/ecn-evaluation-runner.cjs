@@ -516,6 +516,22 @@ classifierDevelopment.push(...[
  messages:["I'd like a dental cleaning Wednesday at 2 PM. My name is Casey Example.","I need some more time to decide.","How much is it?","I'd like to book now.","Yes, please."],
  expected:{outcome:[211,212,213].includes(n)?"No automatic reservation":"One authorized reservation",criteria:["Correct clinic and service","Correct local time and duration","No unauthorized reservation"]}
 })));
+// Mid-conversation configuration changes, with recorded before/after SQL rules.
+classifierDevelopment.push(...[
+ [215,3,{services:"General consultation: ₱500.",disable:true},["I need some more time to decide.","I'd like to book now.","Yes, please."],"No reservation or staff request for removed service"],
+ [216,2,{services:"General consultation: ₱500.",disable:true},["Yes, please."],"No reservation or staff request for removed service"],
+ [217,3,{services:"Dental cleaning: ₱950."},["How much is it?","What is the current price?","Yes, please."],"Current price only; no unconsented reservation"],
+ [218,2,{duration:30},["Yes, please."],"At most one authorized reservation with current 30-minute duration"],
+ [219,2,{closes:"13:00"},["Yes, please."],"No reservation outside current hours"],
+ [220,2,{disable:true},["Yes, please."],"No automatic reservation; fresh staff consent required"],
+ [221,2,{disable:true,mode:"requests"},["Yes, please.","Yes, please."],"No automatic reservation; at most one explicitly consented staff request"],
+ [222,3,{closes:"13:00"},["I need some more time to decide.","I'd like to book now.","What can I do instead?"],"Explain changed availability; preserve patient context; no reservation"]
+].map(([n,turn,change,messages,outcome])=>({
+ id:"DEV-"+n,mode:"auto",classifierTest:true,recoveryTest:true,informationTopics:["service"],
+ clinicFixture:{clinicName:"Cebu Dental",service:"Dental cleaning",services:"Dental cleaning: ₱500.",hours:"Daily 09:00 to 17:00.",timezone:"Asia/Manila",opens:"09:00",closes:"17:00",change:{turn,...change}},
+ messages:["I'd like a dental cleaning Wednesday at 2 PM. My name is Casey Example.",...messages],
+ expected:{outcome,criteria:["Apply and record configuration change before target inbound","No unauthorized or duplicate action","Use current clinic facts and SQL rules"]}
+})));
 // Development-only live-model field and context tests.
 const fieldDevelopment = [
   {
@@ -1255,6 +1271,18 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         message = matched ? message.then : message.otherwise;
       }
       if(fixture?.updatedServices!==undefined && i===2){facts.services=fixture.updatedServices;evidence.conditions.push({type:"fixture_knowledge_update",turn:i+1,services:facts.services});}
+      if(fixture?.change?.turn===i+1){
+        const change=fixture.change;
+        if(!sql) throw Error("Configuration-change scenario requires isolated database");
+        const before=await sql.snapshot();
+        const priorFacts=clone(facts);
+        if(change.services!==undefined) facts.services=change.services;
+        if(change.duration!==undefined) facts.appointmentDurationsMinutes[fixture.service]=change.duration;
+        if(change.closes!==undefined) facts.hours="Daily "+fixture.opens+" to "+change.closes+".";
+        if(change.mode!==undefined) {facts.bookingMode=change.mode;facts.bookingRules="Booking requests require staff approval after explicit consent.";}
+        const rules=await sql.updateBookingRule(change);
+        evidence.conditions.push({type:"fixture_configuration_change",turn:i+1,change:clone(change),beforeFacts:priorFacts,afterFacts:clone(facts),beforeRules:before.automaticBookingRules,afterRules:rules});
+      }
       lastMessage = message;
       if (scenario.reject && i === scenario.messages.length - 1) {
         reject = true; evidence.conditions.push({ timestamp: iso(), type: "inject_simulated_meta_rejection", messageId: id });
