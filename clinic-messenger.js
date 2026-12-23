@@ -2327,6 +2327,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           // Apply independent field updates only when the other field is
           // demonstrably unchanged. A partial draft cannot authorize a write.
           if (!ambiguous && !days.length && hasClock && unique.size === 1 && previous.requestedDay) {
+            const retainedDay = concreteChangeDay(previous.requestedDay, timeZone, previous.dayAnchor ?? received);
+            const closed = retainedDay && outsideClinicHours(facts?.hours, maximal[0].exact, retainedDay, savedServiceDuration(facts, previous.service));
+            if (closed && previous.pendingAction === "review_booking_request" && previous.requestedClock) {
+              return { ...previous, intent:"answer", tryAutoBooking:false, awaitingTimeChoice:true,
+                reply:closedTimeReply(maximal[0].exact, closed, correctionLanguage, previous.requestedClock) };
+            }
             evaluationTrace?.({rule:"shared_schedule_resolution",decision:"clock_only_update"});
             return finalizeIntake({ ...clean, requestedDay: previous.requestedDay,
               dayAnchor: previous.dayAnchor, requestedClock: maximal[0].exact }, correctionLanguage);
