@@ -2743,6 +2743,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         { clock: previous.requestedClock, hasBackup: Boolean(reviewBackup?.time) });
       const reviewMatches = !["withdrawn", "unresolved", "confirmed"].includes(previous.bookingLifecycle) && previous.bookingReviewKey === bookingReviewKey(previous);
       let semanticConsent = false;
+      let consentClassifierFailed = false;
       if (reviewMatches && !changesDay && !interpreted && !reviewBackup && !serviceQuestion &&
           !previous.awaitingTimeChoice && !bookingObjection.test(message) &&
           !/[?]/.test(message) && !/\b(?:but|pero|apan|ngunit|unless|kung|kundi|if|not|hindi|dili|ayaw|wait|later|instead|or|cancel)\b/i.test(message) &&
@@ -2759,12 +2760,23 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           });
           if (response.ok) {
             const data = await response.json();
-            semanticConsent = JSON.parse(data.choices?.[0]?.message?.content || "{}").decision === "accept";
-          }
-        } catch { /* fail closed */ }
+            const parsed = JSON.parse(data.choices?.[0]?.message?.content || "{}");
+            const valid = parsed && typeof parsed === "object" && !Array.isArray(parsed) && Object.keys(parsed).length === 1 && ["accept","unclear"].includes(parsed.decision);
+            consentClassifierFailed = !valid;
+            semanticConsent = valid && parsed.decision === "accept";
+          } else consentClassifierFailed = true;
+        } catch { consentClassifierFailed = true; }
       }
       confirmedReview = reviewMatches && !changesDay && (acknowledgesStaffRequest || interpreted?.exact === true || semanticConsent);
       evaluationTrace?.({rule:"review_consent_interpretation",decision:confirmedReview?"recognized_consent":"not_confirmed",exact:Boolean(interpreted?.exact),acknowledgesStaffRequest:Boolean(acknowledgesStaffRequest),changesDay:Boolean(changesDay),awaitingTimeChoice:Boolean(previous.awaitingTimeChoice)});
+      if (consentClassifierFailed && !confirmedReview) {
+        const recovery = clarifyReview();
+        evaluationTrace?.({rule:"consent_classifier_failure_recovery",decision:"fresh_consent_required"});
+        return {...recovery, tryAutoBooking: false, reply: localizedChoice(recovery.replyLanguage,
+          "I haven’t booked or sent your appointment request yet. ",
+          "Hindi ko pa po na-book o naipasa ang appointment request ninyo. ",
+          "Wala pa nako na-book o napadala ang imong appointment request. ") + recovery.reply};
+      }
       if (previous.awaitingTimeChoice && (confirmedReview || /^ok(?:ay)?[.!\s]*$/i.test(message))) {
         return { ...previous, reply: "Should I keep " + previous.requestedClock + " on your request, or would you prefer a different time?" };
       }
