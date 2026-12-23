@@ -1410,6 +1410,18 @@ function approvedBookingService(message, facts, choosingService = false) {
   return names.size === 1 ? [...names][0] : "";
 }
 
+function catalogueContainsService(facts, service) {
+  return typeof facts?.services !== "string" || !service ||
+    facts.services.split(/\r?\n/).some(line => serviceLabel(approvedServiceName(line)) === serviceLabel(service));
+}
+function removedServiceDraft(draft, language) {
+  return {...draft,intent:"answer",service:"",bookingActive:false,bookingLifecycle:"withdrawn",
+    bookingReviewKey:undefined,pendingAction:undefined,tryAutoBooking:false,autoBookingOffered:false,
+    requestedTime:"",requestedDay:"",requestedClock:"",dayLabel:"",backupRequestedTime:"",
+    reply:localizedChoice(language,"That service is no longer listed by the clinic. Nothing has been booked or sent. Would you like help choosing another service?",
+      "Wala na po sa listahan ng clinic ang serbisyong iyon. Wala pa pong na-book o naipasa. Gusto po ba ninyo ng ibang serbisyo?",
+      "Wala na sa listahan sa clinic ang maong serbisyo. Wala pay na-book o napadala. Gusto ba nimo og laing serbisyo?")};
+}
 function approvedServiceName(line) {
   return line.trim().replace(/^[•*-]\s+/, "")
     .split(/[:：]|\s+[—–-]\s+|\s+(?:[₱฿€£$]\s*|(?:PHP|THB|USD)\s*)\d/, 1)[0].trim();
@@ -2342,6 +2354,10 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return null;
     };
     const finalizeIntake = async (request, language) => {
+      if (!catalogueContainsService(facts, request.service)) {
+        evaluationTrace?.({rule:"current_catalogue_validation",decision:"reject_removed_service"});
+        return removedServiceDraft(request, language);
+      }
       // Old drafts can carry a review flag. Validate the current slot independently.
       const { intent, reply, pendingAction, awaitingTimeChoice, ...preference } = request;
       const draft = finalizeBooking(preference, previous, await slotFacts(preference), timeZone, received, language, history);
@@ -4711,6 +4727,9 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
             !/^(?:hi|hello|hey|good (?:morning|afternoon|evening)|kumusta|maayong|magandang)\b/i.test(draft.reply)) {
           const salutations = { hey: "Hey!", hi: "Hi there!", "hi there": "Hi!", hello: "Hello!" };
           draft.reply = salutations[greeting] + " " + draft.reply;
+        }
+        if (draft.intent === "booking" && !catalogueContainsService(route.location.messenger_facts, draft.service)) {
+          draft = removedServiceDraft(draft, draft.replyLanguage || "en");
         }
         const shouldReserve = canAutoBook && draft.intent === "booking" && draft.tryAutoBooking === true &&
           context?.pendingAction === "review_booking_request" &&
