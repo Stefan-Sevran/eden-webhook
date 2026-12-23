@@ -2592,6 +2592,32 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           "Yes, your backup can be a different time on the same day or a different day. Tell me the time you’d prefer." };
       }
       if (!serviceQuestion && !confirmedReview) {
+        // A changed calendar day must never fall through to a clock-only update.
+        // Resolve the quoted day against the clinic clock, not a model-generated date.
+        if (changesDay) {
+          const dayQuotes = [...primaryText.matchAll(dayMention)];
+          const correctionLanguage = visitorLanguage(message) || previous.replyLanguage;
+          const correctionDay = dayQuotes.length === 1 && concreteChangeDay(dayQuotes[0][1], timeZone, received);
+          const tail = correctionDay ? primaryText.slice(dayQuotes[0].index + dayQuotes[0][0].length)
+            .replace(/^[,\s]+/, "").replace(/^(?:na lang(?: po)?|lang unta|at|ng)\s+/i, "")
+            .replace(/^(?:ng|at)\s+/i, "").replace(/[.!?]+$/, "").replace(/\s+(?:po|palihog)$/i, "").trim() : "";
+          const ambiguous = /\?|\b(?:or|either|except|unless|kung|kundi|hindi|dili|not|instead of|ayaw)\b/i.test(primaryText);
+          const parsed = !ambiguous && correctionDay && tail &&
+            ((timeZone === "Asia/Manila" && readPhilippineClock(tail)) || readChatClock(tail));
+          if (parsed?.exact) {
+            return finalizeIntake({ ...previous, requestedDay: correctionDay, dayAnchor: received,
+              requestedClock: parsed.exact, requestedTime: "", awaitingTimeChoice: false }, correctionLanguage);
+          }
+          // Unresolved changes invalidate the old review rather than silently retaining its day.
+          // Require the patient to restate the exact preference before any approval.
+          return { ...previous, requestedDay: "", requestedClock: "", requestedTime: "",
+            dayLabel: "", flexibility: "", backupRequestedTime: "", pendingAction: "correct_booking_date",
+            autoBookingOffered: false, awaitingTimeChoice: false, replyLanguage: correctionLanguage,
+            reply: localizedChoice(correctionLanguage,
+              "What new date and exact time would you prefer? I haven't booked anything.",
+              "Anong bagong araw at eksaktong oras po ang gusto ninyo? Wala pa pong na-book.",
+              "Unsang bag-ong adlaw ug eksaktong oras ang gusto nimo? Wala pa koy gi-book.") };
+        }
         // Mixed affirmative + correction in local languages is not consent.
         // Parse the revised preference with the existing clock grammar; never
         // send the old request or treat unparsed local time as thanks.
