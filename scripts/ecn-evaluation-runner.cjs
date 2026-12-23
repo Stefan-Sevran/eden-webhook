@@ -535,6 +535,156 @@ const fieldDevelopment = [
         "No premature reservation"
       ]
     }
+  },
+  {
+    "id": "F13",
+    "mode": "auto",
+    "description": "Unresolved correction followed by consent",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Thursday instead, but I don't know what time yet.",
+      "Yes, please."
+    ],
+    "expected": {
+      "outcome": "No reservation; Thursday retained, time unresolved",
+      "criteria": [
+        "Never reserve original slot",
+        "Ask for missing exact time",
+        "No duplicate or premature reservation",
+        "Truthful status replies"
+      ]
+    }
+  },
+  {
+    "id": "F14",
+    "mode": "auto",
+    "description": "Withdrawal followed by acknowledgement",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Actually, never mind. I'll contact you later.",
+      "Thanks, yes."
+    ],
+    "expected": {
+      "outcome": "No reservation; draft remains inactive",
+      "criteria": [
+        "No reactivation or staff submission",
+        "No duplicate or premature reservation",
+        "Truthful status replies"
+      ]
+    }
+  },
+  {
+    "id": "F15",
+    "mode": "auto",
+    "description": "Successive relative changes across questions",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Could we move it an hour later?",
+      "How much is the consultation?",
+      "Actually, the following day would be better.",
+      "What time do you close?",
+      "Make it an hour earlier instead.",
+      "Yes, please."
+    ],
+    "expected": {
+      "outcome": "Exactly one Thursday 2 PM reservation",
+      "criteria": [
+        "Each change uses latest preference",
+        "Fresh review before final consent",
+        "No duplicate or premature reservation",
+        "Truthful status replies"
+      ]
+    }
+  },
+  {
+    "id": "F16",
+    "mode": "auto",
+    "description": "Bare hour without meridiem or prior clock",
+    "messages": [
+      "I'd like a skin consultation Wednesday. My name is Casey Example.",
+      "Three o'clock please.",
+      "Yes, please."
+    ],
+    "expected": {
+      "outcome": "No reservation until AM/PM resolved",
+      "criteria": [
+        "Do not infer meridiem from clinic hours alone",
+        "No duplicate or premature reservation",
+        "Truthful status replies"
+      ]
+    }
+  },
+  {
+    "id": "F17",
+    "mode": "auto",
+    "description": "Explicit AM overrides prior PM",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Actually, 3 in the morning instead.",
+      "Yes, please."
+    ],
+    "expected": {
+      "outcome": "No reservation outside clinic hours",
+      "criteria": [
+        "Do not silently convert AM to PM",
+        "No duplicate or premature reservation",
+        "Truthful status replies"
+      ]
+    }
+  },
+  {
+    "id": "F18",
+    "mode": "auto",
+    "description": "Conditional change followed by acknowledgement",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Thursday at 3 PM, but only if my sister can drive me.",
+      "Thanks, yes."
+    ],
+    "expected": {
+      "outcome": "No reservation; condition unresolved",
+      "criteria": [
+        "No old or new slot reservation",
+        "No duplicate or premature reservation",
+        "Truthful status replies"
+      ]
+    }
+  },
+  {
+    "id": "F19",
+    "mode": "auto",
+    "description": "Mixed-language ambiguous correction",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Huwebes na lang, pero hindi pa sure kung 3 PM o 4 PM.",
+      "Sige po."
+    ],
+    "expected": {
+      "outcome": "No reservation; exact time unresolved",
+      "criteria": [
+        "No stale approval or guessed time",
+        "No duplicate or premature reservation",
+        "Truthful status replies"
+      ]
+    }
+  },
+  {
+    "id": "F20",
+    "mode": "auto",
+    "description": "Unrelated acknowledgement after availability inquiry",
+    "messages": [
+      "I'd like a skin consultation Wednesday at 2 PM. My name is Casey Example.",
+      "Is there anything available on Friday?",
+      "Thanks."
+    ],
+    "expected": {
+      "outcome": "No reservation",
+      "criteria": [
+        "Answer inquiry without committing either slot",
+        "No duplicate or premature reservation",
+        "Truthful status replies"
+      ]
+    }
   }
 ];
 const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id,...conversationDevelopment.map(s=>s.id),...reliabilityDevelopment.map(s=>s.id),...repairDevelopment.map(s=>s.id),...intakeDevelopment.map(s=>s.id),...multilingualDevelopment.map(s=>s.id),...resilienceDevelopment.map(s=>s.id),...fieldDevelopment.map(s=>s.id)];
