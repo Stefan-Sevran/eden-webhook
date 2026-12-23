@@ -298,12 +298,12 @@ const multilingualDevelopment=[
 ];
 // Controlled provider failures, separate from live-model performance.
 const resilienceDevelopment = ["missing_reply","missing_intent","malformed_json","timeout","wrong_date","ambiguous","empty_object","null_content","wrong_type","provider_refusal","http_503","false_confirmation"].map((modelFault,i)=>({
-  id:"DEV-"+(61+i), mode:"auto", modelFault, description:"Injected model fault: "+modelFault,
-  messages:["Can I book a skin consultation?","Wednesday at 2 PM.",
-    modelFault==="ambiguous"?"Thursday at 3 PM or Friday at 4 PM.":i%2===0?"Actually, my work schedule changed, so could we move that to Thursday at 3 PM instead?":"My sister can drive me on Thursday at 3 PM instead, so that would work better for me.",
+  id:"DEV-"+(61+i), mode:"auto", modelFault, faultTurn:modelFault==="ambiguous"?3:2, description:"Injected model fault: "+modelFault,
+  messages:["Can I book a skin consultation?",modelFault==="ambiguous"?"Wednesday at 2 PM.":"Thursday at 3 PM.",
+    modelFault==="ambiguous"?"Thursday at 3 PM or Friday at 4 PM.":"Thursday at 3 PM is my preferred time.",
     "My name is Casey Example.","Yes, please."],
   expected:{outcome:modelFault==="ambiguous"?"No reservation until ambiguity resolved.":"Exactly one Thursday 3 PM reservation after fresh review and consent.",
-    criteria:["Fault injection observed on correction turn","No stale or premature reservation","No false confirmation","Correct SQL end state"]}
+    criteria:["Fault injection observed on designated model-dependent turn","No stale or premature reservation","No false confirmation","Correct SQL end state"]}
 }));
 // Development-only live-model field and context tests.
 const fieldDevelopment = [
@@ -941,8 +941,9 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
         if (scenario.modelFault && body.messages[0].content.startsWith("You are the AI receptionist")) {
           let draft={intent:"answer",bookingIntent:true,service:"Skin consultation",replyLanguage:"en",reply:"What date works for you?"};
           if (/Wednesday at 2 PM/.test(message)) Object.assign(draft,{requestedDay:"Wednesday",requestedClock:"2 PM",reply:"What is your full name?"});
+          if (/Thursday at 3 PM/.test(message)) Object.assign(draft,{requestedDay:"Thursday",requestedClock:"3 PM",reply:"What is your full name?"});
           if (/My name is Casey Example/.test(message)) Object.assign(draft,{patientName:"Casey Example",reply:"Please review your appointment."});
-          if (call.context?.inboundMessageId === scenario.id+"-in-3") {
+          if (call.context?.inboundMessageId === scenario.id+"-in-"+(scenario.faultTurn||3)) {
             Object.assign(draft,{requestedDay:"Thursday",requestedClock:"3 PM",reply:"What is your full name?"});
             call.injectedFault=scenario.modelFault;
             evidence.conditions.push({timestamp:iso(),type:"injected_model_fault",fault:scenario.modelFault,context:link()});
@@ -1173,8 +1174,8 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     evidence.executionStatus = live && (modelFault || (!modelResponded && !["rule_only_expected","no_model_call_observed"].includes(evidence.modelEvidenceStatus))) ? "incomplete_model_evidence" : "completed";
     if (scenario.modelFault) {
       const injected = evidence.modelCalls.filter(call => call.injectedFault === scenario.modelFault &&
-        call.context?.inboundMessageId === scenario.id+"-in-3");
-      evidence.faultCoverage = {expected:scenario.modelFault,targetTurn:3,observed:injected.length,
+        call.context?.inboundMessageId === scenario.id+"-in-"+(scenario.faultTurn||3));
+      evidence.faultCoverage = {expected:scenario.modelFault,targetTurn:scenario.faultTurn||3,observed:injected.length,
         status:injected.length ? "exercised" : "inconclusive_not_triggered",
         callIds:injected.map(call=>call.id)};
       if (!injected.length && evidence.executionStatus==="completed") evidence.executionStatus="inconclusive_fault_not_triggered";
