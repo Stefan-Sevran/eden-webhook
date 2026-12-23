@@ -2294,7 +2294,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
             backupRequestedTime: "", replyLanguage: correctionLanguage };
           // A polite question can express a definite change, but a pure
           // availability inquiry must not become a new booking preference.
-          const explicitCorrection = /\b(?:move|change|switch|reschedule|instead|rather|na lang|na lamang|ibalhin|ilipat|usbon)\b/i.test(input);
+          const explicitCorrection = /\b(?:move|change|switch|reschedule|instead|rather|na lang|na lamang|ibalhin|ilipat|usbon|lang unta)\b/i.test(input);
           const ambiguous = (input.includes("?") && !explicitCorrection) ||
             /\b(?:or|either|except|unless|if|kung|kundi|hindi|dili|not|ayaw|backup|cancel|o kaya|ba o)\b/i.test(input) ||
             /\b(?:available|availability|vacant|bakante|libre)\b/i.test(input);
@@ -2586,7 +2586,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
     // This transition cannot submit a reservation; finalizeIntake issues a new review.
     if (needsReview && previous?.bookingActive && !serviceQuestion && !requestsPerson.test(message)) {
       const relativeCue = /\b(?:following day|next day|day after|day before|earlier|later|push (?:it|that) back)\b/i.test(message);
-      const correctionCue = /\b(?:instead|rather|na lang|na lamang|change|move|switch|usbon|ibalhin|ilipat)\b/i.test(message);
+      const correctionCue = /\b(?:instead|rather|na lang|na lamang|change|move|switch|usbon|ibalhin|ilipat|lang unta)\b/i.test(message);
       const withdrawal = /\b(?:never mind|forget it|i(?:'|’)ll contact you later)\b/i.test(message) && !message.includes("?");
       const clean = { ...previous, bookingReviewKey: undefined, autoBookingOffered:false,
         requestedTime:"", awaitingTimeChoice:false, backupRequestedTime:"", dayLabel:"" };
