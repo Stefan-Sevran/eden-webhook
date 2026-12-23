@@ -2,7 +2,7 @@
 const {readFileSync} = require("node:fs");
 const {resolve} = require("node:path");
 const {randomUUID, createHash} = require("node:crypto");
-async function createEvaluationDatabase({accountId,locationId,mode,durationMinutes=60}) {
+async function createEvaluationDatabase({accountId,locationId,mode,durationMinutes=60,service="Skin consultation",timezone="Asia/Manila",opens="10:00",closes="18:00"}) {
   const {PGlite} = require("@electric-sql/pglite");
   const {btree_gist} = require("@electric-sql/pglite/contrib/btree_gist");
   const db = new PGlite({extensions:{btree_gist}});
@@ -113,7 +113,7 @@ async function createEvaluationDatabase({accountId,locationId,mode,durationMinut
     `;
     await db.exec(amendmentSql);
     migrations.push({path:"isolated-only staging amendment RPC snapshot",sha256:createHash("sha256").update(amendmentSql).digest("hex")});
-    await db.query("insert into public.clinic_locations values ($1,$2,'Asia/Manila','clinic@example.test')",[locationId,accountId]);
+    await db.query("insert into public.clinic_locations values ($1,$2,$3,'clinic@example.test')",[locationId,accountId,timezone]);
     await db.query("insert into public.clinic_memberships values ($1,$2,'owner')",[accountId,owner]);
     async function as(role, fn) {
       await db.exec("set role " + role);
@@ -126,7 +126,7 @@ async function createEvaluationDatabase({accountId,locationId,mode,durationMinut
       await db.query("insert into public.clinic_messenger_auto_booking_pilots values ($1)",[locationId]);
       await as("authenticated",async()=>{
         await db.query("select public.workspace_messenger_auto_booking($1,p_select_eden=>true)",[locationId]);
-        await db.query("select public.workspace_messenger_auto_booking($1,'Skin consultation',true,array[0,1,2,3,4,5,6]::smallint[],'10:00','18:00',$2,0)",[locationId,durationMinutes]);
+        await db.query("select public.workspace_messenger_auto_booking($1,$3,true,array[0,1,2,3,4,5,6]::smallint[],$4,$5,$2,0)",[locationId,durationMinutes,service,opens,closes]);
       });
     }
     // Test-only committed-row audit: same transaction as the underlying change.
@@ -203,7 +203,7 @@ async function createEvaluationDatabase({accountId,locationId,mode,durationMinut
     const save = (key,action,prior,slot,duration)=>as("authenticated",()=>db.query(
       "select public.save_clinic_calendar_appointment($1,$2,$3,$4,$5,$6,$7)",
       [accountId,locationId,key,action,prior,slot,duration]));
-    const blockSlot = (slot)=>db.query("insert into public.clinic_native_calendar_entries (location_id,id,kind,title,starts_at,ends_at) values ($1,gen_random_uuid(),'block','Competing fixture block',$2::timestamp at time zone 'Asia/Manila',($2::timestamp at time zone 'Asia/Manila')+interval '60 minutes')",[locationId,slot]);
+    const blockSlot = (slot)=>db.query("insert into public.clinic_native_calendar_entries (location_id,id,kind,title,starts_at,ends_at) values ($1,gen_random_uuid(),'block','Competing fixture block',$2::timestamp at time zone $3,($2::timestamp at time zone $3)+interval '60 minutes')",[locationId,slot,timezone]);
     const reserve = (key,event,details,primary,backup)=>as("service_role",async()=>(await db.query(
       "select public.reserve_messenger_auto_booking($1,$2,$3,$4,$5,$6,$7) as result",
       [accountId,locationId,key,event,details,primary,backup])).rows[0].result);
