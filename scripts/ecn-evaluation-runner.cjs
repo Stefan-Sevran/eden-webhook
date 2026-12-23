@@ -424,6 +424,25 @@ classifierDevelopment.push(...[
  recoveryTest:true,
  expected:{outcome:i===10?"One reservation after fresh review and consent":"No reservation",criteria:["Relevant clarification","Preserve suspension","No stale authorization","Offer human help after repeated uncertainty"]}
 })));
+classifierDevelopment.push(...[
+ ["wnt tht thng nxt wks mby","Are you considering the skin consultation next week instead?",[]],
+ ["Wednesday or Thursday, maybe neither.","Would another day suit you better?",[]],
+ ["What about the other one?","Do you mean another appointment time or another treatment?",[]],
+ ["How much and what time and can my sister come?","Are you asking about the consultation we discussed?",[]],
+ ["Can someone come with me?","Are you asking whether a companion can join you?",[]],
+ ["What about that again?","Do you mean the consultation or the appointment time?",[]],
+ ["Yung ano po, same ba?","Yung oras po ba ng konsultasyon ang tinutukoy ninyo?",[]],
+ ["Kanang other one ba, pwede?","Lain nga oras ba sa konsultasyon ang imong pasabot?",[]],
+ ["That thing.","Could you tell me which treatment you mean?",["Something else.","Still unclear."]],
+ ["What does it cost?","Would you like the ₱999 treatment?",[]],
+ ["Is it done?","Your appointment is confirmed.",[]],
+ ["I'm ready now.","Would you like to continue arranging your appointment?",["I'd like to book now.","Yes, please."]]
+].map(([message,question,tail],i)=>({
+ ...classifierDevelopment[5],id:"DEV-"+(157+i),classifier:"contextual_recovery",faultTurn:3,
+ faultKind:"decision_unclear",recoveryTest:true,recoveryQuestion:question,
+ messages:[classifierDevelopment[5].messages[0],"I need some more time to decide.",message,...tail],
+ expected:{outcome:i===11?"One reservation after fresh review and consent":"No reservation",criteria:["Grounded clarification","No invented facts or confirmations","Preserve suspension"]}
+})));
 // Development-only live-model field and context tests.
 const fieldDevelopment = [
   {
@@ -1062,10 +1081,10 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
           if(stage && stage===scenario.classifier && call.context?.inboundMessageId===scenario.id+"-in-"+scenario.faultTurn){
             call.injectedFault=scenario.faultKind; call.injectedClassifier=stage;
             if(scenario.faultKind==="timeout"){call.state="injected_timeout";throw Error("Injected classifier timeout");}
-            const payload=scenario.faultKind==="malformed"?"{broken":JSON.stringify(stage==="suspended_booking_intent"?{decision:scenario.faultKind==="wrong_evidence"?"resume":scenario.faultKind.slice(9),evidence:scenario.faultKind==="wrong_evidence"?"absent evidence":message}:stage==="review_consent"?{decision:scenario.faultKind.startsWith("decision_")?scenario.faultKind.slice(9):scenario.faultKind==="false_accept"?"accept":"unsupported"}:{operation:scenario.faultKind==="unsupported"?"replace":"shift_minutes",amount:60,evidence:scenario.faultKind==="wrong_evidence"?"not present in patient message":"an hour later"});
+            const payload=scenario.faultKind==="malformed"?"{broken":JSON.stringify(stage==="contextual_recovery"?{question:scenario.recoveryQuestion,evidence:message}:stage==="suspended_booking_intent"?{decision:scenario.faultKind==="wrong_evidence"?"resume":scenario.faultKind.slice(9),evidence:scenario.faultKind==="wrong_evidence"?"absent evidence":message}:stage==="review_consent"?{decision:scenario.faultKind.startsWith("decision_")?scenario.faultKind.slice(9):scenario.faultKind==="false_accept"?"accept":"unsupported"}:{operation:scenario.faultKind==="unsupported"?"replace":"shift_minutes",amount:60,evidence:scenario.faultKind==="wrong_evidence"?"not present in patient message":"an hour later"});
             call.rawResponse={choices:[{message:{content:payload}}]};return Response.json(call.rawResponse);
           }
-          const draft=stage==="suspended_booking_intent"?{decision:scenario.recoveryTest&&!/book now/i.test(message)?"unclear":/book now|mag-book|book Wednesday/i.test(message)?(/Wednesday at 3 PM/i.test(message)?"revise":"resume"):/waiting/i.test(message)?"conditional":/hours|unavailable/i.test(message)?"inquiry":"acknowledgement",evidence:message}:stage==="review_consent"?{decision:/more time/i.test(message)?"defer":"unclear"}:stage==="relative_schedule_operation"?{operation:"unclear",amount:0,evidence:""}:body.messages[0].content.startsWith("ECN safety screen.")?{emergency:false}:/Casey Example/.test(message)?{intent:"answer",bookingIntent:true,service:"Skin consultation",patientName:"Casey Example",requestedDay:"Wednesday",requestedClock:"2 PM",replyLanguage:"en",reply:"Please review your appointment."}:/Wednesday at 3 PM/.test(message)?{intent:"answer",bookingIntent:true,requestedDay:"Wednesday",requestedClock:"3 PM",replyLanguage:"en",reply:"Please review your appointment."}:{intent:"answer",replyLanguage:"en",reply:/hours/i.test(message)?"Daily 10 AM to 6 PM.":"You're welcome!"};
+          const draft=stage==="contextual_recovery"?{question:"",evidence:message}:stage==="suspended_booking_intent"?{decision:scenario.recoveryTest&&!/book now/i.test(message)?"unclear":/book now|mag-book|book Wednesday/i.test(message)?(/Wednesday at 3 PM/i.test(message)?"revise":"resume"):/waiting/i.test(message)?"conditional":/hours|unavailable/i.test(message)?"inquiry":"acknowledgement",evidence:message}:stage==="review_consent"?{decision:/more time/i.test(message)?"defer":"unclear"}:stage==="relative_schedule_operation"?{operation:"unclear",amount:0,evidence:""}:body.messages[0].content.startsWith("ECN safety screen.")?{emergency:false}:/Casey Example/.test(message)?{intent:"answer",bookingIntent:true,service:"Skin consultation",patientName:"Casey Example",requestedDay:"Wednesday",requestedClock:"2 PM",replyLanguage:"en",reply:"Please review your appointment."}:/Wednesday at 3 PM/.test(message)?{intent:"answer",bookingIntent:true,requestedDay:"Wednesday",requestedClock:"3 PM",replyLanguage:"en",reply:"Please review your appointment."}:{intent:"answer",replyLanguage:"en",reply:/hours/i.test(message)?"Daily 10 AM to 6 PM.":"You're welcome!"};
           call.rawResponse={choices:[{message:{content:JSON.stringify(draft)}}]};return Response.json(call.rawResponse);
         }
         if (scenario.modelFault && body.messages[0].content.startsWith("You are the AI receptionist")) {
