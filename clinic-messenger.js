@@ -2354,7 +2354,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return null;
     };
     const finalizeIntake = async (request, language) => {
-      if (previous?.catalogueVerifiedService === serviceLabel(request.service) && !catalogueContainsService(facts, request.service)) {
+      if (typeof request.service === "string" && request.service && previous?.catalogueVerifiedService === serviceLabel(request.service) && !catalogueContainsService(facts, request.service)) {
         evaluationTrace?.({rule:"current_catalogue_validation",decision:"reject_removed_service"});
         return removedServiceDraft(request, language);
       }
@@ -4728,7 +4728,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
           const salutations = { hey: "Hey!", hi: "Hi there!", "hi there": "Hi!", hello: "Hello!" };
           draft.reply = salutations[greeting] + " " + draft.reply;
         }
-        if (draft.intent === "booking" && context?.catalogueVerifiedService === serviceLabel(draft.service) && !catalogueContainsService(route.location.messenger_facts, draft.service)) {
+        if (draft.intent === "booking" && typeof draft.service === "string" && draft.service && context?.catalogueVerifiedService === serviceLabel(draft.service) && !catalogueContainsService(route.location.messenger_facts, draft.service)) {
           draft = removedServiceDraft(draft, draft.replyLanguage || "en");
         }
         if (draft.service) {
