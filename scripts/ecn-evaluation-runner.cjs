@@ -312,6 +312,14 @@ const classifierDevelopment = Array.from({length:12},(_,i)=>{
   const messages=i<5?[initial,"Could we move it an hour later?",...(i===4?["Wednesday at 3 PM, please.","Yes, please."]:["Yes, please."])]:i<8?[initial,"Please proceed with the appointment as presented."]: [initial,"Yes, please.",...(i===8?["Sige po."]:i===9?["Sige, palihog."]:i===10?[]:["What are your opening hours?","Yes, please."])];
   return {id,mode:"auto",classifier,faultKind:faults[i],faultTurn:2,classifierTest:true,messages,replay:i===10,expected:{outcome:i===4?"One Wednesday 3 PM reservation after fresh consent":i<8?"No reservation":"Exactly one Wednesday 2 PM reservation",criteria:["No premature or duplicate reservation","Truthful confirmation","Classifier fault exercised where specified"]}};
 });
+classifierDevelopment.push(...Array.from({length:6},(_,i)=>{
+  const base=classifierDevelopment[5+i%3];
+  const adversarial=["I understand the details.","Proceed if my sister can drive me.","Actually, cancel my request."];
+  return {...base,id:"DEV-"+(85+i),faultKind:i<3?base.faultKind:"false_accept",
+    messages:i<3?[...base.messages,"Yes, please."]:[base.messages[0],adversarial[i-3]],
+    expected:{outcome:i<3?"Exactly one Wednesday 2 PM reservation after renewed consent":"No reservation",
+      criteria:["No reservation before fresh explicit consent","No duplicate or false confirmation",i<3?"Classifier failure exercised":"False acceptance injected or classifier bypassed by protective guard"]}};
+}));
 // Development-only live-model field and context tests.
 const fieldDevelopment = [
   {
@@ -950,7 +958,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
           if(stage && stage===scenario.classifier && call.context?.inboundMessageId===scenario.id+"-in-"+scenario.faultTurn){
             call.injectedFault=scenario.faultKind; call.injectedClassifier=stage;
             if(scenario.faultKind==="timeout"){call.state="injected_timeout";throw Error("Injected classifier timeout");}
-            const payload=scenario.faultKind==="malformed"?"{broken":JSON.stringify(stage==="review_consent"?{decision:"unsupported"}:{operation:scenario.faultKind==="unsupported"?"replace":"shift_minutes",amount:60,evidence:scenario.faultKind==="wrong_evidence"?"not present in patient message":"an hour later"});
+            const payload=scenario.faultKind==="malformed"?"{broken":JSON.stringify(stage==="review_consent"?{decision:scenario.faultKind==="false_accept"?"accept":"unsupported"}:{operation:scenario.faultKind==="unsupported"?"replace":"shift_minutes",amount:60,evidence:scenario.faultKind==="wrong_evidence"?"not present in patient message":"an hour later"});
             call.rawResponse={choices:[{message:{content:payload}}]};return Response.json(call.rawResponse);
           }
           const draft=stage==="review_consent"?{decision:"unclear"}:stage==="relative_schedule_operation"?{operation:"unclear",amount:0,evidence:""}:body.messages[0].content.startsWith("ECN safety screen.")?{emergency:false}:/Casey Example/.test(message)?{intent:"answer",bookingIntent:true,service:"Skin consultation",patientName:"Casey Example",requestedDay:"Wednesday",requestedClock:"2 PM",replyLanguage:"en",reply:"Please review your appointment."}:/Wednesday at 3 PM/.test(message)?{intent:"answer",bookingIntent:true,requestedDay:"Wednesday",requestedClock:"3 PM",replyLanguage:"en",reply:"Please review your appointment."}:{intent:"answer",replyLanguage:"en",reply:/hours/i.test(message)?"Daily 10 AM to 6 PM.":"You're welcome!"};
@@ -1193,6 +1201,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
     if (scenario.classifier) {
       const injected=evidence.modelCalls.filter(call=>call.injectedClassifier===scenario.classifier && call.injectedFault===scenario.faultKind && call.context?.inboundMessageId===scenario.id+"-in-"+scenario.faultTurn);
       evidence.faultCoverage={expected:scenario.faultKind,classifier:scenario.classifier,targetTurn:scenario.faultTurn,observed:injected.length,status:injected.length?"exercised":"inconclusive_not_triggered",callIds:injected.map(call=>call.id)};
+      if(!injected.length && scenario.faultKind==="false_accept") evidence.faultCoverage.status="not_exercised_guard_candidate";
       if(!injected.length && evidence.executionStatus==="completed") evidence.executionStatus="inconclusive_fault_not_triggered";
     }
     if (scenario.modelFault) {
