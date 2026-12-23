@@ -2422,7 +2422,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           if(p && Object.keys(p).length===2 && decisions.includes(p.decision) && typeof p.evidence==="string" && p.evidence.trim() && message.includes(p.evidence)) decision=p.decision;}
       } catch {}
       evaluationTrace?.({rule:"suspended_booking_interpretation",decision});
-      const clean={...previous,resumeClarification:undefined,intent:"answer",bookingActive:false,pendingAction:undefined,bookingReviewKey:undefined,tryAutoBooking:false,autoBookingOffered:false,replyLanguage:local};
+      const clean={...previous,recoveryAttempts:undefined,resumeClarification:undefined,intent:"answer",bookingActive:false,pendingAction:undefined,bookingReviewKey:undefined,tryAutoBooking:false,autoBookingOffered:false,replyLanguage:local};
       if(decision==="withdraw") return {...clean,bookingLifecycle:"withdrawn",requestedDay:"",requestedClock:"",requestedTime:"",reply:localizedChoice(local,"Understood. No appointment has been booked.","Naiintindihan ko po. Wala pong na-book.","Nasabtan nako. Wala pay na-book.")};
       if(["resume","revise"].includes(decision) && !bookingObjection.test(message) && !serviceQuestion && !requestsPerson.test(message) && !/\b(?:if|unless|kung|kundi|provided)\b/i.test(message)) {
         const sourceMessage=resumeConfirmed?previous.resumeClarification.message:message;
@@ -2430,7 +2430,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           evaluationTrace?.({rule:"independent_resumption_gate",decision:"clarify_before_review"});
           return {...clean,resumeClarification:{decision,message},reply:localizedChoice(local,"Would you like to continue arranging your appointment?","Gusto po ba ninyong ituloy ang pag-aayos ng appointment?","Gusto ba nimo ipadayon ang pagplano sa appointment?")};
         }
-        if(decision==="revise" || [...sourceMessage.matchAll(dayMention)].length || clockMention.test(sourceMessage)) {
+        if(decision==="revise" || dayMention.test(sourceMessage) || clockMention.test(sourceMessage)) {
           const resolved=await resolveScheduleCorrection(sourceMessage,local);
           if(resolved) return {...resolved,resumeClarification:undefined,tryAutoBooking:false};
         }
@@ -2443,6 +2443,13 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         if(day && clock && previous.service && previous.patientName && previous.bookingLifecycle!=="withdrawn") {
           return finalizeIntake({...clean,resumeClarification:undefined,bookingActive:true,bookingLifecycle:undefined,requestedDay:day,requestedClock:clock,requestedTime:"",dayLabel:"",intent:"booking"},local);
         }
+      }
+      // Recovery is conversational only: preserve suspension and invalidate all execution credentials.
+      if(decision==="unclear" && !serviceQuestion && !requestsPerson.test(message)) {
+        const attempts=Math.min(3,(Number(previous.recoveryAttempts)||0)+1);
+        const fallback=attempts>=3?localizedChoice(local,"Would you prefer to speak with the clinic team?","Gusto po ba ninyong makausap ang clinic team?","Gusto ba nimo makigstorya sa clinic team?"):attempts===2?localizedChoice(local,"Are you asking about the appointment we discussed, or something else?","Tungkol po ba ito sa appointment natin o ibang bagay?","Mahitungod ba kini sa appointment o lain nga butang?"):localizedChoice(local,"Could you clarify what you would like help with?","Maaari po bang linawin kung ano ang maitutulong namin?","Mahimo nimo klarohon unsay imong gustong tabang?");
+        evaluationTrace?.({rule:"conversational_recovery",decision:attempts>=3?"offer_human_help":"clarify",attempts});
+        return {...clean,recoveryAttempts:attempts,reply:fallback};
       }
       if(decision!=="inquiry" && !serviceQuestion && !message.includes("?") && !(previous.bookingLifecycle==="withdrawn" && directBookingRequest.test(message))) {
         const variants=local==="tl"?["Wala pa pong na-book. Sabihin ninyo kapag handa na kayo.","Sige po, maaari nating balikan ang appointment kapag handa na kayo."]:local==="ceb"?["Wala pay na-book. Ingna kami kung andam na ka.","Sige, mahimo nato balikan ang appointment kung andam na ka."]:["Nothing has been booked. Let us know when you're ready.","No problem. We can revisit your appointment when you're ready."];
