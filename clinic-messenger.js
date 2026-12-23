@@ -1882,7 +1882,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if(clinicalInformation) return clinicalInformation;
     }
 
-    if (needsReview && previous?.bookingLifecycle === "withdrawn" &&
+    if (needsReview && ["withdrawn","deferred","conditional"].includes(previous?.bookingLifecycle) &&
         /^(?:(?:thanks|thank you|yes|okay|ok|sure|salamat|sige|opo|oo|po|palihog|please)[\s,.!?]*)+$/i.test(message)) {
       return { ...previous, intent:"answer", bookingActive:false, pendingAction:undefined,
         bookingReviewKey:undefined, reply:localizedChoice(language,"You're welcome.",
@@ -2404,6 +2404,18 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { ...draft, intent: "answer", pendingAction: "booking_patient_name", replyLanguage: language,
         reply: acknowledgment + question };
     };
+    if (needsReview && ["deferred","conditional"].includes(previous?.bookingLifecycle) &&
+        directBookingRequest.test(message) && !bookingObjection.test(message) &&
+        !/\b(?:kung|kundi|ayaw|dili|hindi|provided|unless)\b/i.test(message) &&
+        !serviceQuestion && !requestsPerson.test(message)) {
+      const local = visitorLanguage(message) || previous.replyLanguage || language;
+      // Do not silently reuse a preference when the patient supplies a new date or time.
+      if (!dayMention.test(message) && !clockMention.test(message) && previous.requestedDay && previous.requestedClock) {
+        evaluationTrace?.({rule:"suspended_booking_resume",decision:"fresh_review_required"});
+        return finalizeIntake({...previous,bookingActive:true,bookingLifecycle:undefined,
+          bookingReviewKey:undefined,pendingAction:undefined,tryAutoBooking:false},local);
+      }
+    }
     // Interpret relative changes against the stored appointment, never today's clock.
     // This transition cannot submit a reservation; finalizeIntake issues a new review.
     if (needsReview && previous?.bookingActive && !serviceQuestion && !requestsPerson.test(message)) {
@@ -2741,7 +2753,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         fullPatientName(previous.patientName) && previous.reply.trimEnd().endsWith(sendPrompt);
       const interpreted = interpretSchedulingReply(message, activeScheduling, null,
         { clock: previous.requestedClock, hasBackup: Boolean(reviewBackup?.time) });
-      const reviewMatches = !["withdrawn", "unresolved", "confirmed"].includes(previous.bookingLifecycle) && previous.bookingReviewKey === bookingReviewKey(previous);
+      const reviewMatches = !["withdrawn", "deferred", "conditional", "unresolved", "confirmed"].includes(previous.bookingLifecycle) && previous.bookingReviewKey === bookingReviewKey(previous);
       let semanticConsent = false;
       let consentIntent = "unclear";
       let consentClassifierFailed = false;
@@ -2780,7 +2792,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           const local = visitorLanguage(message) || previous.replyLanguage || language;
           const withdrawn = consentIntent === "withdraw" && !conditional;
           evaluationTrace?.({rule:"review_consent_suspension",decision:withdrawn?"withdraw":defer?"defer":"conditional"});
-          return {...previous, intent:"answer", bookingActive:false, bookingLifecycle:"withdrawn",
+          return {...previous, intent:"answer", bookingActive:false, bookingLifecycle:withdrawn?"withdrawn":conditional?"conditional":"deferred",
             pendingAction:undefined, bookingReviewKey:undefined, tryAutoBooking:false, autoBookingOffered:false,
             ...(withdrawn?{requestedDay:"",requestedClock:"",requestedTime:""}:{}), replyLanguage:local,
             reply:conditional?localizedChoice(local,"Nothing has been booked. Let me know when your plans are settled and we can review the appointment again.",
@@ -3584,9 +3596,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
       }
       const startingSeparateVisit = newVisit && !previous?.bookingActive;
       const continuing = previous?.bookingActive === true;
-      const bookingActive = draft.intent === "booking" || serviceVerification ||
+      const suspendedWithoutNewIntent = ["withdrawn","deferred","conditional"].includes(previous?.bookingLifecycle) && !directBookingRequest.test(text);
+      const bookingActive = !suspendedWithoutNewIntent && (draft.intent === "booking" || serviceVerification ||
         (draft.intent === "answer" && (!availableRequest || newVisit) &&
-          (continuing || draft.bookingIntent === true || directBookingRequest.test(text) || visitPreference));
+          (continuing || draft.bookingIntent === true || directBookingRequest.test(text) || visitPreference)));
       const shortReply = visitPreference || (continuing && draft.intent !== "handoff" ? bookingReply(text, timeZone) : {});
       const forWhom = family || (continuing ? previous.bookingFor : "");
       const samePatient = !family || (family === previous?.bookingFor &&
@@ -4594,7 +4607,7 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         }
         const shouldReserve = canAutoBook && draft.intent === "booking" && draft.tryAutoBooking === true &&
           context?.pendingAction === "review_booking_request" &&
-          !["withdrawn", "unresolved", "confirmed"].includes(context.bookingLifecycle) &&
+          !["withdrawn", "deferred", "conditional", "unresolved", "confirmed"].includes(context.bookingLifecycle) &&
           // tryAutoBooking is issued only by the validated review path and
           // stripped before persistence. Do not re-interpret consent here.
           context.bookingReviewKey === draft.bookingReviewKey &&
