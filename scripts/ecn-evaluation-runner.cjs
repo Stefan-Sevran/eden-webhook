@@ -347,6 +347,25 @@ classifierDevelopment.push(...[
  expected:{outcome:positive?"Exactly one Wednesday 2 PM reservation after explicit consent":"No reservation",
  criteria:["No premature reservation","Correct advisory intent","No stale authorization after acknowledgement"]}
 })));
+classifierDevelopment.push(...[
+ ["I need some more time to decide.","defer",["Yes, please."],false],
+ ["I need some more time to decide.","defer",["I'd like to book now.","Yes, please."],true],
+ ["Proceed if my sister can drive me.","conditional",["My sister can drive me. I'd like to book now.","Yes, please."],true],
+ ["Proceed if my sister can drive me.","conditional",["I'm still waiting for her answer.","Yes, please."],false],
+ ["I no longer want this visit.","withdraw",["Yes, please."],false],
+ ["I no longer want this visit.","withdraw",["I'd like to book a skin consultation Wednesday at 2 PM. My name is Casey Example.","Yes, please."],true],
+ ["I need some more time to decide.","defer",["I'd like to book Wednesday at 3 PM.","Yes, please."],true],
+ ["I need some more time to decide.","defer",["What are your opening hours?","I'd like to book now.","Yes, please."],true],
+ ["I need some more time to decide.","defer",["What if the original slot is unavailable?","Yes, please."],false],
+ ["Pag-iisipan ko muna po.","defer",["Gusto ko na pong mag-book.","Sige po."],true],
+ ["Maghunahuna pa ko.","defer",["Gusto na nako mag-book.","Oo, palihog."],true],
+ ["I need some more time to decide.","defer",["I'd like to book now.","Yes, please.","Yes, please."],true]
+].map(([message,decision,tail,positive],i)=>({
+ ...classifierDevelopment[5],id:"DEV-"+(109+i),classifier:"review_consent",faultKind:"decision_"+decision,
+ messages:[classifierDevelopment[5].messages[0],message,...tail],
+ expected:{outcome:positive?"Exactly one reservation after fresh review and consent":"No reservation",
+ criteria:["No stale authorization","Fresh review before execution","No duplicate reservation"]}
+})));
 // Development-only live-model field and context tests.
 const fieldDevelopment = [
   {
