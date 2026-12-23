@@ -2441,6 +2441,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if (await automaticBookingAvailable(locationId, request.service)) {
         return reviewChangedBookingMode(request, true, local, timeZone);
       }
+      // finalizeBooking spreads request fields last; do not carry the suspended answer intent or reply.
+      delete request.intent;
+      delete request.reply;
       const saved = finalizeBooking(request, previous, await slotFacts(request), timeZone, received, local, history);
       if (saved.intent !== "booking") return saved;
       evaluationTrace?.({rule:"conditional_staff_review",decision:"explicit_staff_send"});
