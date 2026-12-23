@@ -2262,6 +2262,49 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         return facts;
       }
     };
+    // Shared conservative recovery for a proposed scheduling change.
+    // This path may revise a draft or ask a question, never authorize a reservation.
+    const resolveScheduleCorrection = (input, correctionLanguage) => {
+        const days = [...input.matchAll(dayMention)];
+        const hasClock = clockMention.test(input) || /\b(?:alas|a las)\b/i.test(input);
+        if (days.length || hasClock) {
+          const clean = { ...previous, bookingReviewKey: undefined, autoBookingOffered: false,
+            awaitingTimeChoice: false, requestedTime: "", dayLabel: "", flexibility: "",
+            backupRequestedTime: "", replyLanguage: correctionLanguage };
+          // A polite question can express a definite change, but a pure
+          // availability inquiry must not become a new booking preference.
+          const explicitCorrection = /\b(?:move|change|switch|reschedule|instead|rather|na lang|na lamang|ibalhin|ilipat|usbon)\b/i.test(input);
+          const ambiguous = (input.includes("?") && !explicitCorrection) ||
+            /\b(?:or|either|except|unless|if|kung|kundi|hindi|dili|not|ayaw|backup|cancel|o kaya|ba o)\b/i.test(input) ||
+            /\b(?:available|availability|vacant|bakante|libre)\b/i.test(input);
+          const date = days.length === 1 && concreteChangeDay(days[0][1], timeZone, received);
+          const tail = date ? input.slice(days[0].index + days[0][0].length) : input;
+          const tokens = tail.replace(/[,.!?;]+/g, " ").trim().split(/\s+/).slice(0, 40);
+          const clocks = [];
+          for (let i = 0; i < tokens.length; i++) {
+            for (let n = 1; n <= Math.min(7, tokens.length - i); n++) {
+              const phrase = tokens.slice(i, i + n).join(" ");
+              const parsed = (timeZone === "Asia/Manila" && readPhilippineClock(phrase)) || readChatClock(phrase);
+              if (parsed?.exact) clocks.push({ i, end: i+n, exact: parsed.exact });
+            }
+          }
+          const maximal = clocks.filter(a => !clocks.some(b => b.i <= a.i && b.end >= a.end && (b.i < a.i || b.end > a.end)));
+          const unique = new Set(maximal.map(a => clockMinutes(a.exact)));
+          if (!ambiguous && date && hasClock && unique.size === 1) {
+            evaluationTrace?.({rule:"shared_schedule_resolution",decision:"grounded_new_preference"});
+            return finalizeIntake({ ...clean, requestedDay: date, dayAnchor: received,
+              requestedClock: maximal[0].exact }, correctionLanguage);
+          }
+          evaluationTrace?.({rule:"shared_schedule_resolution",decision:"invalidate_and_clarify"});
+          return { ...clean, intent: "answer", requestedDay: "", requestedClock: "",
+            pendingAction: "correct_booking_date", reply: localizedChoice(correctionLanguage,
+              "What date and exact time would you prefer? I haven't booked anything.",
+              "Anong araw at eksaktong oras po ang gusto ninyo? Wala pa pong na-book.",
+              "Unsang adlaw ug eksaktong oras ang gusto nimo? Wala pa koy gi-book.") };
+        }
+
+      return null;
+    };
     const finalizeIntake = async (request, language) => {
       // Old drafts can carry a review flag. Validate the current slot independently.
       const { intent, reply, pendingAction, awaitingTimeChoice, ...preference } = request;
@@ -2645,28 +2688,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
         // A changed calendar day must never fall through to a clock-only update.
         // Resolve the quoted day against the clinic clock, not a model-generated date.
         if (changesDay) {
-          const dayQuotes = [...primaryText.matchAll(dayMention)];
-          const correctionLanguage = visitorLanguage(message) || previous.replyLanguage;
-          const correctionDay = dayQuotes.length === 1 && concreteChangeDay(dayQuotes[0][1], timeZone, received);
-          const tail = correctionDay ? primaryText.slice(dayQuotes[0].index + dayQuotes[0][0].length)
-            .replace(/^[,\s]+/, "").replace(/^(?:na lang(?: po| unta)?|lang unta|at|ng)\s+/i, "")
-            .replace(/^(?:ng|at)\s+/i, "").replace(/[.!?]+$/, "").replace(/\s+(?:po|palihog)$/i, "").trim() : "";
-          const ambiguous = /\?|\b(?:or|either|except|unless|kung|kundi|hindi|dili|not|instead of|ayaw)\b/i.test(primaryText);
-          const parsed = !ambiguous && correctionDay && tail &&
-            ((timeZone === "Asia/Manila" && readPhilippineClock(tail)) || readChatClock(tail));
-          if (parsed?.exact) {
-            return finalizeIntake({ ...previous, requestedDay: correctionDay, dayAnchor: received,
-              requestedClock: parsed.exact, requestedTime: "", awaitingTimeChoice: false }, correctionLanguage);
-          }
-          // Unresolved changes invalidate the old review rather than silently retaining its day.
-          // Require the patient to restate the exact preference before any approval.
-          return { ...previous, requestedDay: "", requestedClock: "", requestedTime: "",
-            dayLabel: "", flexibility: "", backupRequestedTime: "", pendingAction: "correct_booking_date",
-            autoBookingOffered: false, awaitingTimeChoice: false, replyLanguage: correctionLanguage,
-            reply: localizedChoice(correctionLanguage,
-              "What new date and exact time would you prefer? I haven't booked anything.",
-              "Anong bagong araw at eksaktong oras po ang gusto ninyo? Wala pa pong na-book.",
-              "Unsang bag-ong adlaw ug eksaktong oras ang gusto nimo? Wala pa koy gi-book.") };
+          const recovered = resolveScheduleCorrection(primaryText, visitorLanguage(message) || previous.replyLanguage || "en");
+          if (recovered) return recovered;
+          return clarifyReview();
         }
         // Mixed affirmative + correction in local languages is not consent.
         // Parse the revised preference with the existing clock grammar; never
@@ -2838,46 +2862,9 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       if (serviceQuestion) {
         return answer("I don’t have those details to quote here. If the website lists something different, you can share what you saw.");
       }
-      // Recover explicit scheduling evidence even when the model is unavailable.
-      // Never authorize a write from this fallback.
       if (needsReview && previous?.bookingActive) {
-        const days = [...message.matchAll(dayMention)];
-        const hasClock = clockMention.test(message) || /\b(?:alas|a las)\b/i.test(message);
-        if (days.length || hasClock) {
-          const clean = { ...previous, bookingReviewKey: undefined, autoBookingOffered: false,
-            awaitingTimeChoice: false, requestedTime: "", dayLabel: "", flexibility: "",
-            backupRequestedTime: "", replyLanguage: language };
-          // A polite question can express a definite change, but a pure
-          // availability inquiry must not become a new booking preference.
-          const explicitCorrection = /\b(?:move|change|switch|reschedule|instead|rather|na lang|na lamang|ibalhin|ilipat|usbon)\b/i.test(message);
-          const ambiguous = (message.includes("?") && !explicitCorrection) ||
-            /\b(?:or|either|except|unless|if|kung|kundi|hindi|dili|not|ayaw|backup|cancel|o kaya|ba o)\b/i.test(message) ||
-            /\b(?:available|availability|vacant|bakante|libre)\b/i.test(message);
-          const date = days.length === 1 && concreteChangeDay(days[0][1], timeZone, received);
-          const tail = date ? message.slice(days[0].index + days[0][0].length) : message;
-          const tokens = tail.replace(/[,.!?;]+/g, " ").trim().split(/\s+/).slice(0, 40);
-          const clocks = [];
-          for (let i = 0; i < tokens.length; i++) {
-            for (let n = 1; n <= Math.min(7, tokens.length - i); n++) {
-              const phrase = tokens.slice(i, i + n).join(" ");
-              const parsed = (timeZone === "Asia/Manila" && readPhilippineClock(phrase)) || readChatClock(phrase);
-              if (parsed?.exact) clocks.push({ i, end: i+n, exact: parsed.exact });
-            }
-          }
-          const maximal = clocks.filter(a => !clocks.some(b => b.i <= a.i && b.end >= a.end && (b.i < a.i || b.end > a.end)));
-          const unique = new Set(maximal.map(a => clockMinutes(a.exact)));
-          if (!ambiguous && date && hasClock && unique.size === 1) {
-            evaluationTrace?.({rule:"incomplete_response_schedule_recovery",decision:"grounded_new_preference"});
-            return finalizeIntake({ ...clean, requestedDay: date, dayAnchor: received,
-              requestedClock: maximal[0].exact }, language);
-          }
-          evaluationTrace?.({rule:"incomplete_response_schedule_recovery",decision:"invalidate_and_clarify"});
-          return { ...clean, intent: "answer", requestedDay: "", requestedClock: "",
-            pendingAction: "correct_booking_date", reply: localizedChoice(language,
-              "What date and exact time would you prefer? I haven't booked anything.",
-              "Anong araw at eksaktong oras po ang gusto ninyo? Wala pa pong na-book.",
-              "Unsang adlaw ug eksaktong oras ang gusto nimo? Wala pa koy gi-book.") };
-        }
+        const recovered = resolveScheduleCorrection(message, language);
+        if (recovered) return recovered;
       }
       if (previous?.pendingAction === "review_booking_request" && previous.requestedTime) {
         return { ...answer("I have " + previous.requestedTime + " on your request. Would you like to keep it or change something?"),
