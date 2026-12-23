@@ -219,7 +219,13 @@ async function createEvaluationDatabase({accountId,locationId,mode,durationMinut
     const updateUrgentTurn=(key,state)=>db.query("update public.clinic_messenger_turns set state=$2,updated_at=now() where event_key=$1",[key,state]);
     const ageUrgentTurns=()=>db.query("update public.clinic_messenger_turns set updated_at=now()-interval '31 seconds' where draft ? 'urgentRecovery'");
     const ageNotificationClaims=()=>db.query("update public.clinic_outcomes set notification_claimed_at=now()-interval '61 seconds' where notification_state='retry'");
-    return {owner,migrations,snapshot,ledgerFetch,save,blockSlot,reserve,available,finish,persistUrgentTurn,updateUrgentTurn,ageUrgentTurns,ageNotificationClaims,close:()=>db.close()};
+    const updateBookingRule=async change=>{
+      if(change.duration!==undefined) await db.query("update public.clinic_messenger_auto_booking_rules set duration_minutes=$1 where location_id=$2 and service=$3",[change.duration,locationId,service]);
+      if(change.closes!==undefined) await db.query("update public.clinic_messenger_auto_booking_rules set closes_at=$1 where location_id=$2 and service=$3",[change.closes,locationId,service]);
+      if(change.disable) await db.query("delete from public.clinic_messenger_auto_booking_rules where location_id=$1 and service=$2",[locationId,service]);
+      return (await snapshot()).automaticBookingRules;
+    };
+    return {updateBookingRule,owner,migrations,snapshot,ledgerFetch,save,blockSlot,reserve,available,finish,persistUrgentTurn,updateUrgentTurn,ageUrgentTurns,ageNotificationClaims,close:()=>db.close()};
   } catch(error) { await db.close(); throw error; }
 }
 module.exports = {createEvaluationDatabase};
