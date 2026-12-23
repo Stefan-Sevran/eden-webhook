@@ -2286,6 +2286,14 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
               const phrase = tokens.slice(i, i + n).join(" ");
               const parsed = (timeZone === "Asia/Manila" && readPhilippineClock(phrase)) || readChatClock(phrase);
               if (parsed?.exact) clocks.push({ i, end: i+n, exact: parsed.exact });
+              else if (parsed?.clock && explicitCorrection && !days.length &&
+                  previous.requestedDay && /\b(?:AM|PM)$/i.test(previous.requestedClock || "") &&
+                  /^(?:alas|a las)\s/i.test(phrase)) {
+                // A bare spoken hour is not an exact time. Retain the reviewed
+                // meridiem only when the patient explicitly changes the hour.
+                const period = previous.requestedClock.match(/\b(?:AM|PM)$/i)[0].toUpperCase();
+                clocks.push({ i, end:i+n, exact:parsed.clock+" "+period });
+              }
             }
           }
           const maximal = clocks.filter(a => !clocks.some(b => b.i <= a.i && b.end >= a.end && (b.i < a.i || b.end > a.end)));
