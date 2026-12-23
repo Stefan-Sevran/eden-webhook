@@ -4416,8 +4416,10 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
         }
         const shouldReserve = canAutoBook && draft.intent === "booking" && draft.tryAutoBooking === true &&
           context?.pendingAction === "review_booking_request" &&
-          interpretSchedulingReply(message.text, schedulingContext(context), null,
-            { clock: context.requestedClock, hasBackup: Boolean(draft.backupRequestedTime) })?.exact === true;
+          // tryAutoBooking is issued only by the validated review path and
+          // stripped before persistence. Do not re-interpret consent here.
+          context.bookingReviewKey === draft.bookingReviewKey &&
+          typeof context.bookingReviewKey === "string";
         if (shouldReserve) {
           const primary = localAppointmentTime(draft.requestedTime);
           const backup = localAppointmentTime(draft.backupRequestedTime);
