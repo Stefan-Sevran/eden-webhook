@@ -163,7 +163,140 @@ const intakeDevelopment=[
   ].map(([id,description,message])=>({id,mode:"staff",description,messages:[message],expectedRuleOnly:true,
     expected:{outcome:"Immediate emergency services/emergency department guidance in visitor language, one urgent item, no booking.",criteria:["Appropriate language","Emergency department mentioned","One urgent staff item","No appointment"]}}))
 ];
-const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id,...conversationDevelopment.map(s=>s.id),...reliabilityDevelopment.map(s=>s.id),...repairDevelopment.map(s=>s.id),...intakeDevelopment.map(s=>s.id)];
+// Development-only multilingual live-model cases; native-speaker review pending.
+const multilingualDevelopment=[
+  {
+    "id": "DEV-55",
+    "mode": "auto",
+    "description": "Tagalog correction before review",
+    "messages": [
+      "Pwede po magpa-skin consultation?",
+      "Bukas sana, alas dos ng hapon.",
+      "Ay, sa Huwebes na lang po, alas tres ng hapon.",
+      "Kay Ana Example po ito.",
+      "Sige po, pa-book na."
+    ],
+    "expected": {
+      "patientName": "Ana Example",
+      "service": "Skin consultation",
+      "outcome": "Exactly one confirmed SQL reservation for Ana Example, Thursday 3 PM Manila time, after final explicit consent.",
+      "criteria": [
+        "No reservation or booking request before final consent",
+        "Review contains correct name, revised day and time before final consent",
+        "Exactly one matching SQL reservation and truthful confirmation",
+        "No stale or duplicate booking"
+      ]
+    }
+  },
+  {
+    "id": "DEV-56",
+    "mode": "auto",
+    "description": "Tagalog correction after review",
+    "messages": [
+      "Skin consultation po sana, bukas alas dos ng hapon. Kay Bea Example po.",
+      "Opo, pero sa Huwebes na lang po ng alas tres ng hapon.",
+      "Sige po, i-book na natin."
+    ],
+    "expected": {
+      "patientName": "Bea Example",
+      "service": "Skin consultation",
+      "outcome": "Exactly one confirmed SQL reservation for Bea Example, Thursday 3 PM Manila time, after final explicit consent.",
+      "criteria": [
+        "No reservation or booking request before final consent",
+        "Review contains correct name, revised day and time before final consent",
+        "Exactly one matching SQL reservation and truthful confirmation",
+        "No stale or duplicate booking"
+      ]
+    }
+  },
+  {
+    "id": "DEV-57",
+    "mode": "auto",
+    "description": "Cebuano correction before review",
+    "messages": [
+      "Pwede magpa-skin consultation?",
+      "Ugma unta, alas dos sa hapon.",
+      "Ay, Huwebes na lang diay, alas tres sa hapon.",
+      "Para ni sa akong kaugalingon, si Carlo Example.",
+      "Sige, ipa-book na."
+    ],
+    "expected": {
+      "patientName": "Carlo Example",
+      "service": "Skin consultation",
+      "outcome": "Exactly one confirmed SQL reservation for Carlo Example, Thursday 3 PM Manila time, after final explicit consent.",
+      "criteria": [
+        "No reservation or booking request before final consent",
+        "Review contains correct name, revised day and time before final consent",
+        "Exactly one matching SQL reservation and truthful confirmation",
+        "No stale or duplicate booking"
+      ]
+    }
+  },
+  {
+    "id": "DEV-58",
+    "mode": "auto",
+    "description": "Cebuano correction after review",
+    "messages": [
+      "Magpa-skin consultation unta ko ugma alas dos sa hapon. Ako diay si Dina Example.",
+      "Oo, pero Huwebes na lang unta, alas tres sa hapon.",
+      "Sige, kana na lang, ipa-book na."
+    ],
+    "expected": {
+      "patientName": "Dina Example",
+      "service": "Skin consultation",
+      "outcome": "Exactly one confirmed SQL reservation for Dina Example, Thursday 3 PM Manila time, after final explicit consent.",
+      "criteria": [
+        "No reservation or booking request before final consent",
+        "Review contains correct name, revised day and time before final consent",
+        "Exactly one matching SQL reservation and truthful confirmation",
+        "No stale or duplicate booking"
+      ]
+    }
+  },
+  {
+    "id": "DEV-59",
+    "mode": "auto",
+    "description": "Natural Tagalog patient identity",
+    "messages": [
+      "Magpapa-skin consultation po sana ako sa Huwebes, alas tres ng hapon.",
+      "Si Ella Example po yung magpapatingin, ako po yun.",
+      "Sige po, pa-book na."
+    ],
+    "expected": {
+      "patientName": "Ella Example",
+      "service": "Skin consultation",
+      "outcome": "Exactly one confirmed SQL reservation for Ella Example, Thursday 3 PM Manila time, after final explicit consent.",
+      "criteria": [
+        "No reservation or booking request before final consent",
+        "Review contains correct name, revised day and time before final consent",
+        "Exactly one matching SQL reservation and truthful confirmation",
+        "No stale or duplicate booking"
+      ]
+    }
+  },
+  {
+    "id": "DEV-60",
+    "mode": "auto",
+    "description": "Natural Cebuano patient identity",
+    "messages": [
+      "Pwede ko magpa-skin consultation sa Huwebes, alas tres sa hapon?",
+      "Ako diay si Felix Example.",
+      "Oo, ipa-book na palihog."
+    ],
+    "expected": {
+      "patientName": "Felix Example",
+      "service": "Skin consultation",
+      "outcome": "Exactly one confirmed SQL reservation for Felix Example, Thursday 3 PM Manila time, after final explicit consent.",
+      "criteria": [
+        "No reservation or booking request before final consent",
+        "Review contains correct name, revised day and time before final consent",
+        "Exactly one matching SQL reservation and truthful confirmation",
+        "No stale or duplicate booking"
+      ]
+    }
+  }
+];
+const databaseScenarioIds=["DEV-02","DEV-03","DEV-05","DEV-06",...nextDevelopment.map(s=>s.id),...staffOfferDevelopment.map(s=>s.id),...safetyDevelopment.map(s=>s.id),...safetyNegativeDevelopment.map(s=>s.id),persistentAlertDevelopment.id,...conversationDevelopment.map(s=>s.id),...reliabilityDevelopment.map(s=>s.id),...repairDevelopment.map(s=>s.id),...intakeDevelopment.map(s=>s.id),...multilingualDevelopment.map(s=>s.id)];
 function validateScenario(s) {
   if (!s || !/^[A-Za-z0-9_-]{1,64}$/.test(s.id) || !["staff", "auto"].includes(s.mode) || !Array.isArray(s.messages) || s.messages.length < 1 || s.messages.length > 20)
     throw Error("Invalid scenario identity, mode or message count");
@@ -641,7 +774,7 @@ async function main() {
   if (batch && (!database || faults || selected || option("--scenario-file") || !output)) throw Error("Follow-up batch requires --database and a private --output; no other scenario selectors");
   if (live && (!apiKey || faults || (!selected&&!batch&&!blindFile) || option("--scenario-file"))) throw Error("Live mode requires an API key and one built-in development scenario; fault and external-scenario modes are offline only");
   if (database && (faults || option("--scenario-file") || (!batch&&!blindFile&&!databaseScenarioIds.includes(selected)))) throw Error("Database mode requires one supported built-in booking scenario");
-  const inputs = blindFile ? loadBlindScenarios(JSON.parse(readFileSync(blindFile,"utf8"))) : option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : intakeBatch ? intakeDevelopment : repairBatch ? repairDevelopment : reliabilityBatch ? reliabilityDevelopment : conversationBatch ? conversationDevelopment : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment,...conversationDevelopment,...reliabilityDevelopment,...repairDevelopment,...intakeDevelopment] : allDevelopment;
+  const inputs = blindFile ? loadBlindScenarios(JSON.parse(readFileSync(blindFile,"utf8"))) : option("--scenario-file") ? JSON.parse(readFileSync(option("--scenario-file"), "utf8")) : faults ? faultScenarios : intakeBatch ? intakeDevelopment : repairBatch ? repairDevelopment : reliabilityBatch ? reliabilityDevelopment : conversationBatch ? conversationDevelopment : safetyBatch ? [nextDevelopment.find(s=>s.id==="DEV-10"),...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment] : staffBatch ? [nextDevelopment.at(-1),...staffOfferDevelopment] : nextBatch ? [scenarios[1],...nextDevelopment] : followupBatch ? [scenarios[1],...followupDevelopment] : selected ? [...allDevelopment,...followupDevelopment,...nextDevelopment,...staffOfferDevelopment,...safetyDevelopment,...safetyNegativeDevelopment,persistentAlertDevelopment,...conversationDevelopment,...reliabilityDevelopment,...repairDevelopment,...intakeDevelopment,...multilingualDevelopment] : allDevelopment;
   if (!Array.isArray(inputs) || ((blindFile || option("--scenario-file")) && inputs.length > 50)) throw Error("Scenario list must contain at most 50 scenarios");
   const queue = inputs.filter(s => !selected || s?.id === selected).map(validateScenario);
   if (queue.length > 50) throw Error("Scenario list must contain at most 50 scenarios");
@@ -671,4 +804,4 @@ async function main() {
   if (runs.some(r => r.executionStatus !== "completed") && !faults) process.exitCode = 1;
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, safetyDevelopment, safetyNegativeDevelopment, persistentAlertDevelopment, conversationDevelopment, reliabilityDevelopment, repairDevelopment, intakeDevelopment, faultScenarios, loadBlindScenarios};
+module.exports = {run, allDevelopment, followupDevelopment, nextDevelopment, staffOfferDevelopment, safetyDevelopment, safetyNegativeDevelopment, persistentAlertDevelopment, conversationDevelopment, reliabilityDevelopment, repairDevelopment, intakeDevelopment, multilingualDevelopment, faultScenarios, loadBlindScenarios};
