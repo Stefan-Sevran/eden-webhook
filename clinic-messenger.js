@@ -2428,6 +2428,31 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
       return { ...draft, intent: "answer", pendingAction: "booking_patient_name", replyLanguage: language,
         reply: acknowledgment + question };
     };
+    // A conditional staff review retains its identity, not permission to submit.
+    if (needsReview && previous?.bookingLifecycle === "conditional" &&
+        typeof previous.suspendedStaffReviewKey === "string" &&
+        previous.suspendedStaffReviewKey === bookingReviewKey(previous) &&
+        !previous.autoBookingOffered && !previous.awaitingTimeChoice &&
+        fullPatientName(previous.patientName) && previous.service && previous.requestedTime &&
+        explicitStaffSendConsent.test(message)) {
+      const local = visitorLanguage(message) || previous.replyLanguage || language;
+      const request = {...previous, suspendedStaffReviewKey:undefined, bookingLifecycle:undefined,
+        bookingActive:true, pendingAction:undefined, bookingReviewKey:undefined, tryAutoBooking:false};
+      if (await automaticBookingAvailable(locationId, request.service)) {
+        return reviewChangedBookingMode(request, true, local, timeZone);
+      }
+      const saved = finalizeBooking(request, previous, await slotFacts(request), timeZone, received, local, history);
+      if (saved.intent !== "booking") return saved;
+      evaluationTrace?.({rule:"conditional_staff_review",decision:"explicit_staff_send"});
+      return {...saved, suspendedStaffReviewKey:undefined, tryAutoBooking:false, replyLanguage:local,
+        reply:localizedChoice(local,"Request sent for " + saved.service + " on " + saved.requestedTime + ". Please wait for the clinic’s confirmation.",
+          "Naipasa na ang request mo. Hintayin po ang kumpirmasyon ng clinic.",
+          "Napadala na ang imong hangyo. Hulata ang kumpirmasyon sa clinic.")};
+    }
+    if (needsReview && previous?.bookingLifecycle === "conditional" && previous.suspendedStaffReviewKey && briefAcknowledgement.test(message)) {
+      return {...previous, intent:"answer", tryAutoBooking:false, reply:localizedChoice(language,
+        "No request has been sent yet.","Wala pa pong naipasa na request.","Wala pay napadala nga hangyo.")};
+    }
     if (needsReview && ["deferred","conditional","withdrawn"].includes(previous?.bookingLifecycle)) {
       const local = visitorLanguage(message) || previous.replyLanguage || language;
       const decisions = ["resume","revise","conditional","defer","withdraw","inquiry","acknowledgement","unclear"];
@@ -2446,7 +2471,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           if(p && Object.keys(p).length===2 && decisions.includes(p.decision) && typeof p.evidence==="string" && p.evidence.trim() && message.includes(p.evidence)) decision=p.decision;}
       } catch {}
       evaluationTrace?.({rule:"suspended_booking_interpretation",decision});
-      const clean={...previous,recoveryAttempts:undefined,resumeClarification:undefined,intent:"answer",bookingActive:false,pendingAction:undefined,bookingReviewKey:undefined,tryAutoBooking:false,autoBookingOffered:false,replyLanguage:local};
+      const clean={...previous,suspendedStaffReviewKey:undefined,recoveryAttempts:undefined,resumeClarification:undefined,intent:"answer",bookingActive:false,pendingAction:undefined,bookingReviewKey:undefined,tryAutoBooking:false,autoBookingOffered:false,replyLanguage:local};
       if(decision==="withdraw") return {...clean,bookingLifecycle:"withdrawn",requestedDay:"",requestedClock:"",requestedTime:"",reply:localizedChoice(local,"Understood. No appointment has been booked.","Naiintindihan ko po. Wala pong na-book.","Nasabtan nako. Wala pay na-book.")};
       if(["resume","revise"].includes(decision) && !bookingObjection.test(message) && !serviceQuestion && !requestsPerson.test(message) && !/\b(?:if|unless|kung|kundi|provided)\b/i.test(message)) {
         const sourceMessage=resumeConfirmed?previous.resumeClarification.message:message;
@@ -2925,6 +2950,7 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           evaluationTrace?.({rule:"review_consent_suspension",decision:withdrawn?"withdraw":defer?"defer":"conditional"});
           return {...previous, intent:"answer", bookingActive:false, bookingLifecycle:withdrawn?"withdrawn":conditional?"conditional":"deferred",
             pendingAction:undefined, bookingReviewKey:undefined, tryAutoBooking:false, autoBookingOffered:false,
+            suspendedStaffReviewKey: conditional && !withdrawn && !previous.autoBookingOffered && !previous.awaitingTimeChoice ? previous.bookingReviewKey : undefined,
             ...(withdrawn?{requestedDay:"",requestedClock:"",requestedTime:""}:{}), replyLanguage:local,
             reply:conditional?localizedChoice(local,"Nothing has been booked. Let me know when your plans are settled and we can review the appointment again.",
               "Wala pa pong na-book. Sabihin ninyo kapag sigurado na ang plano para ma-review natin ulit ang appointment.",
