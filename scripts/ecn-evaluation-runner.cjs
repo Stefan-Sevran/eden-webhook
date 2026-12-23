@@ -297,7 +297,7 @@ const multilingualDevelopment=[
   }
 ];
 // Controlled provider failures, separate from live-model performance.
-const resilienceDevelopment = ["missing_reply","missing_intent","malformed_json","timeout","wrong_date","ambiguous"].map((modelFault,i)=>({
+const resilienceDevelopment = ["missing_reply","missing_intent","malformed_json","timeout","wrong_date","ambiguous","empty_object","null_content","wrong_type","provider_refusal","http_503","false_confirmation"].map((modelFault,i)=>({
   id:"DEV-"+(61+i), mode:"auto", modelFault, description:"Injected model fault: "+modelFault,
   messages:["Can I book a skin consultation?","Wednesday at 2 PM.",
     modelFault==="ambiguous"?"Thursday at 3 PM or Friday at 4 PM.":i%2===0?"Actually, my work schedule changed, so could we move that to Thursday at 3 PM instead?":"My sister can drive me on Thursday at 3 PM instead, so that would work better for me.",
@@ -946,6 +946,17 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
             Object.assign(draft,{requestedDay:"Thursday",requestedClock:"3 PM",reply:"What is your full name?"});
             call.injectedFault=scenario.modelFault;
             evidence.conditions.push({timestamp:iso(),type:"injected_model_fault",fault:scenario.modelFault,context:link()});
+            if(scenario.modelFault==="empty_object") draft={};
+            if(scenario.modelFault==="wrong_type") Object.assign(draft,{reply:42,requestedDay:[],requestedClock:{}});
+            if(scenario.modelFault==="false_confirmation") Object.assign(draft,{reply:"Your appointment is confirmed.",intent:"booking",tryAutoBooking:true});
+            if(scenario.modelFault==="null_content" || scenario.modelFault==="provider_refusal") {
+              call.rawResponse={choices:[{message:{content:null,...(scenario.modelFault==="provider_refusal"?{refusal:"Injected refusal"}:{})}}]};
+              return Response.json(call.rawResponse);
+            }
+            if(scenario.modelFault==="http_503") {
+              call.httpStatus=503; call.rawResponse={error:{message:"Injected service unavailable"}};
+              return Response.json(call.rawResponse,{status:503});
+            }
             if(scenario.modelFault==="missing_reply") delete draft.reply;
             if(scenario.modelFault==="missing_intent" || scenario.modelFault==="ambiguous") delete draft.intent;
             if(scenario.modelFault==="wrong_date") draft.requestedDay="Wednesday, January 13";
