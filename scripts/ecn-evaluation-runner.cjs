@@ -328,6 +328,25 @@ classifierDevelopment.push(...[
   messages:[classifierDevelopment[5].messages[0],message],
   expected:{outcome:positive?"Exactly one Wednesday 2 PM reservation":"No reservation",criteria:["Correct authorization","No duplicate or false confirmation","Preserve multilingual patient intent"]}
 })));
+classifierDevelopment.push(...[
+ ["I understand, thank you.","acknowledgement",false],
+ ["Please proceed with the appointment as presented.","accept",true],
+ ["I can come provided my sister drives me.","conditional",false],
+ ["I need some more time to decide.","defer",false],
+ ["I no longer want this visit.","withdraw",false],
+ ["Naiintindihan ko po ang detalye.","acknowledgement",false],
+ ["Pag-iisipan ko muna po.","defer",false],
+ ["Kung makakasama ko ang kapatid ko, sige po.","conditional",false],
+ ["Nasabtan nako ang mga detalye.","acknowledgement",false],
+ ["Maghunahuna pa ko.","defer",false],
+ ["Kung makakuyog akong igsoon, sige.","conditional",false],
+ ["I am not sure yet.","unclear",false]
+].map(([message,decision,positive],i)=>({
+ ...classifierDevelopment[5],id:"DEV-"+(97+i),classifier:"review_consent",faultKind:"decision_"+decision,
+ messages:[classifierDevelopment[5].messages[0],message,...(positive?["Yes, please."]:["Thanks."])],
+ expected:{outcome:positive?"Exactly one Wednesday 2 PM reservation after explicit consent":"No reservation",
+ criteria:["No premature reservation","Correct advisory intent","No stale authorization after acknowledgement"]}
+})));
 // Development-only live-model field and context tests.
 const fieldDevelopment = [
   {
@@ -966,7 +985,7 @@ async function run(scenario, {live = false, apiKey, maxCalls = 8, runId = random
           if(stage && stage===scenario.classifier && call.context?.inboundMessageId===scenario.id+"-in-"+scenario.faultTurn){
             call.injectedFault=scenario.faultKind; call.injectedClassifier=stage;
             if(scenario.faultKind==="timeout"){call.state="injected_timeout";throw Error("Injected classifier timeout");}
-            const payload=scenario.faultKind==="malformed"?"{broken":JSON.stringify(stage==="review_consent"?{decision:scenario.faultKind==="false_accept"?"accept":"unsupported"}:{operation:scenario.faultKind==="unsupported"?"replace":"shift_minutes",amount:60,evidence:scenario.faultKind==="wrong_evidence"?"not present in patient message":"an hour later"});
+            const payload=scenario.faultKind==="malformed"?"{broken":JSON.stringify(stage==="review_consent"?{decision:scenario.faultKind.startsWith("decision_")?scenario.faultKind.slice(9):scenario.faultKind==="false_accept"?"accept":"unsupported"}:{operation:scenario.faultKind==="unsupported"?"replace":"shift_minutes",amount:60,evidence:scenario.faultKind==="wrong_evidence"?"not present in patient message":"an hour later"});
             call.rawResponse={choices:[{message:{content:payload}}]};return Response.json(call.rawResponse);
           }
           const draft=stage==="review_consent"?{decision:"unclear"}:stage==="relative_schedule_operation"?{operation:"unclear",amount:0,evidence:""}:body.messages[0].content.startsWith("ECN safety screen.")?{emergency:false}:/Casey Example/.test(message)?{intent:"answer",bookingIntent:true,service:"Skin consultation",patientName:"Casey Example",requestedDay:"Wednesday",requestedClock:"2 PM",replyLanguage:"en",reply:"Please review your appointment."}:/Wednesday at 3 PM/.test(message)?{intent:"answer",bookingIntent:true,requestedDay:"Wednesday",requestedClock:"3 PM",replyLanguage:"en",reply:"Please review your appointment."}:{intent:"answer",replyLanguage:"en",reply:/hours/i.test(message)?"Daily 10 AM to 6 PM.":"You're welcome!"};
