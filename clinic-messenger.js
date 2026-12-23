@@ -2847,7 +2847,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           const clean = { ...previous, bookingReviewKey: undefined, autoBookingOffered: false,
             awaitingTimeChoice: false, requestedTime: "", dayLabel: "", flexibility: "",
             backupRequestedTime: "", replyLanguage: language };
-          const ambiguous = /\?|\b(?:or|either|except|unless|if|kung|kundi|hindi|dili|not|ayaw|backup|cancel)\b/i.test(message);
+          // A polite question can express a definite change, but a pure
+          // availability inquiry must not become a new booking preference.
+          const explicitCorrection = /\b(?:move|change|switch|reschedule|instead|rather|na lang|na lamang|ibalhin|ilipat|usbon)\b/i.test(message);
+          const ambiguous = (message.includes("?") && !explicitCorrection) ||
+            /\b(?:or|either|except|unless|if|kung|kundi|hindi|dili|not|ayaw|backup|cancel|o kaya|ba o)\b/i.test(message) ||
+            /\b(?:available|availability|vacant|bakante|libre)\b/i.test(message);
           const date = days.length === 1 && concreteChangeDay(days[0][1], timeZone, received);
           const tail = date ? message.slice(days[0].index + days[0][0].length) : message;
           const tokens = tail.replace(/[,.!?;]+/g, " ").trim().split(/\s+/).slice(0, 40);
@@ -3553,6 +3558,19 @@ ${facts ? JSON.stringify(facts) : page.facts}` },
             (suppliedFields.includes("slot") && (knownDate || knownTime))) {
           return finalizeIntake(request, draft.replyLanguage || previous?.replyLanguage);
         }
+      }
+      // An unresolved correction is not a review. Generate the missing-field
+      // prompt from verified state instead of forwarding model review prose.
+      if (needsReview && bookingActive && previous?.pendingAction === "correct_booking_date" &&
+          !answerServiceQuestion && !asksAboutInsurance && !requestsPerson.test(text) &&
+          (!request.requestedDay || !request.requestedClock)) {
+        const replyLanguage = visitorLanguage(message) || previous.replyLanguage || language;
+        return { ...request, intent:"answer", pendingAction:"correct_booking_date",
+          bookingReviewKey:undefined, autoBookingOffered:false, requestedTime:"",
+          replyLanguage, reply:localizedChoice(replyLanguage,
+            "What date and exact time would you prefer?",
+            "Anong araw at eksaktong oras po ang gusto ninyo?",
+            "Unsang adlaw ug eksaktong oras ang gusto nimo?") };
       }
       return { intent: draft.intent, reply: draft.reply.trim().slice(0, 900), ...request,
         ...(submitted && draft.intent === "handoff" ? { targetCaseKey: submitted.event_key, requestAction: "follow_up" } : {}),
