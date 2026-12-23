@@ -2767,11 +2767,12 @@ function createClinicMessenger({ pages, appId, appSecret, ledger, recordOutcome,
           } else consentClassifierFailed = true;
         } catch { consentClassifierFailed = true; }
       }
-      confirmedReview = reviewMatches && !changesDay && (acknowledgesStaffRequest || interpreted?.exact === true || semanticConsent);
+      // A model classification is advisory, never an execution credential.
+      confirmedReview = reviewMatches && !changesDay && (acknowledgesStaffRequest || interpreted?.exact === true);
       evaluationTrace?.({rule:"review_consent_interpretation",decision:confirmedReview?"recognized_consent":"not_confirmed",exact:Boolean(interpreted?.exact),acknowledgesStaffRequest:Boolean(acknowledgesStaffRequest),changesDay:Boolean(changesDay),awaitingTimeChoice:Boolean(previous.awaitingTimeChoice)});
-      if (consentClassifierFailed && !confirmedReview) {
+      if ((consentClassifierFailed || semanticConsent) && !confirmedReview) {
         const recovery = clarifyReview();
-        evaluationTrace?.({rule:"consent_classifier_failure_recovery",decision:"fresh_consent_required"});
+        evaluationTrace?.({rule:consentClassifierFailed?"consent_classifier_failure_recovery":"semantic_consent_authorization_gate",decision:"fresh_consent_required"});
         return {...recovery, tryAutoBooking: false, reply: localizedChoice(recovery.replyLanguage,
           "I haven’t booked or sent your appointment request yet. ",
           "Hindi ko pa po na-book o naipasa ang appointment request ninyo. ",
