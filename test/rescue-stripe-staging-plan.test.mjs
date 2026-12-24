@@ -46,10 +46,21 @@ try {
  assert.equal(memberships.rows[0].n,0,"Temporary administrator membership must be removed");
  const ownership=await db.query("select r.rolname as owner from pg_proc p join pg_namespace n on n.oid=p.pronamespace join pg_roles r on r.oid=p.proowner where n.nspname='ecn_billing_private' and p.proname='record_test_rescue_payment'");
  assert.deepEqual(ownership.rows,[{owner:'ecn_billing_executor'}]);
+ const account='10000000-0000-4000-a000-000000000001';
+ const report='20000000-0000-4000-a000-000000000001';
+ await db.query('insert into clinic_accounts values ($1)',[account]);
+ await db.query("insert into clinic_rescue_reports values ($1,$2,$2,'settlement',now(),$3,null)",[report,account,JSON.stringify({currency:'PHP',share_minor:900000})]);
+ await assert.rejects(db.query("insert into clinic_billing_customers(account_id,environment,billing_email) values ($1,'live','billing@example.test')",[account]),/staging_customer_test_only/);
+ await db.query("insert into clinic_billing_customers(account_id,environment,billing_email) values ($1,'test','billing@example.test')",[account]);
+ await assert.rejects(db.query("insert into clinic_rescue_invoices(report_id,environment,account_id,amount_minor,currency) values ($1,'live',$2,900000,'PHP')",[report,account]),/staging_invoice_test_only/);
+ await db.query("insert into clinic_rescue_invoices(report_id,environment,account_id,amount_minor,currency) values ($1,'test',$2,900000,'PHP')",[report,account]);
+ const liveRows=await db.query("select (select count(*) from clinic_billing_customers where environment='live')+(select count(*) from clinic_rescue_invoices where environment='live') as n");
+ assert.equal(Number(liveRows.rows[0].n),0);
+
 
  await assert.rejects(db.exec(sql),/Billing objects already exist/);
  await db.exec('rollback');
  assert.equal(await count(),2);
  assert.equal(await exists(),true);
- console.log('PASS R6.3.2.5a.3.2 staging plan, target rejection, atomic rollback, duplicate rejection seven security failures and executor membership cleanup');
+ console.log('PASS R6.3.2.5a.3.2 staging plan, target rejection, atomic rollback, duplicate rejection seven security failures executor membership cleanup and test-only records');
 } finally {await db.close();}
