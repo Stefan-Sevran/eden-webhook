@@ -56,11 +56,22 @@ try {
  await db.query("insert into clinic_rescue_invoices(report_id,environment,account_id,amount_minor,currency) values ($1,'test',$2,900000,'PHP')",[report,account]);
  const liveRows=await db.query("select (select count(*) from clinic_billing_customers where environment='live')+(select count(*) from clinic_rescue_invoices where environment='live') as n");
  assert.equal(Number(liveRows.rows[0].n),0);
+ await db.exec('set role service_role');
+ try {
+  await assert.rejects(db.query("select public.record_test_rescue_payment($1,$2,$3,$3,$4,$5,$6,$7,now())",['evt_fixture',report,account,'in_fixture','cus_fixture',900000,'PHP']),/permission denied/);
+  await assert.rejects(db.query("insert into public.clinic_rescue_payment_evidence(environment,event_id,report_id,stripe_invoice_id,stripe_customer_id,amount_minor,currency,paid_at) values ('test',$1,$2,$3,$4,900000,'PHP',now())",['evt_fixture',report,'in_fixture','cus_fixture']),/permission denied/);
+  await db.query("update public.clinic_rescue_invoices set stripe_invoice_id='in_fixture',status='draft' where report_id=$1",[report]);
+  await db.query("update public.clinic_rescue_invoices set status='open' where report_id=$1",[report]);
+  await assert.rejects(db.query("update public.clinic_rescue_invoices set status='paid' where report_id=$1",[report]),/Matching payment evidence required/);
+  const state=await db.query("select status from public.clinic_rescue_invoices where report_id=$1",[report]);
+  assert.equal(state.rows[0].status,'open');
+ } finally {await db.exec('reset role');}
+
 
 
  await assert.rejects(db.exec(sql),/Billing objects already exist/);
  await db.exec('rollback');
  assert.equal(await count(),2);
  assert.equal(await exists(),true);
- console.log('PASS R6.3.2.5a.3.2 staging plan, target rejection, atomic rollback, duplicate rejection seven security failures executor membership cleanup and test-only records');
+ console.log('PASS R6.3.2.5a.3.2 staging plan, target rejection, atomic rollback, duplicate rejection seven security failures executor membership cleanup test-only records and legacy bypass rejection');
 } finally {await db.close();}
