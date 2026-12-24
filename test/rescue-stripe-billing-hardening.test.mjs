@@ -1,0 +1,44 @@
+import {PGlite} from '@electric-sql/pglite';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+const db=new PGlite();
+try {
+ await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
+ create table public.clinic_accounts(id uuid primary key);
+ create table public.clinic_rescue_reports(id uuid primary key, account_id uuid not null, kind text not null, approved_at timestamptz, snapshot jsonb not null, checkout_url text);
+ grant select on public.clinic_rescue_reports to service_role;`);
+ for(const file of ['rescue-stripe-billing-draft.sql','rescue-stripe-billing-hardening-draft.sql'])
+  await db.exec(fs.readFileSync(new URL('../sql/'+file,import.meta.url),'utf8'));
+ const a='10000000-0000-4000-a000-000000000001';
+ const ids=Array.from({length:7},(_,i)=>'20000000-0000-4000-a000-00000000000'+(i+1));
+ await db.query('insert into clinic_accounts values ($1)',[a]);
+ for(const id of ids) await db.query("insert into clinic_rescue_reports values ($1,$2,'settlement',now(),$3,null)",[id,a,JSON.stringify({currency:'PHP',share_minor:900000})]);
+ await db.exec('set role service_role');
+ await db.query("insert into clinic_billing_customers(account_id,environment,billing_email) values ($1,'test','billing@example.test')",[a]);
+ await db.exec("update clinic_billing_customers set stripe_customer_id='cus_test123'");
+ await assert.rejects(db.exec("update clinic_billing_customers set stripe_customer_id='cus_other'"),/Immutable Stripe customer identity/);
+ await assert.rejects(db.exec("update clinic_billing_customers set stripe_customer_id=null"),/Immutable Stripe customer identity/);
+ await db.exec("update clinic_billing_customers set billing_email='new@example.test'");
+ for(const id of ids) await db.query("insert into clinic_rescue_invoices(report_id,environment,account_id,amount_minor,currency) values ($1,'test',$2,900000,'PHP')",[id,a]);
+ const change=(i,status)=>db.query('update clinic_rescue_invoices set status=$2 where report_id=$1',[ids[i],status]);
+ const draft=i=>db.query("update clinic_rescue_invoices set stripe_invoice_id=$2,status='draft' where report_id=$1",[ids[i],'in_test'+i]);
+ await assert.rejects(change(0,'paid'),/Invalid invoice status transition/);
+ await assert.rejects(change(0,'open'),/Invalid invoice status transition/);
+ await assert.rejects(db.query("update clinic_rescue_invoices set stripe_invoice_id='in_wrong' where report_id=$1",[ids[0]]),/assignment requires reservation/);
+ await draft(0);
+ await assert.rejects(change(0,'paid'),/Invalid invoice status transition/);
+ await assert.rejects(db.query("update clinic_rescue_invoices set stripe_invoice_id='in_other' where report_id=$1",[ids[0]]),/Immutable Stripe invoice identity/);
+ await assert.rejects(db.query("update clinic_rescue_invoices set stripe_invoice_id=null where report_id=$1",[ids[0]]),/Immutable Stripe invoice identity/);
+ await change(0,'open'); await change(0,'paid'); await change(0,'paid');
+ for(const status of ['open','draft','reserved','void','uncollectible','reconcile']) await assert.rejects(change(0,status),/Invalid invoice status transition/);
+ await draft(1); await change(1,'void'); await assert.rejects(change(1,'open'),/Invalid invoice status transition/);
+ await draft(2); await change(2,'open'); await change(2,'uncollectible');
+ await change(3,'reconcile'); await assert.rejects(change(3,'draft'),/Invalid invoice status transition/);
+ await draft(4); await change(4,'reconcile');
+ await draft(5); await change(5,'open'); await change(5,'reconcile');
+ await draft(6); await change(6,'open'); await change(6,'void');
+ assert.deepEqual((await db.query('select status from clinic_rescue_invoices order by report_id')).rows.map(r=>r.status),['paid','void','uncollectible','reconcile','reconcile','reconcile','void']);
+ await db.exec('reset role; set role authenticated');
+ await assert.rejects(db.exec("update clinic_rescue_invoices set status='paid'"),/permission denied/);
+ console.log('PASS R6.1 immutable Stripe identities, allowed lifecycle, terminal states and client access restrictions');
+} finally {await db.close();}
