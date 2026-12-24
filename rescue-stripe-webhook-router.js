@@ -28,4 +28,10 @@ function createTestEvidenceWebhookRouter({stripe,db,secret}){
  const {reconcileTestPaymentWithEvidence,createEvidencePaymentStore}=require("./rescue-stripe-evidence-webhook");
  return createRouter({stripe,store:createEvidencePaymentStore(db),secret},reconcileTestPaymentWithEvidence);
 }
-module.exports={createTestWebhookRouter,createTestEvidenceWebhookRouter};
+// Explicit restricted path; never falls back to the public reconciliation function.
+function createTestPrivateWebhookRouter({stripe,db,secret}){
+ const {reconcileTestPaymentWithEvidence}=require("./rescue-stripe-evidence-webhook");
+ const {createPrivatePaymentStore}=require("./rescue-stripe-private-payment-store");
+ return createRouter({stripe,store:createPrivatePaymentStore(db),secret},reconcileTestPaymentWithEvidence);
+}
+module.exports={createTestWebhookRouter,createTestEvidenceWebhookRouter,createTestPrivateWebhookRouter};
