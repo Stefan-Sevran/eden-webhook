@@ -38,10 +38,10 @@ function buildStagingProvisioningPlan(projectId) {
  "revoke insert on public.clinic_rescue_payment_evidence from service_role;"
  ].join("\n");
  const assertions = [
- " if exists(select 1 from unnest(array['anon','authenticated','service_role','ecn_billing_test']) as u(role_name) where has_function_privilege(u.role_name,'public.record_test_rescue_payment(text,uuid,uuid,uuid,text,text,bigint,text,timestamptz)','EXECUTE')) then raise exception 'Legacy reconciliation access remains'; end if;",
- " if has_table_privilege('service_role','public.clinic_rescue_payment_evidence','INSERT') or has_any_column_privilege('service_role','public.clinic_rescue_payment_evidence','INSERT') then raise exception 'Direct payment evidence insertion remains'; end if;",
 
  "do $security$ declare t text; begin",
+ " if exists(select 1 from unnest(array['anon','authenticated','service_role','ecn_billing_test']) as u(role_name) where has_function_privilege(u.role_name,'public.record_test_rescue_payment(text,uuid,uuid,uuid,text,text,bigint,text,timestamptz)','EXECUTE')) then raise exception 'Legacy reconciliation access remains'; end if;",
+ " if has_table_privilege('service_role','public.clinic_rescue_payment_evidence','INSERT') or has_any_column_privilege('service_role','public.clinic_rescue_payment_evidence','INSERT') then raise exception 'Direct payment evidence insertion remains'; end if;",
  " foreach t in array array['clinic_billing_customers','clinic_rescue_invoices','clinic_rescue_payment_evidence'] loop",
  " if not exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relname=t and c.relrowsecurity) then raise exception 'Billing RLS missing'; end if;",
  " if exists(select 1 from unnest(array['anon','authenticated','ecn_billing_test']) as u(role_name) where has_table_privilege(u.role_name,'public.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') or has_any_column_privilege(u.role_name,'public.'||t,'SELECT,INSERT,UPDATE,REFERENCES')) then raise exception 'Unexpected billing table access'; end if;",
