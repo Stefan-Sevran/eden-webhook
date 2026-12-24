@@ -10,6 +10,11 @@ function buildStagingProvisioningPlan(projectId) {
  const last = parts.pop();
  if (!/^\s*begin;/im.test(last) || !/commit;\s*$/i.test(last)) throw Error("Unexpected role draft transaction");
  parts.push(last.replace(/^\s*begin;/im,"").replace(/commit;\s*$/i,""));
+ // Grant execution while the provisioning administrator still owns the function.
+ const executeGrant = "grant execute on function ecn_billing_private.record_test_rescue_payment(text,uuid,uuid,uuid,text,text,bigint,text,timestamptz) to ecn_billing_test;";
+ const createGrant = "grant create on schema ecn_billing_private to ecn_billing_executor;";
+ if (parts[3].split(executeGrant).length !== 2 || parts[3].split(createGrant).length !== 2) throw Error("Unexpected private function grant sequence");
+ parts[3]=parts[3].replace(executeGrant,"").replace(createGrant,()=>executeGrant+"\n"+createGrant);
  // PostgreSQL 16+ managed administrators need SET membership to transfer ownership.
  const ownership = "alter function ecn_billing_private.record_test_rescue_payment(text,uuid,uuid,uuid,text,text,bigint,text,timestamptz) owner to ecn_billing_executor;";
  if (!parts[3].includes(ownership)) throw Error("Unexpected ownership transfer");
