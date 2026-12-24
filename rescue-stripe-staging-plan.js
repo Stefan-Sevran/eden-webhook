@@ -33,7 +33,14 @@ function buildStagingProvisioningPlan(projectId) {
  "alter table public.clinic_billing_customers add constraint staging_customer_test_only check(environment='test');",
  "alter table public.clinic_rescue_invoices add constraint staging_invoice_test_only check(environment='test');"
  ].join("\n");
+ const restrictLegacy = [
+ "revoke execute on function public.record_test_rescue_payment(text,uuid,uuid,uuid,text,text,bigint,text,timestamptz) from public,anon,authenticated,service_role;",
+ "revoke insert on public.clinic_rescue_payment_evidence from service_role;"
+ ].join("\n");
  const assertions = [
+ " if exists(select 1 from unnest(array['anon','authenticated','service_role','ecn_billing_test']) as u(role_name) where has_function_privilege(u.role_name,'public.record_test_rescue_payment(text,uuid,uuid,uuid,text,text,bigint,text,timestamptz)','EXECUTE')) then raise exception 'Legacy reconciliation access remains'; end if;",
+ " if has_table_privilege('service_role','public.clinic_rescue_payment_evidence','INSERT') or has_any_column_privilege('service_role','public.clinic_rescue_payment_evidence','INSERT') then raise exception 'Direct payment evidence insertion remains'; end if;",
+
  "do $security$ declare t text; begin",
  " foreach t in array array['clinic_billing_customers','clinic_rescue_invoices','clinic_rescue_payment_evidence'] loop",
  " if not exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relname=t and c.relrowsecurity) then raise exception 'Billing RLS missing'; end if;",
@@ -46,6 +53,6 @@ function buildStagingProvisioningPlan(projectId) {
  " if not has_function_privilege('ecn_billing_test','ecn_billing_private.record_test_rescue_payment(text,uuid,uuid,uuid,text,text,bigint,text,timestamptz)','EXECUTE') then raise exception 'Missing billing function access'; end if;",
  "end $security$;"
  ].join("\n");
- return {projectId, sql:["begin;",preflight,...parts,testOnly,assertions,"commit;"].join("\n")};
+ return {projectId, sql:["begin;",preflight,...parts,testOnly,restrictLegacy,assertions,"commit;"].join("\n")};
 }
 module.exports={buildStagingProvisioningPlan,STAGING_PROJECT};
