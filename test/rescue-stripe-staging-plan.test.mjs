@@ -42,9 +42,14 @@ try {
  await db.exec(sql);
  assert.equal(await count(),2);
  assert.equal(await exists(),true);
+ const memberships=await db.query("select count(*)::int as n from pg_auth_members m join pg_roles r on r.oid=m.roleid join pg_roles u on u.oid=m.member where r.rolname='ecn_billing_executor' and u.rolname=current_user");
+ assert.equal(memberships.rows[0].n,0,"Temporary administrator membership must be removed");
+ const ownership=await db.query("select r.rolname as owner from pg_proc p join pg_namespace n on n.oid=p.pronamespace join pg_roles r on r.oid=p.proowner where n.nspname='ecn_billing_private' and p.proname='record_test_rescue_payment'");
+ assert.deepEqual(ownership.rows,[{owner:'ecn_billing_executor'}]);
+
  await assert.rejects(db.exec(sql),/Billing objects already exist/);
  await db.exec('rollback');
  assert.equal(await count(),2);
  assert.equal(await exists(),true);
- console.log('PASS R6.3.2.5a.3.2 staging plan, target rejection, atomic rollback, duplicate rejection and seven security failures');
+ console.log('PASS R6.3.2.5a.3.2 staging plan, target rejection, atomic rollback, duplicate rejection seven security failures and executor membership cleanup');
 } finally {await db.close();}
