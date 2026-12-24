@@ -20,11 +20,11 @@ try {
  await db.query('insert into public.clinic_accounts values ($1)',[account]);
  await db.query('insert into public.clinic_rescue_reports values ($1,$2,$3,$4,$5,null)',[reportId,account,report.kind,report.approved_at,JSON.stringify(report.snapshot)]);
  console.log('Sandbox report:',reportId);
- const customer=await stripe.customers.create({name:'ECN Sandbox — fictional clinic',metadata:{clinic_account_id:account,ecn_sandbox:'true'}});
+ const customer=await stripe.customers.create({name:'ECN Sandbox — fictional clinic',email:'billing@example.com',metadata:{clinic_account_id:account,ecn_sandbox:'true'}});
  if(customer.livemode!==false) throw Error('Unexpected customer mode');
  console.log('Test customer:',customer.id);
  await db.exec('set role service_role');
- await db.query("insert into public.clinic_billing_customers(account_id,environment,billing_email,stripe_customer_id) values ($1,'test','billing@example.test',$2)",[account,customer.id]);
+ await db.query("insert into public.clinic_billing_customers(account_id,environment,billing_email,stripe_customer_id) values ($1,'test','billing@example.com',$2)",[account,customer.id]);
  const store=storeModule.createInvoiceStore(db);
  const args={store,stripe,report,customer};
  const result=await orchestration.reserveTestInvoice(args);
