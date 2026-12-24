@@ -10,6 +10,19 @@ function buildStagingProvisioningPlan(projectId) {
  const last = parts.pop();
  if (!/^\s*begin;/im.test(last) || !/commit;\s*$/i.test(last)) throw Error("Unexpected role draft transaction");
  parts.push(last.replace(/^\s*begin;/im,"").replace(/commit;\s*$/i,""));
+ // PostgreSQL 16+ managed administrators need SET membership to transfer ownership.
+ const ownership = "alter function ecn_billing_private.record_test_rescue_payment(text,uuid,uuid,uuid,text,text,bigint,text,timestamptz) owner to ecn_billing_executor;";
+ if (!parts[3].includes(ownership)) throw Error("Unexpected ownership transfer");
+ parts[3]=parts[3].replace(ownership,[
+ "do $membership$ begin",
+ " execute format('grant ecn_billing_executor to %I with set true, inherit false',current_user);",
+ "end $membership$;",
+ ownership,
+ "do $membership$ begin",
+ " execute format('revoke ecn_billing_executor from %I',current_user);",
+ " if pg_has_role(current_user,'ecn_billing_executor','MEMBER') and not (select rolsuper from pg_roles where rolname=current_user) then raise exception 'Temporary executor membership remains'; end if;",
+ "end $membership$;"
+ ].join("\n"));
  const preflight = [
  "do $preflight$ begin",
  " if to_regclass('public.clinic_accounts') is null or to_regclass('public.clinic_rescue_reports') is null then raise exception 'Missing prerequisite tables'; end if;",
