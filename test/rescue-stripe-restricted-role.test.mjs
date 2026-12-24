@@ -52,7 +52,7 @@ try {
  assert.equal(await record(args(0)),'paid');
  assert.equal(await record(args(0)),'existing');
  await assert.rejects(record(args(1,'evt_test0')),/Payment event identity conflict/);
- await db.exec('reset session authorization');
+ await db.exec('reset session authorization; reset role; set role service_role');
  assert.deepEqual(await state(0),{status:'paid',evidence:1});
  assert.deepEqual(await state(1),{status:'open',evidence:0});
  console.log('PASS R6.3.2.4b restricted reconciliation, denied direct access, role isolation and replay');
