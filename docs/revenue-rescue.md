@@ -13,3 +13,10 @@ For an approved positive monthly settlement, create an amount-specific checkout 
     node scripts/attach-rescue-checkout.mjs REPORT_UUID PHP 1500.00 HTTPS_CHECKOUT_URL
 
 The command checks the approved amount and currency. The Workspace renders the same URL as a button and a locally generated QR code. The payment provider records payment. Attaching a link or approving a report does not collect funds.
+
+
+## Stripe billing integration — development status
+
+2026-12-24: genuine Stripe test draft smoke test passed at 0d2d87b (PHP 9000.00, duplicate replay blocked, no finalization or email). Local PostgreSQL integration and existing RRReport regression tests passed. The sandbox uses an isolated ephemeral database, not deployed Supabase.
+
+Before production invoice reservation, require a valid clinic-account billing email and verify the Stripe customer matches the persisted account and environment. Missing billing details must not acquire a reservation. Invoice finalization, hosted payment link, durable reconciliation, webhook verification, and Workspace integration remain pending. Never use live keys in sandbox scripts.
