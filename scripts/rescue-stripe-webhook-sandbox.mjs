@@ -1,0 +1,33 @@
+import express from 'express';
+import Stripe from 'stripe';
+import {PGlite} from '@electric-sql/pglite';
+import fs from 'node:fs';
+import router from '../rescue-stripe-webhook-router.js';
+import payment from '../rescue-stripe-payment-store.js';
+const key=process.env.STRIPE_TEST_SECRET_KEY,secret=process.env.STRIPE_TEST_WEBHOOK_SECRET;
+const id=process.argv[2];
+if(!/^sk_test_\S+$/.test(key||'')||!/^whsec_\S+$/.test(secret||'')||!/^in_[A-Za-z0-9]+$/.test(id||'')) throw Error('Test key, webhook signing secret and sandbox invoice ID required');
+const stripe=new Stripe(key);
+const db=new PGlite();
+try {
+ const i=await stripe.invoices.retrieve(id);
+ const {rescue_report_id:r,clinic_account_id:a,clinic_location_id:l}=i.metadata||{};
+ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+ if(i.livemode!==false||!['open','paid'].includes(i.status)||i.currency!=='php'||i.total!==900000||![r,a,l].every(v=>uuid.test(v||''))||typeof i.customer!=='string')throw Error('Expected ECN sandbox invoice');
+ const c=await stripe.customers.retrieve(i.customer);
+ if(c.deleted||c.livemode!==false||c.metadata?.clinic_account_id!==a||c.email!=='billing@example.com')throw Error('Expected fictional sandbox customer');
+ await db.exec('create role anon; create role authenticated; create role service_role bypassrls; create table public.clinic_accounts(id uuid primary key); create table public.clinic_rescue_reports(id uuid primary key, account_id uuid not null, location_id uuid not null, kind text not null, approved_at timestamptz, snapshot jsonb not null, checkout_url text); grant select on public.clinic_rescue_reports to service_role;');
+ await db.exec(fs.readFileSync(new URL('../sql/rescue-stripe-billing-draft.sql',import.meta.url),'utf8'));
+ await db.query('insert into public.clinic_accounts values ($1)',[a]);
+ await db.query("insert into public.clinic_rescue_reports values ($1,$2,$3,'settlement',now(),$4,null)",[r,a,l,JSON.stringify({currency:'PHP',share_minor:900000})]);
+ await db.exec('set role service_role');
+ await db.query("insert into public.clinic_billing_customers values ($1,'test',$2,$3)",[a,c.email,c.id]);
+ await db.query("insert into public.clinic_rescue_invoices(report_id,environment,account_id,amount_minor,currency) values ($1,'test',$2,900000,'PHP')",[r,a]);
+ await db.query("update public.clinic_rescue_invoices set status='open',stripe_invoice_id=$1",[i.id]);
+ const app=express(),store=payment.createPaymentStore(db);
+ app.use('/webhook',router.createTestWebhookRouter({stripe,secret,store:{async markPaid(row){const status=await store.markPaid(row);console.log('Reconciliation:',status);return status;}}}));
+ app.get('/status',async(req,res)=>{try{res.json((await db.query("select status,currency,amount_minor from public.clinic_rescue_invoices")).rows.map(row=>({...row,amount_minor:String(row.amount_minor)})));}catch{res.sendStatus(503);}});
+ const server=app.listen(4242,'127.0.0.1',()=>console.log('Sandbox listening on 127.0.0.1:4242; local fixture starts open'));
+ server.on('error',()=>{console.error('Sandbox listener failed');process.exitCode=1;void db.close();});
+ process.once('SIGINT',()=>{server.closeAllConnections();server.close(async()=>{await db.close();});});
+} catch {console.error('Sandbox setup failed; verify test invoice and local configuration');await db.close();process.exitCode=1;}
