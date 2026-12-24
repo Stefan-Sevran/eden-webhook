@@ -20,7 +20,7 @@ function buildStagingProvisioningPlan(projectId) {
  ownership,
  "do $membership$ begin",
  " execute format('revoke ecn_billing_executor from %I',current_user);",
- " if pg_has_role(current_user,'ecn_billing_executor','MEMBER') and not (select rolsuper from pg_roles where rolname=current_user) then raise exception 'Temporary executor membership remains'; end if;",
+ " if exists(select 1 from pg_auth_members m join pg_roles r on r.oid=m.roleid join pg_roles u on u.oid=m.member join pg_roles g on g.oid=m.grantor where r.rolname='ecn_billing_executor' and not (u.rolname=current_user and g.rolname='supabase_admin' and m.admin_option and not m.set_option and not m.inherit_option)) then raise exception 'Unexpected executor membership remains'; end if;",
  "end $membership$;"
  ].join("\n"));
  const preflight = [
