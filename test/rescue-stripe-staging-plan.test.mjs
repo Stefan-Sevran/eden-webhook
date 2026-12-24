@@ -39,6 +39,21 @@ try {
   assert.equal(await count(),0);
   assert.equal(await exists(),false);
  }
+ // Inject grants immediately before the refined membership assertion.
+ const membershipCases=[
+ "grant ecn_billing_executor to postgres with set true, inherit false;",
+ "grant ecn_billing_executor to postgres with set false, inherit true;",
+ "grant ecn_billing_executor to postgres with admin true, set false, inherit false;",
+ "grant ecn_billing_executor to ecn_billing_test with set false, inherit false;"
+ ];
+ for(const injection of membershipCases){
+  const unsafe=sql.replace(" if exists(select 1 from pg_auth_members",()=> " "+injection+"\n if exists(select 1 from pg_auth_members");
+  assert.notEqual(unsafe,sql);
+  await assert.rejects(db.exec(unsafe),/Unexpected executor membership remains/);
+  await db.exec('rollback');
+  assert.equal(await count(),0);
+  assert.equal(await exists(),false);
+ }
  await db.exec(sql);
  assert.equal(await count(),2);
  assert.equal(await exists(),true);
@@ -73,5 +88,5 @@ try {
  await db.exec('rollback');
  assert.equal(await count(),2);
  assert.equal(await exists(),true);
- console.log('PASS R6.3.2.5a.3.2 staging plan, target rejection, atomic rollback, duplicate rejection seven security failures executor membership cleanup test-only records and legacy bypass rejection');
+ console.log('PASS R6.3.2.5a.3.2 staging plan, target rejection, atomic rollback, duplicate rejection seven security failures executor membership cleanup test-only records legacy bypass rejection and four membership rejection cases');
 } finally {await db.close();}
