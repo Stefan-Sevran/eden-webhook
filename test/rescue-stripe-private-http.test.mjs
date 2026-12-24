@@ -33,8 +33,8 @@ try {
  await db.exec('reset role');
  await db.exec(fs.readFileSync(new URL('../sql/rescue-stripe-restricted-role-draft.sql',import.meta.url),'utf8'));
  await db.exec(`alter table public.clinic_rescue_reports enable row level security;
- create function public.test_fail_paid() returns trigger language plpgsql as $
- begin if new.status='paid' and new.stripe_invoice_id='in_test1' then raise exception 'Injected paid update failure'; end if; return new; end $;
+ create function public.test_fail_paid() returns trigger language plpgsql as $test_body$
+ begin if new.status='paid' and new.stripe_invoice_id='in_test1' then raise exception 'Injected paid update failure'; end if; return new; end $test_body$;
  create trigger zz_test_fail_paid before update on public.clinic_rescue_invoices for each row execute function public.test_fail_paid();
  set session authorization ecn_billing_test;`);
  const paidAt=Math.floor(Date.now()/1000)-3600;
