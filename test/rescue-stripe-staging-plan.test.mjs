@@ -22,6 +22,23 @@ try {
  await db.exec('rollback');
  assert.equal(await count(),0);
  assert.equal(await exists(),false);
+ const unsafeCases=[
+ ["alter table public.clinic_rescue_invoices disable row level security;",/Billing RLS missing/],
+ ["grant select on public.clinic_rescue_invoices to authenticated;",/Unexpected billing table access/],
+ ["grant select(amount_minor) on public.clinic_rescue_invoices to ecn_billing_test;",/Unexpected billing table access/],
+ ["alter role ecn_billing_test login;",/Unsafe billing roles/],
+ ["grant ecn_billing_executor to ecn_billing_test;",/Unexpected executor membership/],
+ ["grant usage on schema ecn_billing_private to anon;",/Unexpected private function access/],
+ ["revoke execute on function ecn_billing_private.record_test_rescue_payment(text,uuid,uuid,uuid,text,text,bigint,text,timestamptz) from ecn_billing_test;",/Missing billing function access/]
+ ];
+ for(const [injection,expected] of unsafeCases){
+  const unsafe=sql.replace("do $security$",()=>injection+"\ndo $security$");
+  assert.notEqual(unsafe,sql);
+  await assert.rejects(db.exec(unsafe),expected);
+  await db.exec('rollback');
+  assert.equal(await count(),0);
+  assert.equal(await exists(),false);
+ }
  await db.exec(sql);
  assert.equal(await count(),2);
  assert.equal(await exists(),true);
@@ -29,5 +46,5 @@ try {
  await db.exec('rollback');
  assert.equal(await count(),2);
  assert.equal(await exists(),true);
- console.log('PASS R6.3.2.5a.3.2 staging plan, target rejection, atomic rollback and duplicate rejection');
+ console.log('PASS R6.3.2.5a.3.2 staging plan, target rejection, atomic rollback, duplicate rejection and seven security failures');
 } finally {await db.close();}
