@@ -1,0 +1,35 @@
+import {PGlite} from '@electric-sql/pglite';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+const db=new PGlite();
+try {
+ await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
+ create table public.clinic_accounts(id uuid primary key);
+ create table public.clinic_rescue_reports(id uuid primary key, account_id uuid not null, kind text not null, approved_at timestamptz, snapshot jsonb not null, checkout_url text);
+ grant select on public.clinic_rescue_reports to service_role;`);
+ await db.exec(fs.readFileSync(new URL('../sql/rescue-stripe-billing-draft.sql',import.meta.url),'utf8'));
+ const a='10000000-0000-4000-a000-000000000001', b='10000000-0000-4000-a000-000000000002';
+ const ids=Array.from({length:5},(_,i)=>'20000000-0000-4000-a000-00000000000'+(i+1));
+ await db.query('insert into clinic_accounts values ($1),($2)',[a,b]);
+ for(let i=0;i<ids.length;i++) await db.query('insert into clinic_rescue_reports values ($1,$2,$3,$4,$5,$6)',[ids[i],a,i===2?'results':'settlement',i===1?null:new Date().toISOString(),JSON.stringify({currency:'PHP',share_minor:i===3?0:900000}),i===4?'https://example.test/pay':null]);
+ await db.exec('set role service_role');
+ for(const account of [a,b]) for(const env of ['test','live']) await db.query('insert into clinic_billing_customers(account_id,environment,billing_email) values ($1,$2,$3)',[account,env,'billing@example.test']);
+ const reserve=(id=ids[0],env='test',account=a,amount=900000,currency='PHP')=>db.query('insert into clinic_rescue_invoices(report_id,environment,account_id,amount_minor,currency) values ($1,$2,$3,$4,$5)',[id,env,account,amount,currency]);
+ await assert.rejects(reserve(ids[0],'test',b),/approved settlement/);
+ await assert.rejects(reserve(ids[0],'test',a,900001),/approved settlement/);
+ await assert.rejects(reserve(ids[0],'test',a,900000,'THB'),/approved settlement/);
+ for(const id of ids.slice(1)) await assert.rejects(reserve(id));
+ await reserve();
+ await assert.rejects(reserve(),/duplicate key/);
+ await reserve(ids[0],'live');
+ await assert.rejects(db.query("update clinic_rescue_invoices set amount_minor=1"),/permission denied/);
+ await assert.rejects(db.query("update clinic_rescue_invoices set status='paid'"),/check constraint/);
+ await db.query("update clinic_rescue_invoices set stripe_invoice_id='in_test123',status='draft' where environment='test'");
+ assert.equal((await db.query("select count(*)::int n from clinic_rescue_invoices")).rows[0].n,2);
+ await db.exec('reset role; set role authenticated');
+ await assert.rejects(db.query('select * from clinic_rescue_invoices'),/permission denied/);
+ await assert.rejects(db.query('select * from clinic_billing_customers'),/permission denied/);
+ await db.exec('reset role; set role anon');
+ await assert.rejects(db.query('select * from clinic_rescue_invoices'),/permission denied/);
+ console.log('PASS billing reservations, approved amount, currency, account isolation, duplicate prevention, environment separation and access restrictions');
+} finally {await db.close();}
