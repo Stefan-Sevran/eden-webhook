@@ -1,7 +1,10 @@
 import {PGlite} from '@electric-sql/pglite';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-const db=new PGlite();
+import os from 'node:os';
+import path from 'node:path';
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ecn-role-test-'));
+let db=new PGlite(dir);
 try {
  await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
  create table public.clinic_accounts(id uuid primary key);
@@ -52,8 +55,11 @@ try {
  assert.equal(await record(args(0)),'paid');
  assert.equal(await record(args(0)),'existing');
  await assert.rejects(record(args(1,'evt_test0')),/Payment event identity conflict/);
- await db.exec('reset session authorization; reset role; set role service_role');
+ // Close the restricted session completely and reopen the same persisted database.
+ await db.close();
+ db=new PGlite(dir);
+ await db.exec('set role service_role');
  assert.deepEqual(await state(0),{status:'paid',evidence:1});
  assert.deepEqual(await state(1),{status:'open',evidence:0});
  console.log('PASS R6.3.2.4b restricted reconciliation, denied direct access, role isolation and replay');
-} finally {await db.close();}
+} finally {try {await db.close();} finally {fs.rmSync(dir,{recursive:true,force:true});}}
