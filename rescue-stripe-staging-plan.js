@@ -29,6 +29,10 @@ function buildStagingProvisioningPlan(projectId) {
  " if to_regclass('public.clinic_billing_customers') is not null or to_regclass('public.clinic_rescue_invoices') is not null or to_regclass('public.clinic_rescue_payment_evidence') is not null or to_regnamespace('ecn_billing_private') is not null or exists(select 1 from pg_roles where rolname in ('ecn_billing_test','ecn_billing_executor')) then raise exception 'Billing objects already exist'; end if;",
  "end $preflight$;"
  ].join("\n");
+ const testOnly = [
+ "alter table public.clinic_billing_customers add constraint staging_customer_test_only check(environment='test');",
+ "alter table public.clinic_rescue_invoices add constraint staging_invoice_test_only check(environment='test');"
+ ].join("\n");
  const assertions = [
  "do $security$ declare t text; begin",
  " foreach t in array array['clinic_billing_customers','clinic_rescue_invoices','clinic_rescue_payment_evidence'] loop",
@@ -42,6 +46,6 @@ function buildStagingProvisioningPlan(projectId) {
  " if not has_function_privilege('ecn_billing_test','ecn_billing_private.record_test_rescue_payment(text,uuid,uuid,uuid,text,text,bigint,text,timestamptz)','EXECUTE') then raise exception 'Missing billing function access'; end if;",
  "end $security$;"
  ].join("\n");
- return {projectId, sql:["begin;",preflight,...parts,assertions,"commit;"].join("\n")};
+ return {projectId, sql:["begin;",preflight,...parts,testOnly,assertions,"commit;"].join("\n")};
 }
 module.exports={buildStagingProvisioningPlan,STAGING_PROJECT};
