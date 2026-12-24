@@ -35,6 +35,6 @@ try {
  if(invoice.livemode!==false||invoice.status!=='draft'||invoice.total!==900000||invoice.currency!=='php'||invoice.metadata?.rescue_report_id!==reportId) throw Error('Final verification failed');
  console.log('PASS genuine Stripe test draft: PHP 9000.00; duplicate replay blocked; no finalization or email.');
 } catch(error) {
- console.error('Sandbox failed:',error.code||error.type||'verification error');
+ console.error('Sandbox failed:',JSON.stringify({type:error.type,code:error.code,param:error.param,message:String(error.message||'').replace(/(?:sk|rk)_(?:test|live)_[A-Za-z0-9]+/g,'[redacted]'),requestId:error.requestId,statusCode:error.statusCode}));
  process.exitCode=1;
 } finally {await db.close();}
