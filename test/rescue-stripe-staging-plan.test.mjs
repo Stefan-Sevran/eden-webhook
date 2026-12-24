@@ -1,0 +1,33 @@
+import {PGlite} from '@electric-sql/pglite';
+import assert from 'node:assert/strict';
+import plan from '../rescue-stripe-staging-plan.js';
+const {buildStagingProvisioningPlan,STAGING_PROJECT}=plan;
+for(const id of [undefined,null,'production','eden-operations-staging','',STAGING_PROJECT+'x']) assert.throws(()=>buildStagingProvisioningPlan(id),/Only the Eden staging project/);
+const {sql}=buildStagingProvisioningPlan(STAGING_PROJECT);
+const fixture=`create role anon; create role authenticated; create role service_role bypassrls;
+ create table public.clinic_accounts(id uuid primary key);
+ create table public.clinic_rescue_reports(id uuid primary key, account_id uuid not null, location_id uuid not null, kind text not null, approved_at timestamptz, snapshot jsonb not null, checkout_url text);
+ grant select on public.clinic_rescue_reports to service_role;
+ alter table public.clinic_rescue_reports enable row level security;`;
+const db=new PGlite();
+const count=async()=>(await db.query("select count(*)::int as n from pg_roles where rolname in ('ecn_billing_test','ecn_billing_executor')")).rows[0].n;
+const exists=async()=>(await db.query("select to_regclass('public.clinic_rescue_invoices') is not null as present")).rows[0].present;
+try {
+ await assert.rejects(db.exec(sql),/Missing prerequisite tables/);
+ await db.exec('rollback');
+ await db.exec(fixture);
+ const broken=sql.replace(/commit;\s*$/i,"select 1/0; commit;");
+ assert.notEqual(broken,sql);
+ await assert.rejects(db.exec(broken),/division by zero/);
+ await db.exec('rollback');
+ assert.equal(await count(),0);
+ assert.equal(await exists(),false);
+ await db.exec(sql);
+ assert.equal(await count(),2);
+ assert.equal(await exists(),true);
+ await assert.rejects(db.exec(sql),/Billing objects already exist/);
+ await db.exec('rollback');
+ assert.equal(await count(),2);
+ assert.equal(await exists(),true);
+ console.log('PASS R6.3.2.5a.3.2 staging plan, target rejection, atomic rollback and duplicate rejection');
+} finally {await db.close();}
