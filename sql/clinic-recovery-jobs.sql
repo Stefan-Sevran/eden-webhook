@@ -56,3 +56,36 @@ language sql security invoker set search_path='' as $$
 $$;
 revoke all on function public.claim_clinic_recovery_job(integer,integer) from public,anon,authenticated;
 grant execute on function public.claim_clinic_recovery_job(integer,integer) to service_role;
+
+
+-- Only the current, unexpired evaluation owner can finish or defer a job.
+create or replace function public.finish_clinic_recovery_job(
+ p_lifecycle uuid,p_revision bigint,p_token uuid,p_result text,
+ p_retry_seconds integer default 30,p_max_attempts integer default 5)
+returns boolean language sql security invoker set search_path='' as $$
+ with changed as (
+ update public.clinic_recovery_jobs j set
+ state=case when p_result='retry' then case when j.attempts>=p_max_attempts then 'review' else 'pending' end else p_result end,
+ available_at=case when p_result='retry' then now()+make_interval(secs=>p_retry_seconds) else now() end,
+ lease_token=null,lease_until=null,updated_at=now()
+ where j.lifecycle_id=p_lifecycle and j.revision=p_revision and j.lease_token=p_token
+ and j.state='processing' and j.lease_until>now()
+ and p_result in ('done','review','retry')
+ and p_retry_seconds between 1 and 3600 and p_max_attempts between 1 and 20
+ returning j.lifecycle_id
+ ) select exists(select 1 from changed);
+$$;
+-- Recover exhausted jobs even when the last worker crashed before finishing.
+create or replace function public.review_exhausted_clinic_recovery_jobs(p_max_attempts integer default 5)
+returns bigint language sql security invoker set search_path='' as $$
+ with changed as (
+ update public.clinic_recovery_jobs j set state='review',lease_token=null,lease_until=null,updated_at=now()
+ where p_max_attempts between 1 and 20 and j.attempts>=p_max_attempts
+ and ((j.state='processing' and j.lease_until<=now()) or (j.state='pending' and j.available_at<=now()))
+ returning j.lifecycle_id
+ ) select count(*) from changed;
+$$;
+revoke all on function public.finish_clinic_recovery_job(uuid,bigint,uuid,text,integer,integer) from public,anon,authenticated;
+grant execute on function public.finish_clinic_recovery_job(uuid,bigint,uuid,text,integer,integer) to service_role;
+revoke all on function public.review_exhausted_clinic_recovery_jobs(integer) from public,anon,authenticated;
+grant execute on function public.review_exhausted_clinic_recovery_jobs(integer) to service_role;
