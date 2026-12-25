@@ -9,7 +9,7 @@ const markets = Object.freeze({
 // This transport is intentionally not wired to any webhook or scheduler.
 function createMissedCallSms({ accountSid, authToken, enabledCountries = [], fetchImpl = fetch } = {}) {
   const enabled = new Set(enabledCountries);
-  async function send({ country, to, approvedClinicName, eligible = false, clinicEnabled = false } = {}) {
+  async function send({ country, to, approvedClinicName, eligible = false, clinicEnabled = false, statusCallback } = {}) {
     const market = Object.hasOwn(markets, country) ? markets[country] : null;
     if (!market || !enabled.has(country) || clinicEnabled !== true || eligible !== true)
       return { status: "skipped", reason: "disabled_or_ineligible" };
@@ -24,7 +24,7 @@ function createMissedCallSms({ accountSid, authToken, enabledCountries = [], fet
         method: "POST",
         headers: { Authorization: "Basic " + Buffer.from(accountSid + ":" + authToken).toString("base64"),
           "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ From: market.sender, To: to, Body: body }),
+        body: new URLSearchParams({ From: market.sender, To: to, Body: body, ...(statusCallback ? { StatusCallback: statusCallback } : {}) }),
         signal: AbortSignal.timeout(8000)
       });
       if (!response.ok) return { status: response.status >= 500 || response.status === 408 ? "unknown" : "rejected", httpStatus: response.status };
