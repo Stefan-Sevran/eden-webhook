@@ -44,6 +44,26 @@ app.use(express.json({
 }));
 
 
+// Observation-only lifecycle integration; explicitly disabled by default.
+let voiceLifecycleDispatch = null;
+if (process.env.VOICE_LIFECYCLE_ENABLED === "true") {
+  try {
+    if (!process.env.VOICE_LIFECYCLE_DATABASE_URL || !process.env.ELEVEN_WEBHOOK_SECRET ||
+        !process.env.TWILIO_VOICE_ACCOUNT_SID) throw Error("Missing lifecycle configuration");
+    const routes = JSON.parse(process.env.VOICE_LIFECYCLE_ROUTES || "[]");
+    if (!Array.isArray(routes) || !routes.length) throw Error("Missing lifecycle routes");
+    const { Pool } = require("pg");
+    const db = new Pool({connectionString:process.env.VOICE_LIFECYCLE_DATABASE_URL,
+      max:2,connectionTimeoutMillis:2000,statement_timeout:2000});
+    db.on("error",()=>console.error("Voice lifecycle database unavailable"));
+    const lifecycle = require("./missed-call-voice-lifecycle").createMissedCallLifecycle({
+      db,twilioAccountSid:process.env.TWILIO_VOICE_ACCOUNT_SID
+    });
+    voiceLifecycleDispatch = require("./missed-call-voice-dispatch").createVoiceLifecycleDispatch({routes,lifecycle});
+  } catch {
+    console.error("Voice lifecycle configuration invalid; observation disabled");
+  }
+}
 let voiceIngress = (_req, res) => res.sendStatus(503);
 if (process.env.VOICE_ROUTER_ROUTES) {
   try {
@@ -51,7 +71,8 @@ if (process.env.VOICE_ROUTER_ROUTES) {
       rawRoutes: process.env.VOICE_ROUTER_ROUTES,
       publicUrl: process.env.VOICE_ROUTER_BASE_URL,
       accountSid: process.env.TWILIO_VOICE_ACCOUNT_SID,
-      authToken: process.env.TWILIO_VOICE_AUTH_TOKEN
+      authToken: process.env.TWILIO_VOICE_AUTH_TOKEN,
+      onAuthenticatedEvent: voiceLifecycleDispatch?.twilioEvent
     });
   } catch {
     console.error("Voice ingress configuration is invalid");
@@ -4273,6 +4294,11 @@ app.post("/eleven-postcall", async (req, res) => {
       const route = await outcomeLedger.voiceLocation(identity.agentId, identity.calledNumber);
       if (!route) return res.sendStatus(200);
       const location = route.location;
+      if (voiceLifecycleDispatch && ELEVEN_WEBHOOK_SECRET) {
+        Promise.resolve().then(()=>voiceLifecycleDispatch.elevenEvent(data,route)).catch(()=>{
+          console.error("ElevenLabs lifecycle observation failed");
+        });
+      }
       const summary = typeof data.analysis?.transcript_summary === "string"
         ? data.analysis.transcript_summary.slice(0, 500) : "AI call needs staff review.";
       const result = await recordClinicOutcome({
