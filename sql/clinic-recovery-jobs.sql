@@ -29,3 +29,30 @@ returns bigint language sql security invoker set search_path='' as $$
 $$;
 revoke all on function public.enqueue_clinic_recovery_job(uuid,uuid,text) from public,anon,authenticated;
 grant execute on function public.enqueue_clinic_recovery_job(uuid,uuid,text) to service_role;
+
+
+-- Claim one due job or recover an expired evaluation lease atomically.
+-- Exhausted jobs are handled by the separate retry/review transition.
+create or replace function public.claim_clinic_recovery_job(p_lease_seconds integer default 60,p_max_attempts integer default 5)
+returns table(lifecycle_id uuid,revision bigint,lease_token uuid,lease_until timestamptz,attempts integer,account_id uuid,location_id uuid,root_call_sid text)
+language sql security invoker set search_path='' as $$
+ with candidate as (
+ select j.lifecycle_id from public.clinic_recovery_jobs j
+ where p_lease_seconds between 10 and 300 and p_max_attempts between 1 and 20
+ and j.attempts<p_max_attempts
+ and ((j.state='pending' and j.available_at<=now()) or
+ (j.state='processing' and j.lease_until<=now()))
+ order by case when j.state='processing' then j.lease_until else j.available_at end,j.lifecycle_id
+ limit 1 for update skip locked
+ ), claimed as (
+ update public.clinic_recovery_jobs j set state='processing',
+ lease_token=gen_random_uuid(),lease_until=now()+make_interval(secs=>p_lease_seconds),
+ attempts=j.attempts+1,updated_at=now()
+ from candidate c where j.lifecycle_id=c.lifecycle_id
+ returning j.lifecycle_id,j.revision,j.lease_token,j.lease_until,j.attempts
+ )
+ select c.lifecycle_id,c.revision,c.lease_token,c.lease_until,c.attempts,l.account_id,l.location_id,l.root_call_sid
+ from claimed c join public.clinic_missed_call_lifecycle l on l.id=c.lifecycle_id;
+$$;
+revoke all on function public.claim_clinic_recovery_job(integer,integer) from public,anon,authenticated;
+grant execute on function public.claim_clinic_recovery_job(integer,integer) to service_role;
