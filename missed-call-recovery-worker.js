@@ -1,8 +1,9 @@
 "use strict";
 // Evaluation only. The evaluator must not send messages or perform external actions.
-function createRecoveryWorker({db,evaluate,leaseSeconds=60,maxAttempts=5,retrySeconds=30}={}){
+function createRecoveryWorker({db,evaluate,evaluatorVersion,leaseSeconds=60,maxAttempts=5,retrySeconds=30}={}){
  if(!db||typeof db.query!=="function"||typeof evaluate!=="function")throw Error("Recovery worker dependencies required");
  for(const [v,min,max] of [[leaseSeconds,10,300],[maxAttempts,1,20],[retrySeconds,1,3600]])if(!Number.isInteger(v)||v<min||v>max)throw Error("Invalid recovery worker configuration");
+ if(evaluatorVersion!==undefined&&(typeof evaluatorVersion!=="string"||!evaluatorVersion.trim()||evaluatorVersion.trim().length>100))throw Error("Invalid evaluator version");
  let active=false;
  async function tick(){
  if(active)return {status:"busy"};
@@ -15,7 +16,12 @@ function createRecoveryWorker({db,evaluate,leaseSeconds=60,maxAttempts=5,retrySe
  let result="retry";
  try{
  const decision=await evaluate(Object.freeze({accountId:j.account_id,locationId:j.location_id,callSid:j.root_call_sid,revision:j.revision}));
- if(decision?.status==="done"||decision?.status==="review")result=decision.status;
+ if(evaluatorVersion!==undefined){
+ if(decision?.status==="preview"&&String(decision.revision)===String(j.revision)&&decision.identity?.accountId===j.account_id&&decision.identity?.locationId===j.location_id&&decision.identity?.callSid===j.root_call_sid&&decision.decision){
+ const saved=await db.query("select public.record_clinic_recovery_decision($1,$2,$3,$4,$5::jsonb) as recorded",[j.lifecycle_id,j.revision,j.lease_token,evaluatorVersion,JSON.stringify(decision.decision)]);
+ return {status:saved.rows[0]?.recorded===true?"finished":"stale",requestedResult:"persist_decision"};
+ }
+ }else if(decision?.status==="done"||decision?.status==="review")result=decision.status;
  }catch{}
  const f=await db.query("select public.finish_clinic_recovery_job($1,$2,$3,$4,$5,$6) as finished",[j.lifecycle_id,j.revision,j.lease_token,result,retrySeconds,maxAttempts]);
  return {status:f.rows[0]?.finished===true?"finished":"stale",requestedResult:result};
