@@ -3,7 +3,7 @@ const { decideMissedCallSms } = require("./missed-call-sms-policy");
 
 // db must be a trusted backend PostgreSQL query adapter. Input must be
 // assembled from authenticated, tenant-scoped call and clinic evidence.
-function createMissedCallSmsOrchestrator({ db, transport, enabledCountries = [], callbackBaseUrl }) {
+function createMissedCallSmsOrchestrator({ db, transport, enabledCountries = [], callbackBaseUrl, recoveryPreflight }) {
   const enabled = new Set(enabledCountries);
   if (callbackBaseUrl && (!/^https:\/\/[^?#]+$/.test(callbackBaseUrl) || callbackBaseUrl.endsWith('/'))) throw Error('Invalid callback base URL');
   return async function process(event = {}) {
@@ -18,11 +18,17 @@ function createMissedCallSmsOrchestrator({ db, transport, enabledCountries = [],
     if (!phone.test(to || "") || typeof approvedClinicName !== "string" || !/^[A-Za-z0-9 .&'()-]{1,60}$/.test(approvedClinicName.trim()))
       return {decision:"hold",reason:"invalid_destination_or_template"};
     let id;
+    let preview;
+    if (recoveryPreflight) {
+      try { preview = await recoveryPreflight({accountId,locationId,callSid,revision:event.revision}); }
+      catch { return {decision:'hold',reason:'preflight_unavailable'}; }
+      if (preview?.status !== 'eligible_preview' || preview.country !== country || preview.to !== to || preview.approvedClinicName !== approvedClinicName.trim() || preview.revision !== String(event.revision)) return {decision:'hold',reason:'preflight_not_eligible'};
+    }
     try {
-      const claim = await db.query("select public.claim_clinic_missed_call_sms($1,$2,$3,$4) as id",[accountId,locationId,callSid,country]);
+      const claim = recoveryPreflight ? await db.query("select public.claim_revisioned_recovery_sms($1,$2,$3,$4,$5,$6,$7) as id",[accountId,locationId,callSid,preview.revision,country,to,preview.approvedClinicName]) : await db.query("select public.claim_clinic_missed_call_sms($1,$2,$3,$4) as id",[accountId,locationId,callSid,country]);
       id = claim.rows[0]?.id;
     } catch { return {decision:"hold",reason:"claim_unavailable"}; }
-    if (!id) return {decision:"skip",reason:"already_claimed"};
+    if (!id) return recoveryPreflight ? {decision:"hold",reason:"claim_denied_or_duplicate"} : {decision:"skip",reason:"already_claimed"};
     let result;
     try { result = await transport.send({country,to,approvedClinicName,eligible:true,clinicEnabled:true,...(callbackBaseUrl ? {statusCallback:callbackBaseUrl+'/'+id} : {})}); }
     catch { result = {status:"unknown"}; }
