@@ -59,7 +59,8 @@ if (process.env.VOICE_LIFECYCLE_ENABLED === "true") {
     const lifecycle = require("./missed-call-voice-lifecycle").createMissedCallLifecycle({
       db,twilioAccountSid:process.env.TWILIO_VOICE_ACCOUNT_SID
     });
-    voiceLifecycleDispatch = require("./missed-call-voice-dispatch").createVoiceLifecycleDispatch({routes,lifecycle});
+    const observeFacts = process.env.VOICE_CALL_FACTS_ENABLED === "true" ? require("./missed-call-fact-observer").createMissedCallFactObserver({db,twilioAccountSid:process.env.TWILIO_VOICE_ACCOUNT_SID}) : undefined;
+    voiceLifecycleDispatch = require("./missed-call-voice-dispatch").createVoiceLifecycleDispatch({routes,lifecycle,observeFacts});
   } catch {
     console.error("Voice lifecycle configuration invalid; observation disabled");
   }
