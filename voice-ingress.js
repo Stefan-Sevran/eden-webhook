@@ -116,7 +116,7 @@ function createVoiceIngress({ rawRoutes, publicUrl, authToken, accountSid, now =
     if (!route || !/^CA[0-9a-f]{32}$/i.test(req.body.CallSid || "")) return res.sendStatus(404);
 
     // Optional observation only; never block or change the voice response.
-    if (onAuthenticatedEvent && [INBOUND, AI_RESULT].includes(req.path)) {
+    if (onAuthenticatedEvent && [INBOUND, STAFF_RESULT, AI_RESULT].includes(req.path)) {
       const event = {path:req.path,body:{...req.body},aiNumber:route.aiNumber};
       Promise.resolve().then(()=>onAuthenticatedEvent(event)).catch(()=>{
         console.error("Voice lifecycle observation failed");
