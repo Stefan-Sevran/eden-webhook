@@ -2,7 +2,7 @@
 const {E164,AGENT_ID,voiceIdentity}=require("./voice-routing");
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Explicit server-side configuration; never populate from webhook clinic IDs.
-function createVoiceLifecycleDispatch({routes=[],lifecycle,extractVerifiedProviderSid}){
+function createVoiceLifecycleDispatch({routes=[],lifecycle,extractVerifiedProviderSid,observeFacts}){
  const ingress=new Map(),agents=new Map();
  for(const r of routes){
  if(!r||![r.accountId,r.locationId].every(v=>typeof v==="string"&&uuid.test(v))||
@@ -16,7 +16,12 @@ function createVoiceLifecycleDispatch({routes=[],lifecycle,extractVerifiedProvid
  const route=ingress.get(event?.body?.To);
  if(!route||route.aiNumber!==event.aiNumber)return {status:"hold"};
  if(event.path==="/voice/inbound")return lifecycle.inbound(event.body,route);
- if(event.path==="/voice/ai-result")return lifecycle.aiResult(event.body,route);
+ if(event.path==="/voice/staff-result")return observeFacts?observeFacts(event,route):{status:"ignored"};
+ if(event.path==="/voice/ai-result"){
+ const result=await lifecycle.aiResult(event.body,route);
+ if(observeFacts)await observeFacts(event,route);
+ return result;
+ }
  return {status:"hold"};
  }
  async function elevenEvent(data,verifiedRoute){
