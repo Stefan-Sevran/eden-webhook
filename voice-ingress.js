@@ -100,7 +100,7 @@ function destination(route, now) {
   return route.mode === "managed" && isOpen(route, now) ? "staff" : "ai";
 }
 
-function createVoiceIngress({ rawRoutes, publicUrl, authToken, accountSid, now = () => new Date() }) {
+function createVoiceIngress({ rawRoutes, publicUrl, authToken, accountSid, now = () => new Date(), onAuthenticatedEvent }) {
   const origin = new URL(publicUrl);
   if (origin.protocol !== "https:" || origin.username || origin.password ||
       origin.pathname !== "/" || origin.search || origin.hash || !authToken ||
@@ -115,6 +115,13 @@ function createVoiceIngress({ rawRoutes, publicUrl, authToken, accountSid, now =
     const route = routes.get(req.body.To);
     if (!route || !/^CA[0-9a-f]{32}$/i.test(req.body.CallSid || "")) return res.sendStatus(404);
 
+    // Optional observation only; never block or change the voice response.
+    if (onAuthenticatedEvent && [INBOUND, AI_RESULT].includes(req.path)) {
+      const event = {path:req.path,body:{...req.body},aiNumber:route.aiNumber};
+      Promise.resolve().then(()=>onAuthenticatedEvent(event)).catch(()=>{
+        console.error("Voice lifecycle observation failed");
+      });
+    }
     const response = new twilio.twiml.VoiceResponse();
     let next = null;
     if (req.path === INBOUND) next = destination(route, now());
