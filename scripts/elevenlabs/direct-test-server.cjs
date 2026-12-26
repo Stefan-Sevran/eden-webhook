@@ -61,7 +61,7 @@ function readBody(req, limit) {
 // injected by offline tests only; webhook inputs never control either.
 function createDirectTestServer(config = {}, {
   validateTwilioRequest = require("twilio").validateRequest,
-  fetchImpl = globalThis.fetch, emit = event => console.log(JSON.stringify(event))
+  fetchImpl = globalThis.fetch, emit = event => console.log(JSON.stringify(event)), registrationAdapter
 } = {}) {
   if (config.enabled !== true) throw Error("Explicit direct test enable required");
   const origin = publicOrigin(config.publicUrl);
@@ -70,7 +70,13 @@ function createDirectTestServer(config = {}, {
       !elevenSecret.trim() || authToken === elevenSecret || typeof validateTwilioRequest !== "function") {
     throw Error("Missing separate webhook credentials");
   }
-  const adapter = createDirectRegistration({ ...config, fetchImpl, maxCalls: 1 });
+  const localAdapter = createDirectRegistration({ ...config, fetchImpl, maxCalls: 1 });
+  // Internal dependency injection, never selected by HTTP data. The durable
+  // lab factory supplies its database-backed adapter; the legacy CLI does not.
+  if (registrationAdapter !== undefined && (!registrationAdapter ||
+      typeof registrationAdapter.registerAuthenticatedInbound !== "function" ||
+      typeof registrationAdapter.compareAuthenticatedPostCall !== "function")) throw Error("Invalid registration adapter");
+  const adapter = registrationAdapter ?? localAdapter;
   const log = event => { try { emit(event); } catch {} };
 
   return http.createServer({ requestTimeout: 10000, headersTimeout: 5000, connectionsCheckingInterval: 1000,
@@ -133,7 +139,7 @@ function createDirectTestServer(config = {}, {
         ...(identity && destinationMatches ? { observedCallSid: identity.callSid, streamSid: identity.streamSid,
           conversationId: identity.conversationId } : {}),
         ...(typeof result.replay === "boolean" ? { replay: result.replay } : {}) });
-      return reply(200);
+      return reply(result.status === "hold" && result.retryable === true ? 503 : 200);
     } catch {
       // No raw errors or provider responses: they can contain credentials or patient data.
       return reply(500);
