@@ -96,7 +96,7 @@ function agentChecks(agent) {
   return {
     inputAudioFormat: safe(input), outputAudioFormat: safe(output),
     audioCompatible: input === "ulaw_8000" && output === "ulaw_8000",
-    explicitPostCallWebhook: matches(webhook?.post_call_webhook_id, /^wh_[a-zA-Z0-9_-]{4,128}$/),
+    explicitPostCallWebhook: matches(webhook?.post_call_webhook_id, /^[^\s\x00-\x1f\x7f]{1,256}$/),
     transcriptEventConfigured: Array.isArray(webhook?.events) ? webhook.events.includes("transcript") : null,
     // An inherited workspace webhook or unset events needs dashboard review.
     dashboardWebhookReviewRequired: true
