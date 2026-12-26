@@ -5,7 +5,7 @@ const {inboundCallIdentity,aiLegIdentity,correlateVoiceConversation}=require("./
 function createMissedCallLifecycle({db,twilioAccountSid}){
  async function inbound(body,route){
  const root=inboundCallIdentity(body,twilioAccountSid);
- if(!root||!route||root.ingressNumber!==route.ingressNumber)return {status:"hold"};
+ if(!root||!route||route.aiNumber===route.ingressNumber||root.ingressNumber!==route.ingressNumber)return {status:"hold"};
  try{
  await db.query("insert into public.clinic_missed_call_lifecycle(account_id,location_id,twilio_account_sid,root_call_sid,caller,ingress_number,ai_number,agent_id) values($1,$2,$3,$4,$5,$6,$7,$8) on conflict(root_call_sid) do nothing",[route.accountId,route.locationId,root.accountSid,root.rootCallSid,root.caller,root.ingressNumber,route.aiNumber,route.agentId]);
  const r=await db.query("select id from public.clinic_missed_call_lifecycle where account_id=$1 and location_id=$2 and twilio_account_sid=$3 and root_call_sid=$4 and caller=$5 and ingress_number=$6 and ai_number=$7 and agent_id=$8",[route.accountId,route.locationId,root.accountSid,root.rootCallSid,root.caller,root.ingressNumber,route.aiNumber,route.agentId]);
@@ -13,7 +13,7 @@ function createMissedCallLifecycle({db,twilioAccountSid}){
  }catch{return {status:"hold"};}
  }
  async function aiResult(body,route){
- if(!route)return {status:"hold"};
+ if(!route||route.aiNumber===route.ingressNumber)return {status:"hold"};
  try{
  const r=await db.query("select * from public.clinic_missed_call_lifecycle where account_id=$1 and location_id=$2 and root_call_sid=$3 and twilio_account_sid=$4",[route.accountId,route.locationId,body?.CallSid,twilioAccountSid]);
  const row=r.rows[0];if(!row)return {status:"hold"};

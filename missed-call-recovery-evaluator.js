@@ -4,8 +4,8 @@ const {createMissedCallBookingSource}=require("./missed-call-booking-source");
 const {createEciVoiceEvidenceSource}=require("./missed-call-eci-voice-source");
 const {evaluateMissedCallOutcome}=require("./missed-call-outcome-safety");
 // Read-only decision preview. Never completes a durable job or submits an action.
-function createUnifiedRecoveryEvaluator({db,enabledCountries=[],bookingProviders={},auditCoverage,interpreterVersion}={}){
- const read=createDatabaseMissedCallEvidenceReader({db,enabledCountries,
+function createUnifiedRecoveryEvaluator({db,enabledCountries=[],bookingProviders={},auditCoverage,interpreterVersion,directIdentityEnabled=false}={}){
+ const read=createDatabaseMissedCallEvidenceReader({db,enabledCountries,directIdentityEnabled,
  booking:createMissedCallBookingSource({db,providers:bookingProviders,auditCoverage}),
  conversation:createEciVoiceEvidenceSource({db,interpreterVersion})});
  return async function evaluate(job){

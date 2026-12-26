@@ -1,4 +1,5 @@
 "use strict";
+const {directBindingParams}=require("./missed-call-direct-binding");
 const {createMissedCallAppointmentReader}=require("./missed-call-appointment-reader");
 // Positive evidence may suppress recovery. Negative evidence requires an
 // independently verified, exhaustive booking audit, not merely linked records.
@@ -6,7 +7,7 @@ function createMissedCallBookingSource({db,providers={},auditCoverage}){
  const read=createMissedCallAppointmentReader({db,providers});
  return async function booking(i){
  const wrap=(authoritative,confirmed)=>({accountId:i.accountId,locationId:i.locationId,callSid:i.callSid,verified:true,value:{authoritative,confirmed}});
- if(!i.conversationId||!i.aiCallSid)return wrap(false,null);
+ if(!i.conversationId||(!i.aiCallSid&&!directBindingParams(i)))return wrap(false,null);
  const result=await read(i);
  if(result.appointments.some(a=>a.status==="confirmed"))return wrap(true,true);
  if(result.appointments.some(a=>a.status==="unknown"||a.status==="pending"||a.status==="not_found"))return wrap(false,null);

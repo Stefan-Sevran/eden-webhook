@@ -20,7 +20,7 @@ function createSmsPermissionSources({db,enabledCountries=[]}){
  return {clinic,contact};
 }
 // Composition only; no scheduler, webhook or SMS submission.
-function createDatabaseMissedCallEvidenceReader({db,enabledCountries=[],booking,conversation}){
- return createMissedCallEvidenceReader({db,sources:{call:createCallFactSource({db}),...createSmsPermissionSources({db,enabledCountries}),booking,conversation}});
+function createDatabaseMissedCallEvidenceReader({db,enabledCountries=[],booking,conversation,directIdentityEnabled=false}){
+ return createMissedCallEvidenceReader({db,directIdentityEnabled,sources:{call:createCallFactSource({db}),...createSmsPermissionSources({db,enabledCountries}),booking,conversation}});
 }
 module.exports={createSmsPermissionSources,createDatabaseMissedCallEvidenceReader};

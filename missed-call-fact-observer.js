@@ -5,7 +5,7 @@ function createMissedCallFactObserver({db,twilioAccountSid,enqueueRecovery=false
  const sid=/^CA[0-9a-f]{32}$/i;
  return async function observe(event,route){
  const b=event?.body;
- if(!b||!route||b.AccountSid!==twilioAccountSid||typeof b.CallSid!=="string"||!sid.test(b.CallSid)||b.To!==route.ingressNumber||event.aiNumber!==route.aiNumber)return {status:"hold"};
+ if(!b||!route||route.aiNumber===route.ingressNumber||b.AccountSid!==twilioAccountSid||typeof b.CallSid!=="string"||!sid.test(b.CallSid)||b.To!==route.ingressNumber||event.aiNumber!==route.aiNumber)return {status:"hold"};
  const status=b.DialCallStatus;
  const missed=["busy","no-answer","failed"].includes(status);
  const facts=[];
