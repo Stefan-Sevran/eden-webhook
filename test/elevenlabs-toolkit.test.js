@@ -131,6 +131,8 @@ test("public, symlinked and Git snapshot directories rejected", t => {
   const home = local(t);
   const dir = path.join(home, ".eden-elevenlabs-snapshots");
   fs.mkdirSync(dir, { mode: 0o755 });
+  // mkdir is subject to the caller's umask; explicitly make this fixture public.
+  fs.chmodSync(dir, 0o755);
   assert.throws(() => writeSnapshot(agent, home), /not private/);
   fs.rmdirSync(dir);
   fs.symlinkSync(home, dir);
