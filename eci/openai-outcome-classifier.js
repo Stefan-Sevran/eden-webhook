@@ -6,7 +6,16 @@ const MODEL = "gpt-4o-mini"; // same baseline used by Messenger's semantic class
 const ENDPOINT = "https://api.openai.com/v1/chat/completions";
 const MAX_COMPLETION_TOKENS = 1800;
 const MAX_RESPONSE_BYTES = 65536;
-const MODEL_RE = /^gpt-4o-mini(?:-\d{4}-\d{2}-\d{2})?$/;
+const BENCHMARK_MODEL = "gpt-6.1-terra";
+const MODEL_PROFILES = Object.freeze({
+  [MODEL]: Object.freeze({responseModel:/^gpt-4o-mini(?:-\d{4}-\d{2}-\d{2})?$/, maxCompletionTokens:MAX_COMPLETION_TOKENS, temperature:0}),
+  [BENCHMARK_MODEL]: Object.freeze({responseModel:/^gpt-6\.1-terra(?:-\d{4}-\d{2}-\d{2})?$/, maxCompletionTokens:4096, reasoningEffort:"low"})
+});
+function modelProfile(model,scope) {
+  if(typeof model!=="string" || !Object.hasOwn(MODEL_PROFILES,model) ||
+      (model!==MODEL && scope!=="grounded_intent")) throw Error("Unsupported synthetic model or scope");
+  return MODEL_PROFILES[model];
+}
 const integer = v => Number.isSafeInteger(v) && v >= 0;
 async function boundedJson(response) {
   if (!response.body) throw Error("invalid_response");
@@ -47,10 +56,11 @@ function safeConversation(c) {
 // Explicit opt-in, one request per classification, no automatic retry.
 // The only live caller in this milestone is the fixed synthetic evaluation
 // runner. Do not connect this to real patient transcripts in this phase.
-function createOpenAIOutcomeClassifier({apiKey, enabled=false, maxRequests=6, scope="combined", fetchImpl=globalThis.fetch, observe=()=>{}}={}) {
+function createOpenAIOutcomeClassifier({apiKey, enabled=false, maxRequests=6, scope="combined", model=MODEL, fetchImpl=globalThis.fetch, observe=()=>{}}={}) {
   if (enabled !== true || typeof apiKey !== "string" || !/^sk-[^\s]+$/.test(apiKey) ||
       !Number.isInteger(maxRequests) || maxRequests<1 || maxRequests>6 ||
       !["combined","intent","urgency","grounded_intent"].includes(scope) || typeof fetchImpl!=="function" || typeof observe!=="function") throw Error("Explicit synthetic model access required");
+  const profile=modelProfile(model,scope);
   let sent=0;
   async function classify({system,schema,conversation,signal}={}) {
     let meta={status:"not_sent",httpStatus:null,model:null,usage:null};
@@ -62,7 +72,7 @@ function createOpenAIOutcomeClassifier({apiKey, enabled=false, maxRequests=6, sc
         return fail("invalid_input");
       let safe;
       try {safe=safeConversation(conversation);} catch {return fail("invalid_input");}
-      const body=JSON.stringify({model:MODEL,store:false,temperature:0,max_completion_tokens:MAX_COMPLETION_TOKENS,
+      const body=JSON.stringify({model,store:false,...(profile.reasoningEffort?{reasoning_effort:profile.reasoningEffort}:{temperature:profile.temperature}),max_completion_tokens:profile.maxCompletionTokens,
         n:1,stream:false,response_format:{type:"json_schema",json_schema:{name:scope==="combined"?"eden_semantic_outcome":"eden_semantic_"+scope,strict:true,schema:outcomeSchema(scope)}},
         messages:[{role:"system",content:system},{role:"user",content:JSON.stringify(safe)}]});
       sent++;
@@ -77,8 +87,12 @@ function createOpenAIOutcomeClassifier({apiKey, enabled=false, maxRequests=6, sc
       try {data=await boundedJson(response);} catch {return fail("invalid_response");}
       if(signal.aborted)return fail("transport_error");
       meta.usage=readUsage(data);
-      if (typeof data?.model !== "string" || !MODEL_RE.test(data.model)) return fail("invalid_response");
+      if (typeof data?.model !== "string" || !profile.responseModel.test(data.model)) return fail("invalid_response");
       meta.model=data.model;
+      if(profile.reasoningEffort && meta.usage) {
+        const reasoning=data.usage.completion_tokens_details?.reasoning_tokens;
+        if(integer(reasoning)&&reasoning<=meta.usage.outputTokens)meta.usage.reasoningTokens=reasoning;
+      }
       if(!Array.isArray(data.choices)||data.choices.length!==1)return fail("invalid_response");
       const choice=data.choices[0], message=choice?.message;
       if(message?.refusal!=null && message.refusal!=="")return fail("refused");
@@ -92,4 +106,4 @@ function createOpenAIOutcomeClassifier({apiKey, enabled=false, maxRequests=6, sc
   }
   return {classify,requestCount:()=>sent};
 }
-module.exports={MODEL,MAX_COMPLETION_TOKENS,createOpenAIOutcomeClassifier};
+module.exports={MODEL,BENCHMARK_MODEL,MAX_COMPLETION_TOKENS,modelProfile,createOpenAIOutcomeClassifier};

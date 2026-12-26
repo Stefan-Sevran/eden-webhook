@@ -109,3 +109,74 @@ test("trusted skip is not a passed case if urgency request is unavailable or mal
  assert.equal(calls,11);assert.equal(report.summary.passed,5);assert.equal(report.cases[5].result,"fail");
  assert.equal(report.cases[5].reason,"invalid_structure");
 });
+
+test("benchmark choice is explicit, restricted to grounded intent, and cannot select arbitrary providers",async()=>{
+ const {parseSplitArgs}=require("../scripts/eci/semantic-split-eval.cjs");
+ const {MODEL,BENCHMARK_MODEL,createOpenAIOutcomeClassifier}=require("../eci/openai-outcome-classifier");
+ assert.equal(parseSplitArgs(["--live-grounded","--batch","2"]).intentModel,MODEL);
+ assert.deepEqual(parseSplitArgs(["--plan-grounded","--batch","2","--intent-model",BENCHMARK_MODEL]),
+   {mode:"plan",batch:2,groundedIntent:true,intentModel:BENCHMARK_MODEL});
+ for(const args of [["--live-model","--batch","2","--intent-model",BENCHMARK_MODEL],
+   ["--live-grounded","--batch","2","--intent-model","unapproved"],["--live-grounded","--batch","2","--intent-model"],
+   ["--live-grounded","--batch","2","--intent-model",BENCHMARK_MODEL,"--input","private.json"]])
+   assert.throws(()=>parseSplitArgs(args));
+ assert.throws(()=>createOpenAIOutcomeClassifier({apiKey:KEY,enabled:true,scope:"urgency",model:BENCHMARK_MODEL}));
+ await assert.rejects(runBatch(2,{apiKey:KEY,enabled:true,intentModel:BENCHMARK_MODEL,fetchImpl:()=>{assert.fail("must not call");}}));
+ const p=plan(2,{groundedIntent:true,intentModel:BENCHMARK_MODEL});
+ assert.equal(p.maximumRequests,12);assert.equal(p.maximumOutputTokensPerRequest,4096);
+ assert.deepEqual(p.requestedModels,{urgency:MODEL,intent:BENCHMARK_MODEL});
+ assert.equal(p.scopeConfig.intent.reasoningEffort,"low");
+ assert.equal(p.scopeConfig.urgency.maxCompletionTokens,1800);
+});
+
+test("Terra benchmark preserves prompts, schemas, transcripts, selection, labels and urgency transport",async()=>{
+ const {MODEL,BENCHMARK_MODEL}=require("../eci/openai-outcome-classifier");
+ const schedule=getBatch(3).flatMap(f=>f.input.complete?[[f,"urgency"],[f,"grounded_intent"]]:[[f,"urgency"]]);
+ async function capture(intentModel){
+   const bodies=[];const result=await runBatch(3,{apiKey:KEY,enabled:true,groundedIntent:true,intentModel,
+     fetchImpl:async(url,opts)=>{
+       const [f,scope]=schedule[bodies.length],b=JSON.parse(opts.body);bodies.push(b);
+       const d=JSON.parse(b.messages[1].content);
+       assert.deepEqual(d,normalizeConversation(f.input));assert.equal(b.store,false);
+       const r=await response(scope==="urgency"?urgency(d,f.expected.outcome):intent(d,f.expected.outcome)).json();
+       if(b.model===BENCHMARK_MODEL){
+         r.model=BENCHMARK_MODEL;
+         r.usage.completion_tokens_details={reasoning_tokens:9};
+       }
+       return Response.json(r);
+     }});
+   return {bodies,result};
+ }
+ const baseline=await capture(MODEL),candidate=await capture(BENCHMARK_MODEL);
+ assert.equal(candidate.bodies.length,11);
+ for(let i=0;i<schedule.length;i++){
+   const b=baseline.bodies[i],c=candidate.bodies[i];
+   if(schedule[i][1]==="urgency"){assert.deepEqual(c,b);continue;}
+   const {temperature,...same}=b;
+   assert.deepEqual(c,{...same,model:BENCHMARK_MODEL,max_completion_tokens:4096,reasoning_effort:"low"});
+ }
+ assert.equal(candidate.result.summary.passed,6);assert.equal(candidate.result.summary.reportedTokens,1320);
+ assert.equal(candidate.result.requestedModel,null);
+ assert.deepEqual(candidate.result.requestedModels,{urgency:MODEL,intent:BENCHMARK_MODEL});
+ assert.equal(candidate.result.cases[0].provider.scopes.intent.usage.reasoningTokens,9);
+ assert.equal(candidate.result.cases[0].provider.scopes.urgency.model,"gpt-4o-mini-2024-07-18");
+ assert.equal(candidate.result.cases[4].intentSkippedTrustedIncomplete,true);
+});
+
+test("candidate cannot silently substitute a returned model, and provider rejection stops the batch without fallback",async()=>{
+ const {BENCHMARK_MODEL,createOpenAIOutcomeClassifier}=require("../eci/openai-outcome-classifier");
+ let obs;
+ const a=createOpenAIOutcomeClassifier({apiKey:KEY,enabled:true,maxRequests:1,scope:"grounded_intent",model:BENCHMARK_MODEL,
+   observe:x=>{obs=x;},fetchImpl:async()=>response({})});
+ await assert.rejects(a.classify({system:"test",schema:outcomeSchema("grounded_intent"),
+   conversation:normalizeConversation(completed.input),signal:new AbortController().signal}),/invalid_response/);
+ assert.equal(a.requestCount(),1);assert.equal(obs.status,"invalid_response");
+ let calls=0;
+ const r=await runBatch(2,{apiKey:KEY,enabled:true,groundedIntent:true,intentModel:BENCHMARK_MODEL,fetchImpl:async()=>{
+   if(++calls===1)return response({urgencySignal:{value:"not_indicated",evidence:[]}});
+   return new Response("PRIVATE_PROVIDER_ERROR",{status:403});
+ }});
+ assert.equal(calls,2);assert.equal(r.actualRequests,2);assert.equal(r.halted,true);assert.equal(r.summary.inconclusive,6);
+ assert.equal(r.cases[0].provider.scopes.intent.status,"provider_rejected");
+ assert.equal(JSON.stringify(r).includes("PRIVATE_PROVIDER_ERROR"),false);
+});

@@ -247,3 +247,57 @@ Same model, existing shared validator, no automatic retries, no live
 patient data. The V6 schema and semantic performance still require a
 genuine provider run; mocked tests neither establish API acceptance
 nor measure model reliability.
+
+## SMS5F.6 — controlled model capability benchmark
+
+V6 with gpt-4o-mini produced 3/6 exact matches in batch 2 and 3/6
+in batch 1, with no observed urgency errors in those batches. The
+architecture and labels remain frozen for this comparison. The official
+API deprecations page lists gpt-5-mini as shut down on December 11,
+2026, and recommends gpt-6.1-terra. Use that supported successor as
+the initial candidate, not an automatic replacement for the baseline.
+The original model is also deprecated; separating the scopes lets us
+benchmark an urgency successor later in its own controlled experiment.
+
+Only V6 grounded intent may explicitly select the candidate. The urgency
+request remains exactly the existing gpt-4o-mini request. The intent
+request retains the same endpoint, prompt, normalized synthetic turns and
+strict schema; model-specific parameters change to reasoning_effort:low
+(no temperature parameter) and a 4,096 completion-token cap to accommodate
+reasoning tokens. The existing 14-second transport and 15-second interpreter
+deadlines are unchanged; a slower model may time out and that counts as an
+operationally inconclusive case, not successful inference. No retries,
+aliases outside the fixed allowlist, fallback to another model, or live
+patient data. Report requested model/settings by scope, actual reported
+model IDs and usage by scope, and reasoning token count if the provider
+reports it. Reasoning tokens are included in completion token counts,
+not added to the total a second time. The original V4/V5/V6 commands still
+use their existing model and request parameters.
+
+Read-only plan (no API key or billable request needed):
+
+```sh
+node scripts/eci/semantic-split-eval.cjs --plan-grounded --batch 2 --intent-model gpt-6.1-terra
+```
+
+Explicit live synthetic benchmark (up to six urgency and six intent
+requests; batch 1 and 3 each skip one trusted incomplete intent):
+
+```sh
+node scripts/eci/semantic-split-eval.cjs --live-grounded --batch 2 --intent-model gpt-6.1-terra
+```
+
+Compare with the original V6 results before deciding on architecture.
+This compares model configurations rather than model weights alone
+because the candidate has different reasoning and output settings.
+Availability under the user's API project and live schema acceptance
+remain unverified until the first real request. A provider error halts
+further requests. All tests are synthetic and development-only; no
+production calls, deployment, patient care, or independent accuracy
+certification are implied.
+
+Official references:
+- https://developers.openai.com/api/docs/deprecations
+- https://developers.openai.com/api/docs/models/gpt-6.1-terra
+- https://developers.openai.com/api/docs/guides/deployment-checklist
+- https://developers.openai.com/api/docs/guides/token-counting
