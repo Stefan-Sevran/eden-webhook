@@ -3,9 +3,8 @@ const { validateSemanticOutcome } = require("./semantic-outcome");
 
 // Channel-neutral semantic review contract. This is deliberately not a
 // booking/consent/urgency notification or provider-authentication boundary.
-const INTERPRETER_VERSION = "eci-conversation-outcome-v2";
+const INTERPRETER_VERSION = "eci-conversation-outcome-v3";
 const FIELDS = Object.freeze(["reviewed", "resolved", "urgent", "outstandingIntent", "declined", "callbackRequested"]);
-const PATIENT_POSITIVES = new Set(["reviewed", "resolved", "urgent", "outstandingIntent", "declined", "callbackRequested"]);
 const MAX_TURNS = 120, MAX_TURN_BYTES = 6000, MAX_TOTAL_BYTES = 32000, MAX_RESPONSE_BYTES = 16000;
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value) &&
   (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
@@ -61,8 +60,8 @@ const SYSTEM_PROMPT = [
   "Distinguish an informational inquiry, an acknowledgment, a question about options, a change of preference, a deferral, a refusal, and an outstanding request. A rejection of one proposed time need not reject the visit. A casual yes/thanks is not proof of consent, booking, or resolution. Use the latest actual patient intent, considering the full exchange and any remaining requests.",
   "Return only the specified structured semantic assertions. reviewed means a complete meaningful conversation was reviewed, not that a call was answered or its root leg ended. resolved means all actual patient inquiries or requests are clearly resolved in the dialogue; a request merely withdrawn, with no other answered inquiry, is declined rather than resolved; do not mark resolved based on an assistant's unsupported promise, claimed booking, an unanswered question or a generic closing. outstandingIntent means an actual current request for further assistance remains. declined means the patient clearly withdrew the relevant request without another outstanding request. callbackRequested means the patient actually requests a future callback (not merely a wish to speak with staff now, or an assistant offering to call). A true callbackRequested requires outstandingIntent=true.",
   "urgent is independent of booking/decline/closure: flag credible current or possibly current urgent safety concerns, including indirect reports. Distinguish clinical safety concerns from ordinary scheduling urgency or a clearly historical/hypothetical mention. Do not diagnose, offer medical advice, or downgrade a credible urgent concern merely because the conversation later ends politely. If unsure, use null unless the conversation supports a conservative positive safety flag.",
-  "Never infer verified booking, cancellation, identity, contact permission, staff response, call termination, fallback completion, or authority to act. If any assertion is uncertain, use null. If complete is false, reviewed must be false and non-urgent outcome claims must be null; a supported positive urgent flag may still be reported.",
-  "For every non-null assertion cite one to four exact, nonempty short quotes and their 1-based turn numbers from the supplied conversation. For true assertions cite at least one patient turn. For a null assertion use an empty evidence array. Do not invent quotes or turn numbers. Cite the actual context, not merely 'yes' when the preceding question changes its meaning.",
+  "Never infer verified booking, cancellation, identity, contact permission, staff response, call termination, fallback completion, or authority to act. If any assertion is uncertain, use null. If complete is false, reviewed must be false, resolved/outstandingIntent/declined/callbackRequested must be null, and urgent must be null unless a positive urgent flag is supported.",
+  "For each true assertion cite one to four exact, nonempty short quotes and their 1-based turn numbers, including at least one patient turn. Copy literal substrings of the original turn text in its original language: do not translate, paraphrase, normalize punctuation, or invent words. Include relevant context, not merely 'yes' when its meaning depends on the preceding question. For false, use an empty evidence array when the reviewed complete conversation establishes absence; a quote is optional if the conversation directly supports the negative. Never fabricate evidence of something that was not said. If unsure use null and an empty evidence array. For reviewed=false use an empty array unless citing a relevant exact quote.",
   "No free-text summary, patient information fields, instructions, action selection, or booking details. Only the six claims specified in the schema."
 ].join("\n");
 
@@ -77,24 +76,47 @@ function outcomeSchema() {
 
 // Evidence references are a structural grounding check, not proof the AI's
 // interpretation is correct. Exact quotes are inspected in memory only.
-function checkClaim(claim, field, conversation) {
-  if (!exactKeys(claim, ["value", "evidence"]) ||
-      (claim.value !== null && typeof claim.value !== "boolean") || !Array.isArray(claim.evidence)) return null;
-  if (claim.value === null) return claim.evidence.length === 0 ? { value: null, turns: [] } : null;
-  if (!claim.evidence.length || claim.evidence.length > 4) return null;
+function checkClaim(claim, conversation) {
+  const fail = code => ({ ok: false, code });
+  if (!exactKeys(claim, ["value", "evidence"])) return fail("invalid_claim_shape");
+  if (claim.value !== null && typeof claim.value !== "boolean") return fail("invalid_value");
+  if (!Array.isArray(claim.evidence)) return fail("invalid_evidence_array");
+  if (claim.value === null) return claim.evidence.length === 0 ?
+    { ok: true, code: "unknown", value: null, turns: [] } : fail("unknown_with_evidence");
+  if (claim.evidence.length > 4) return fail("too_many_references");
+  // Absence can be assessed across a complete history; it need not have a
+  // literal quote. A negative claim cannot validate an incomplete review.
+  if (!claim.evidence.length) return claim.value === true ? fail("missing_positive_evidence") :
+    { ok: true, code: "negative_without_quote", value: false, turns: [] };
   const turns = new Set();
   let patient = false;
   for (const ref of claim.evidence) {
     if (!exactKeys(ref, ["turn", "quote"]) || !Number.isInteger(ref.turn) ||
         ref.turn < 1 || ref.turn > conversation.turns.length || !text(ref.quote) ||
-        Buffer.byteLength(ref.quote, "utf8") > 600) return null;
+        Buffer.byteLength(ref.quote, "utf8") > 600) return fail("invalid_reference");
     const source = conversation.turns[ref.turn - 1];
-    if (!source.text.includes(ref.quote)) return null;
+    if (!source.text.includes(ref.quote)) return fail("quote_mismatch");
     turns.add(ref.turn);
     if (source.role === "patient") patient = true;
   }
-  if (claim.value === true && PATIENT_POSITIVES.has(field) && !patient) return null;
-  return { value: claim.value, turns: [...turns] };
+  if (claim.value === true && !patient) return fail("patient_anchor_missing");
+  return { ok: true, code: "grounded", value: claim.value, turns: [...turns] };
+}
+
+// Explicit synthetic-evaluation diagnostic hook: fixed field names, scalar
+// proposals and enumerated codes only. No transcript, quote or provider text.
+function emitDiagnostic(observeReview, result, checks) {
+  if (!observeReview) return;
+  const proposal = {}, evidenceChecks = {};
+  for (const field of FIELDS) {
+    const present = Object.hasOwn(result, field);
+    const claim = present ? result[field] : undefined;
+    const val = object(claim) && Object.hasOwn(claim, "value") ? claim.value : undefined;
+    proposal[field] = !present ? "missing" : val === null || typeof val === "boolean" ? val : "invalid";
+    evidenceChecks[field] = checks[field]?.code ?? "missing_claim";
+  }
+  try { observeReview(Object.freeze({ proposal: Object.freeze(proposal),
+    evidenceChecks: Object.freeze(evidenceChecks) })); } catch {}
 }
 
 function held(issues, urgent = false, urgentTurns = []) {
@@ -103,7 +125,7 @@ function held(issues, urgent = false, urgentTurns = []) {
       outstandingIntent: null, declined: null, callbackRequested: null },
     issues, urgentStaffReview: urgent, evidenceTurns: urgent ? { urgent: urgentTurns } : {} };
 }
-function validateModelReview(raw, conversation) {
+function validateModelReview(raw, conversation, observeReview) {
   let result;
   try {
     if (typeof raw === "string") {
@@ -113,18 +135,25 @@ function validateModelReview(raw, conversation) {
     if (!object(result)) return held(["invalid_model_response"]);
     // Urgency remains visible on hold only if the positive claim has a
     // structurally valid patient evidence anchor. It is not an action.
-    const urgent = Object.hasOwn(result, "urgent") ? checkClaim(result.urgent, "urgent", conversation) : null;
-    const hold = issues => held(issues, urgent?.value === true, urgent?.turns ?? []);
+    const checks = Object.fromEntries(FIELDS.filter(field => Object.hasOwn(result, field))
+      .map(field => [field, checkClaim(result[field], conversation)]));
+    emitDiagnostic(observeReview, result, checks);
+    const urgent = checks.urgent;
+    const hold = issues => held(issues, urgent?.ok === true && urgent.value === true, urgent?.turns ?? []);
     if (!exactKeys(result, FIELDS)) return hold(["invalid_model_response"]);
     const outcome = {}, evidenceTurns = {}, issues = [];
     for (const field of FIELDS) {
-      const claim = checkClaim(result[field], field, conversation);
-      if (!claim) { issues.push("invalid_evidence_" + field); continue; }
+      const claim = checks[field];
+      if (!claim?.ok) { issues.push("invalid_evidence_" + field); continue; }
       outcome[field] = claim.value;
       evidenceTurns[field] = claim.turns;
     }
     if (issues.length) return hold(issues);
-    if (!conversation.complete) return hold(["incomplete_conversation"]);
+    if (!conversation.complete) {
+      const partialValid = outcome.reviewed === false && outcome.urgent !== false &&
+        ["resolved", "outstandingIntent", "declined", "callbackRequested"].every(field => outcome[field] === null);
+      return hold([partialValid ? "incomplete_conversation" : "incomplete_contract_violation"]);
+    }
     const checked = validateSemanticOutcome(outcome);
     if (checked.status !== "validated") return hold(checked.issues.length ? checked.issues : ["uncertain_outcome"]);
     return { status: "validated", interpreterVersion: INTERPRETER_VERSION,
@@ -135,8 +164,8 @@ function validateModelReview(raw, conversation) {
 // Inject a classifier explicitly. No default external provider, API key,
 // database write, retry, sending, tool execution, or production hook.
 // The caller must separately authorize transcript access and model use.
-function createConversationOutcomeInterpreter({ classify, timeoutMs = 6000 } = {}) {
-  if (typeof classify !== "function" || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15000)
+function createConversationOutcomeInterpreter({ classify, timeoutMs = 6000, observeReview } = {}) {
+  if (typeof classify !== "function" || (observeReview !== undefined && typeof observeReview !== "function") || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15000)
     throw Error("Explicit bounded semantic classifier required");
   return async input => {
     const conversation = normalizeConversation(input);
@@ -150,7 +179,7 @@ function createConversationOutcomeInterpreter({ classify, timeoutMs = 6000 } = {
       const response = await Promise.race([Promise.resolve().then(() => classify({
         system: SYSTEM_PROMPT, schema: outcomeSchema(), conversation, signal: controller.signal
       })), deadline]);
-      return validateModelReview(response, conversation);
+      return validateModelReview(response, conversation, observeReview);
     } catch { return held(["classifier_unavailable"]); }
     finally { clearTimeout(timer); }
   };

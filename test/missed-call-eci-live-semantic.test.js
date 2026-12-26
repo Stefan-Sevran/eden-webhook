@@ -11,7 +11,7 @@ const validEnvelope=(content,patch={})=>({model:"gpt-4o-mini-2024-07-18",choices
 }],usage:{prompt_tokens:100,completion_tokens:50,total_tokens:150},...patch});
 function mockClaims(normalized,outcome) {
  const patient=normalized.turns.find(t=>t.role==="patient");
- return Object.fromEntries(Object.entries(outcome).map(([field,value])=>[field,{value,evidence:value===null?[]:[{turn:patient.turn,quote:patient.text}]}]));
+ return Object.fromEntries(Object.entries(outcome).map(([field,value])=>[field,{value,evidence:value===true?[{turn:patient.turn,quote:patient.text}]:[]}]));
 }
 function fixtureAdapter(fetchImpl,extra={}) {
  const observations=[];
@@ -157,4 +157,25 @@ test("invalid JSON inside successful completed provider content is a structural 
  }});
  assert.equal(report.summary.failed,1);assert.equal(report.summary.passed,5);
  assert.equal(report.cases[5].reason,"invalid_structure");assert.equal(report.summary.inconclusive,0);
+});
+
+test("synthetic runner distinguishes a semantic proposal from failed grounding and does not print raw evidence",async()=>{
+ const fixtures=getBatch(1);let calls=0;
+ const report=await runBatch(1,{apiKey:KEY,enabled:true,fetchImpl:async(url,opts)=>{
+  const i=calls++,fixture=fixtures[i],normalized=JSON.parse(JSON.parse(opts.body).messages[1].content);
+  const claims=mockClaims(normalized,fixture.expected.outcome);
+  if(i===0)claims.resolved.evidence=[{turn:1,quote:"PRIVATE_BAD_QUOTE"}];
+  if(i===5)claims.urgent.value=false;
+  return Response.json(validEnvelope(JSON.stringify(claims)));
+ }});
+ assert.equal(report.summary.passed,4);
+ const failed=report.cases[0];
+ assert.equal(failed.reason,"invalid_structure");
+ assert.deepEqual(failed.modelProposal,fixtures[0].expected.outcome);
+ assert.equal(failed.evidenceChecks.resolved,"quote_mismatch");
+ assert.equal(failed.evidenceChecks.urgent,"negative_without_quote");
+ assert.equal(report.cases[5].reason,"invalid_structure");
+ assert.deepEqual(report.cases[5].issues,["incomplete_contract_violation"]);
+ assert.deepEqual(report.cases[5].mismatchedFields,[]);
+ assert.equal(JSON.stringify(report).includes("PRIVATE_"),false);
 });

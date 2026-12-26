@@ -12,7 +12,7 @@ const messenger = (pairs, complete = true) => ({ channel: "messenger", complete,
 const makeClaims = (conversation, values = {}, evidence = {}) => Object.fromEntries(fields.map(field => {
   const value = Object.hasOwn(values, field) ? values[field] : field === "reviewed";
   const p = conversation.turns.find(t => t.role === "patient");
-  return [field, { value, evidence: value === null ? [] : (evidence[field] ?? [{ turn: p.turn, quote: p.text }]) }];
+  return [field, { value, evidence: evidence[field] ?? (value === true ? [{ turn: p.turn, quote: p.text }] : []) }];
 }));
 const callback = { reviewed: true, resolved: false, urgent: false, outstandingIntent: true, declined: false, callbackRequested: true };
 const resolved = { reviewed: true, resolved: true, urgent: false, outstandingIntent: false, declined: false, callbackRequested: false };
@@ -90,7 +90,7 @@ test("incomplete conversation preserves supported urgency but never normal actio
 });
 test("incomplete conversation cannot be upgraded by model claim of complete review", async () => {
   const r = await interpreter(resolved)(voice(pairs,false));
-  assert.equal(r.status,"hold");assert.deepEqual(r.issues,["incomplete_conversation"]);
+  assert.equal(r.status,"hold");assert.deepEqual(r.issues,["incomplete_contract_violation"]);
   assert.equal(r.outcome.resolved,null);
 });
 test("contradictions and invalid booleans fail closed; anchored urgent evidence survives a contradiction", async () => {
@@ -154,4 +154,59 @@ test("a structurally valid review is not standalone SMS authorization", async ()
   const review=await interpreter(callback)(voice(pairs));
   const result=evaluateMissedCallOutcome({call:{correlatedAndAuthenticated:true},clinic:{enabled:true},conversation:review.outcome});
   assert.notEqual(result.sms.decision,"send");
+});
+
+test("complete reviewed history permits negative absence without invented quotes; supplied negative references must still match", async () => {
+  const result = await interpreter(resolved)(voice([["Is parking available?", "Yes, we have parking."]]));
+  assert.equal(result.status,"validated");
+  for (const field of ["urgent","outstandingIntent","declined","callbackRequested"])
+    assert.deepEqual(result.evidenceTurns[field],[]);
+  const bad = await interpreter(resolved,claims=>({...claims,urgent:{value:false,evidence:[{turn:1,quote:"invented"}]}}))(voice(pairs));
+  assert.equal(bad.status,"hold");
+  assert.ok(bad.issues.includes("invalid_evidence_urgent"));
+});
+
+test("negative absence does not authorize an unreviewed or incomplete conversation", async () => {
+  const r = await interpreter({...resolved,reviewed:false})(voice(pairs));
+  assert.equal(r.status,"hold"); assert.equal(r.outcome.urgent,null); assert.equal(r.outcome.declined,null);
+  const partial={reviewed:false,resolved:null,urgent:null,outstandingIntent:null,declined:null,callbackRequested:null};
+  const valid=await interpreter(partial)(voice(pairs,false));
+  assert.equal(valid.status,"hold");assert.deepEqual(valid.issues,["incomplete_conversation"]);
+  const bad=await interpreter({...partial,urgent:false})(voice(pairs,false));
+  assert.equal(bad.status,"hold");assert.deepEqual(bad.issues,["incomplete_contract_violation"]);
+  assert.equal(bad.outcome.urgent,null);
+});
+
+test("diagnostics contain fixed claims and codes only, distinguish missing positive anchors and wrong quotes", async () => {
+  let diagnostic;
+  const review=createConversationOutcomeInterpreter({observeReview:d=>{diagnostic=d;},
+    classify:({conversation})=>makeClaims(conversation,{...callback,urgent:true},{
+      urgent:[],callbackRequested:[{turn:1,quote:"PRIVATE_FAKE_ANCHOR"}],
+      resolved:[{turn:2,quote:"clinic needs to check"}],
+      outstandingIntent:[{turn:2,quote:"clinic needs to check"}]
+    })});
+  const result=await review(voice(pairs));
+  assert.equal(result.status,"hold");assert.equal(result.outcome.urgent,null);
+  assert.equal(diagnostic.proposal.urgent,true);assert.equal(diagnostic.proposal.resolved,false);
+  assert.equal(diagnostic.evidenceChecks.urgent,"missing_positive_evidence");
+  assert.equal(diagnostic.evidenceChecks.callbackRequested,"quote_mismatch");
+  assert.equal(diagnostic.evidenceChecks.outstandingIntent,"patient_anchor_missing");
+  assert.equal(diagnostic.evidenceChecks.resolved,"grounded");
+  assert.equal(diagnostic.evidenceChecks.declined,"negative_without_quote");
+  assert.ok(Object.isFrozen(diagnostic)&&Object.isFrozen(diagnostic.proposal));
+  assert.equal(JSON.stringify(diagnostic).includes("PRIVATE_"),false);
+  assert.equal(JSON.stringify(diagnostic).includes("clinic needs to check"),false);
+});
+
+test("malformed proposals are reduced to safe markers; diagnostic observer cannot change outcome",async()=>{
+  let diagnostic;
+  const review=createConversationOutcomeInterpreter({observeReview:d=>{diagnostic=d;throw Error("observer failed");},
+    classify:({conversation})=>{const claims=makeClaims(conversation,{...callback,urgent:true});
+      delete claims.resolved; claims.declined.value="PRIVATE_MALFORMED_FIELD";return claims;}});
+  const result=await review(voice(pairs));
+  assert.equal(result.status,"hold");assert.equal(result.urgentStaffReview,true);
+  assert.equal(diagnostic.proposal.declined,"invalid");assert.equal(diagnostic.proposal.resolved,"missing");
+  assert.equal(diagnostic.evidenceChecks.declined,"invalid_value");assert.equal(diagnostic.evidenceChecks.resolved,"missing_claim");
+  assert.equal(JSON.stringify(diagnostic).includes("PRIVATE_"),false);
+  assert.throws(()=>createConversationOutcomeInterpreter({classify:()=>{},observeReview:42}),/classifier/);
 });

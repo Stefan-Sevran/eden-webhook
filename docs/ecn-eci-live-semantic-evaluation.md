@@ -10,10 +10,21 @@ require a database. The model is gpt-4o-mini, the same baseline family used
 for Messenger's existing semantic classifiers. Record the actual model
 version returned by the API. Do not automatically substitute a model.
 
-The interpreter version is v2: a request that is simply withdrawn is
-classified as declined, not as an answered/resolved inquiry. The response
-contract, exact reference checks and ECI outcome safety checks remain
-the same.
+The interpreter version is v3 (SMS5F.2a). A request that is simply
+withdrawn is classified as declined, not as an answered/resolved inquiry.
+The first six-case v2 live run completed all six HTTP requests but all six
+failed structural grounding checks. No missed or unexpected urgency was
+reported. This is not an estimate of the model's semantic accuracy: the
+validator withheld the proposed outcomes and the raw responses were not
+retained. In particular, a requirement to quote evidence of absent intent
+was unnecessarily restrictive. V3 requires exact source-language patient
+evidence for true claims, permits an empty evidence list for false claims
+when the complete reviewed history supports absence, and still validates
+any supplied negative quote. Unknown claims must have empty evidence.
+Incomplete history never validates; only an anchored positive urgent flag
+can survive a hold. An incomplete-history proposal that violates the
+partial-review contract fails even if its final status is hold.
+The fixtures, expected labels, model and request limit are unchanged.
 
 The transport uses the official structured Chat Completions response format
 with strict schema, one response, store:false, no tools, a 1,800-output-token
@@ -53,7 +64,10 @@ other HTTP failure halts further requests; unattempted cases remain
 inconclusive. A case-specific refusal or incomplete response is inconclusive
 without an automatic retry; the other cases can still run. The command
 emits one reduced JSON line per case and a summary, and exits nonzero if
-any case does not pass. No model quotes, patient/private text, raw errors
+any case does not pass. For parsed model results, modelProposal shows the
+six raw proposed scalar values (or fixed invalid/missing markers), and
+evidenceChecks shows fixed per-claim grounding codes. Those are diagnostics,
+not validated facts. No model quotes, patient/private text, raw errors
 or API keys are printed. Reported token counts are only the usage values
 returned by the provider; do not infer cost from missing usage.
 

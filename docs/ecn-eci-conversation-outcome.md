@@ -66,8 +66,14 @@ evidence quotes linked to numbered turns:
 - callbackRequested
 
 Exact fields, types, existing turn IDs, literal evidence quotes and patient
-anchors for positive claims are checked in memory. Null denotes uncertainty;
-contradictions are checked against the existing ECI validator. An incomplete
+anchors for positive claims are checked in memory. A false claim can use
+empty evidence when the complete reviewed conversation supports absence;
+any supplied quote must match exactly. A false claim cannot turn incomplete
+or unreviewed context into a validated result. Null denotes uncertainty and
+requires empty evidence. An opt-in synthetic diagnostics callback exposes
+only the six proposed scalar values or fixed invalid/missing markers and
+per-claim evidence codes; it never returns the actual quotes.
+Contradictions are checked against the existing ECI validator. An incomplete
 or invalid review produces only a hold, with a valid positive urgent flag
 preserved for review. The returned outcome contains only fixed fields,
 version, safe issue codes and turn numbers, never the transcript or quotes.

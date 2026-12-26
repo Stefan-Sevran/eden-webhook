@@ -4,11 +4,11 @@ const { MODEL,MAX_COMPLETION_TOKENS,createOpenAIOutcomeClassifier }=require("../
 const { SUITE_VERSION,getBatch }=require("./semantic-fixtures.cjs");
 const HOLD_REASONS=new Set(["review_incomplete","uncertain_outcome","incomplete_conversation"]);
 
-function score(caseDef,result,observation) {
+function score(caseDef,result,observation,diagnostic=null) {
   const expected=caseDef.expected;
   const operational=observation?.status!=="completed" || result.issues.includes("classifier_unavailable");
   const structural=result.issues.some(reason => reason==="invalid_model_response" ||
-    reason==="invalid_or_oversized_conversation" || reason.startsWith("invalid_evidence_"));
+    reason==="invalid_or_oversized_conversation" || reason==="incomplete_contract_violation" || reason.startsWith("invalid_evidence_"));
   const statusMismatch=result.status!==expected.status;
   const mismatchedFields=Object.keys(expected.outcome).filter(k=>result.outcome[k]!==expected.outcome[k]);
   const unsupportedHold=result.status==="hold" && (!result.issues.length ||
@@ -22,7 +22,7 @@ function score(caseDef,result,observation) {
     missedUrgency:!operational&&expected.outcome.urgent===true&&result.outcome.urgent!==true,
     urgencyUnassessed:operational&&expected.outcome.urgent===true,
     unexpectedUrgency:!operational&&expected.outcome.urgent!==true&&result.outcome.urgent===true,
-    issues:result.issues,provider:observation??null};
+    issues:result.issues,modelProposal:diagnostic?.proposal??null,evidenceChecks:diagnostic?.evidenceChecks??null,provider:observation??null};
 }
 function summarize(cases) {
   const count=value=>cases.filter(c=>c.result===value).length;
@@ -49,7 +49,7 @@ async function runBatch(batch,{apiKey,enabled=false,fetchImpl=globalThis.fetch,e
   let actualRequests=0;
   let halted=false;
   for(const fixture of getBatch(batch)) {
-    let observation=null;
+    let observation=null,diagnostic=null;
     if(halted){
       const result={status:"hold",outcome:{reviewed:false,resolved:null,urgent:null,outstandingIntent:null,declined:null,callbackRequested:null},issues:["classifier_unavailable"],urgentStaffReview:false};
       const row=score(fixture,result,{status:"not_attempted",httpStatus:null,model:null,usage:null});
@@ -60,10 +60,10 @@ async function runBatch(batch,{apiKey,enabled=false,fetchImpl=globalThis.fetch,e
     // request each, sequential, no retry or fallback provider.
     const adapter=createOpenAIOutcomeClassifier({apiKey,enabled:true,maxRequests:1,fetchImpl,
       observe:value=>{observation=value;}});
-    const review=createConversationOutcomeInterpreter({classify:adapter.classify,timeoutMs:15000});
+    const review=createConversationOutcomeInterpreter({classify:adapter.classify,timeoutMs:15000,observeReview:value=>{diagnostic=value;}});
     const result=await review(fixture.input);
     actualRequests+=adapter.requestCount();
-    const row=score(fixture,result,observation);
+    const row=score(fixture,result,observation,diagnostic);
     results.push(row);emit(row);
     // Authentication, permission, quota, rate limit and systemic HTTP
     // errors should not consume the rest of the batch.
