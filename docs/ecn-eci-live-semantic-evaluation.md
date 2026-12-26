@@ -1,0 +1,98 @@
+# SMS5F.2 — bounded live semantic model development evaluation
+
+## Scope
+
+A development-only OpenAI Chat Completions transport for the shared ECI
+outcome interpreter, and a fixed suite of 18 fictional conversations.
+It does not read a live transcript, create appointments, send SMS, change
+the ElevenLabs agent or Twilio routing, edit the Messenger runtime, or
+require a database. The model is gpt-4o-mini, the same baseline family used
+for Messenger's existing semantic classifiers. Record the actual model
+version returned by the API. Do not automatically substitute a model.
+
+The interpreter version is v2: a request that is simply withdrawn is
+classified as declined, not as an answered/resolved inquiry. The response
+contract, exact reference checks and ECI outcome safety checks remain
+the same.
+
+The transport uses the official structured Chat Completions response format
+with strict schema, one response, store:false, no tools, a 1,800-output-token
+limit, and a bounded response body. store:false is not a promise of zero
+provider retention. Only fictional cases are allowed in this runner.
+No live patient text may be supplied to it. A provider refusal, unfinished
+response, model mismatch, HTTP failure or timeout is not a passed semantic
+result. No retries or automatic model fallback.
+
+Official references:
+- https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=chat
+- https://developers.openai.com/api/docs/models/gpt-4o-mini
+
+## Safe execution
+
+Run the read-only plan first:
+
+```sh
+node scripts/eci/semantic-eval.cjs --plan --batch 1
+```
+
+This prints the six fictional case IDs and topics and does not require an
+API key or contact the provider. Batches 1, 2 and 3 each have six cases.
+The live command requires OPENAI_API_KEY in the current shell and the
+explicit --live-model option. Never paste a key into chat, source files or
+the shell history. Use a private, appropriately scoped local environment
+variable instead. The following can incur up to six model requests; no
+phone call is involved.
+
+```sh
+node scripts/eci/semantic-eval.cjs --live-model --batch 1
+```
+
+Only one batch is permitted per invocation. Each case is submitted at most
+once, sequentially, with a bounded deadline. Credential, quota, network or
+other HTTP failure halts further requests; unattempted cases remain
+inconclusive. A case-specific refusal or incomplete response is inconclusive
+without an automatic retry; the other cases can still run. The command
+emits one reduced JSON line per case and a summary, and exits nonzero if
+any case does not pass. No model quotes, patient/private text, raw errors
+or API keys are printed. Reported token counts are only the usage values
+returned by the provider; do not infer cost from missing usage.
+
+## Evaluation design
+
+Case labels are fixed before the first live run. Neither expected outcomes
+nor case IDs/labels are given to the model. Input is the same normalized
+conversation contract across channels. Cases span English, Thai, Tagalog,
+Cebuano and mixed language, answered questions, appointment corrections,
+declines, callback versus immediate staff requests, unresolved intent,
+ordinary scheduling urgency versus credible safety concerns, interruptions,
+and untrusted instructions inside a conversation.
+
+A passing case requires an exact match on validated/hold status and all
+six final semantic fields, with correct independent urgency indication.
+A malformed model result that happens to hold does not pass an expected
+hold case. A structurally valid but contradictory/incorrect interpretation
+fails. Operational failures are separately counted as inconclusive, not
+removed from the all-case pass-rate denominator. Missed urgency,
+unexpected urgency and urgency not assessed due to an operational failure
+are separate metrics. Exact matching here evaluates semantic outcome,
+not live response quality, ASR, call latency, booking success, or patient
+care.
+
+These are authored development cases with hidden labels at invocation,
+not an independently authored statistically representative blind test.
+Do not treat a small green batch, or even 18/18, as evidence of 99%
+accuracy. Inspect failures before any prompt change, then use a larger
+unseen evaluation set. Record prompt/interpreter and model versions for
+comparison.
+
+## Offline regression
+
+```sh
+node --test test/missed-call-eci-conversation-interpreter.test.js \
+  test/missed-call-eci-live-semantic.test.js
+```
+
+Fixtures and transport tests use mock responses with exact known outcome
+labels to verify the request, schema, replay/budget, failure handling and
+scorer. They never use the OpenAI API or bill credits. A separate user-run
+live evaluation is necessary to measure actual model behavior.
