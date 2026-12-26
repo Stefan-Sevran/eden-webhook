@@ -8,9 +8,13 @@ function score(caseDef,result,observation,diagnostic=null) {
   const expected=caseDef.expected;
   const operational=observation?.status!=="completed" || result.issues.includes("classifier_unavailable");
   const structural=result.issues.some(reason => reason==="invalid_model_response" ||
-    reason==="invalid_or_oversized_conversation" || reason==="incomplete_contract_violation" || reason.startsWith("invalid_evidence_"));
+    reason==="invalid_or_oversized_conversation" || reason==="incomplete_contract_violation" || reason==="unreviewed_contract_violation" || reason.startsWith("invalid_evidence_"));
   const statusMismatch=result.status!==expected.status;
   const mismatchedFields=Object.keys(expected.outcome).filter(k=>result.outcome[k]!==expected.outcome[k]);
+  // Diagnostic only: the raw model proposal can differ from the fail-closed
+  // outcome. This does not change the pass criteria or authorize any action.
+  const proposedMismatchedFields=!operational&&diagnostic?.proposal ?
+    Object.keys(expected.outcome).filter(k=>diagnostic.proposal[k]!==expected.outcome[k]):null;
   const unsupportedHold=result.status==="hold" && (!result.issues.length ||
     result.issues.some(issue=>!HOLD_REASONS.has(issue)));
   const passed=!operational&&!structural&&!unsupportedHold&&!statusMismatch&&!mismatchedFields.length&&
@@ -18,7 +22,7 @@ function score(caseDef,result,observation,diagnostic=null) {
   return {id:caseDef.id,language:caseDef.language,channel:caseDef.input.channel,topic:caseDef.topic,
     result:operational?"inconclusive":passed?"pass":"fail",
     reason:operational?"model_unavailable":structural?"invalid_structure":unsupportedHold?"unexpected_hold":passed?"exact_match":"semantic_mismatch",
-    status:result.status,expectedStatus:expected.status,mismatchedFields,
+    status:result.status,expectedStatus:expected.status,mismatchedFields,proposedMismatchedFields,
     missedUrgency:!operational&&expected.outcome.urgent===true&&result.outcome.urgent!==true,
     urgencyUnassessed:operational&&expected.outcome.urgent===true,
     unexpectedUrgency:!operational&&expected.outcome.urgent!==true&&result.outcome.urgent===true,

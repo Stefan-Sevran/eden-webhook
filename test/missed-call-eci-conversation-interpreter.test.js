@@ -169,6 +169,7 @@ test("complete reviewed history permits negative absence without invented quotes
 test("negative absence does not authorize an unreviewed or incomplete conversation", async () => {
   const r = await interpreter({...resolved,reviewed:false})(voice(pairs));
   assert.equal(r.status,"hold"); assert.equal(r.outcome.urgent,null); assert.equal(r.outcome.declined,null);
+  assert.deepEqual(r.issues,["unreviewed_contract_violation"]);
   const partial={reviewed:false,resolved:null,urgent:null,outstandingIntent:null,declined:null,callbackRequested:null};
   const valid=await interpreter(partial)(voice(pairs,false));
   assert.equal(valid.status,"hold");assert.deepEqual(valid.issues,["incomplete_conversation"]);
@@ -209,4 +210,30 @@ test("malformed proposals are reduced to safe markers; diagnostic observer canno
   assert.equal(diagnostic.evidenceChecks.declined,"invalid_value");assert.equal(diagnostic.evidenceChecks.resolved,"missing_claim");
   assert.equal(JSON.stringify(diagnostic).includes("PRIVATE_"),false);
   assert.throws(()=>createConversationOutcomeInterpreter({classify:()=>{},observeReview:42}),/classifier/);
+});
+
+test("v4 explicitly separates absent signals from genuine uncertainty and prioritizes the incomplete branch",async()=>{
+  const r=await createConversationOutcomeInterpreter({classify:({system,conversation})=>{
+    assert.ok(system.includes("First check the trusted input field complete"));
+    assert.ok(system.includes("MUST ALL be null"));
+    assert.ok(system.includes("NEGATIVE finding, not uncertainty by itself"));
+    assert.ok(system.includes("do not coerce a genuinely uncertain claim to false"));
+    assert.ok(system.includes("immediate assistance remains unmet"));
+    assert.ok(system.includes("Do not infer outstandingIntent from an urgent concern alone"));
+    assert.ok(system.includes("NOT a medical clearance"));
+    return makeClaims(conversation,{...resolved,urgent:null});
+  }})(voice([["I cannot tell whether this is an emergency.", "I cannot assess that here."]]));
+  assert.equal(r.status,"hold");assert.equal(r.outcome.urgent,null);
+  assert.equal(r.interpreterVersion,"eci-conversation-outcome-v4");
+});
+
+test("urgent evidence does not imply a pending request or verified callback permission",async()=>{
+  const result=await interpreter({...resolved,resolved:false,declined:true,urgent:true})(voice([
+    ["I have a serious current concern, but I no longer want this appointment request.", "Understood."]
+  ]));
+  assert.equal(result.status,"validated");
+  assert.equal(result.urgentStaffReview,true);
+  assert.equal(result.outcome.outstandingIntent,false);
+  assert.equal(result.outcome.callbackRequested,false);
+  assert.equal(Object.hasOwn(result,"contactPermission"),false);
 });

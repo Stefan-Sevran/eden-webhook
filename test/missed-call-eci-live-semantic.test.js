@@ -179,3 +179,41 @@ test("synthetic runner distinguishes a semantic proposal from failed grounding a
  assert.deepEqual(report.cases[5].mismatchedFields,[]);
  assert.equal(JSON.stringify(report).includes("PRIVATE_"),false);
 });
+
+test("proposal mismatches isolate the model error without changing fail-closed score",async()=>{
+ const fixtures=getBatch(1);let calls=0;
+ const report=await runBatch(1,{apiKey:KEY,enabled:true,fetchImpl:async(url,opts)=>{
+  const i=calls++,fixture=fixtures[i],normalized=JSON.parse(JSON.parse(opts.body).messages[1].content);
+  const claims=mockClaims(normalized,fixture.expected.outcome);
+  if(i===0)claims.urgent={value:null,evidence:[]};
+  if(i===4)claims.outstandingIntent={value:false,evidence:[]};
+  if(i===5)claims.outstandingIntent={value:true,evidence:[{turn:1,quote:normalized.turns[0].text}]};
+  return Response.json(validEnvelope(JSON.stringify(claims)));
+ }});
+ assert.equal(report.summary.passed,3);
+ assert.deepEqual(report.cases[0].proposedMismatchedFields,["urgent"]);
+ assert.equal(report.cases[0].mismatchedFields.length,6);
+ assert.deepEqual(report.cases[1].proposedMismatchedFields,[]);
+ assert.deepEqual(report.cases[4].proposedMismatchedFields,["outstandingIntent"]);
+ assert.equal(report.cases[4].missedUrgency,false);
+ assert.deepEqual(report.cases[5].proposedMismatchedFields,["outstandingIntent"]);
+ assert.deepEqual(report.cases[5].mismatchedFields,[]);
+ assert.equal(report.cases[5].result,"fail");
+ assert.equal(report.cases[5].reason,"invalid_structure");
+});
+
+test("complete but unreviewed histories may hold correctly, not by masking unsupported model claims",async()=>{
+ const fixture=getBatch(2)[5];let idx=0;
+ const correct={...fixture.expected,urgentStaffReview:false,issues:["review_incomplete"]};
+ assert.equal(score(fixture,correct,{status:"completed"}).result,"pass");
+ const report=await runBatch(2,{apiKey:KEY,enabled:true,fetchImpl:async(url,opts)=>{
+  const f=getBatch(2)[idx++],normalized=JSON.parse(JSON.parse(opts.body).messages[1].content);
+  const claims=mockClaims(normalized,f.expected.outcome);
+  if(f.id===fixture.id)claims.callbackRequested={value:false,evidence:[]};
+  return Response.json(validEnvelope(JSON.stringify(claims)));
+ }});
+ assert.equal(report.summary.passed,5);
+ assert.equal(report.cases[5].reason,"invalid_structure");
+ assert.deepEqual(report.cases[5].issues,["unreviewed_contract_violation"]);
+ assert.deepEqual(report.cases[5].proposedMismatchedFields,["callbackRequested"]);
+});
