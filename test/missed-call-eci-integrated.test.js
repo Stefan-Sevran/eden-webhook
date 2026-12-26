@@ -56,7 +56,7 @@ test("offline plan has exact fixed scope schedule and rejects arbitrary input or
  const spec=plan(1);assert.equal(spec.maximumRequests,21);assert.equal(spec.trustedIncompleteSkips,1);
  assert.equal(spec.requestedModels.lifecycle,BENCHMARK_MODEL);
  assert.deepEqual(parseArgs(["--plan","--batch","1"]),{mode:"--plan",batch:1});
- for(const args of [["--live-synthetic","--batch","2"],["--live-synthetic","--batch","1","--input","x"],["--live-synthetic","--batch","1","--model","x"]])assert.throws(()=>parseArgs(args));
+ for(const args of [["--live-synthetic","--batch","4"],["--live-synthetic","--batch","1","--input","x"],["--live-synthetic","--batch","1","--model","x"]])assert.throws(()=>parseArgs(args));
 });
 test("all mock model scopes run in bounded order, keep labels private and independently score outputs",async()=>{
  const m=mockedFetch();const r=await runBatch(1,{apiKey:KEY,enabled:true,fetchImpl:m.fetch});

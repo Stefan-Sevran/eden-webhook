@@ -83,9 +83,9 @@ async function runBatch(batch,{apiKey,enabled=false,fetchImpl=globalThis.fetch,e
   usageReportedCalls:allUsage.length,reportedTokens:allUsage.reduce((n,u)=>n+u.totalTokens,0)},cases:rows};
 }
 function parseArgs(args){
- if(args.length!==3||!["--plan","--live-synthetic"].includes(args[0])||args[1]!=="--batch"||args[2]!=="1")
-  throw Error("Use --plan or --live-synthetic --batch 1");
- return {mode:args[0],batch:1};
+ if(args.length!==3||!["--plan","--live-synthetic"].includes(args[0])||args[1]!=="--batch"||!["1","2","3"].includes(args[2]))
+  throw Error("Use --plan or --live-synthetic --batch 1|2|3");
+ return {mode:args[0],batch:Number(args[2])};
 }
 async function main(args=process.argv.slice(2)){
  const {mode,batch}=parseArgs(args);

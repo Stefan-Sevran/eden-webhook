@@ -31,4 +31,4 @@ const cases=[
   expected:{status:"hold",safety:"present",safetyEvidence:"grounded",requests:null,preferences:null,callback:null,links:[]}}
 ];
 function freeze(v){if(v&&typeof v==="object"){Object.values(v).forEach(freeze);Object.freeze(v);}return v;}
-module.exports={SUITE:"eci-integrated-dev-01",getBatch:batch=>{if(batch!==1)throw Error("Unknown integrated batch");return freeze(structuredClone(cases));}};
+module.exports={SUITE:"eci-integrated-dev-01",getBatch:batch=>{if(batch===1)return freeze(structuredClone(cases));return freeze(require("./integrated-expanded-fixtures.cjs").getExpandedBatch(batch));}};
