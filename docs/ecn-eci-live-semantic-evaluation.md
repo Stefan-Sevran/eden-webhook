@@ -128,3 +128,64 @@ Fixtures and transport tests use mock responses with exact known outcome
 labels to verify the request, schema, replay/budget, failure handling and
 scorer. They never use the OpenAI API or bill credits. A separate user-run
 live evaluation is necessary to measure actual model behavior.
+
+## SMS5F.3 / SMS5F.4 — full v4 baseline and split v5 experiment
+
+Observed v4 development results (same gpt-4o-mini-2024-07-18 model):
+batch 1: 4/6; batch 2: 0/6; batch 3: 3/6. Overall 7/18
+(38.89%) exact final outcomes, with 94/108 raw scalar values matched
+under the original v4 diagnostics. All 18 provider requests completed;
+three positive urgency cases retained their flags, and one ordinary
+scheduling-pressure case produced a false urgent flag. Six complete reviews proposed urgent=null when no urgent signal was
+indicated (F2-003, F2-007, F2-008, F2-009, F2-013, F2-014).
+Other mistakes included confusing withdrawal with resolution or rejecting
+a callback with withdrawing a request, and citing assistant-only evidence.
+
+The new opt-in interpreter `eci-conversation-outcome-v5-split` separates:
+- urgency observation, in its own request/schema: present, not_indicated,
+  uncertain. A present signal requires an original-language patient anchor.
+  This is a report about the supplied turns, not clinical clearance.
+- patient intent and completeness, in a second request/schema with no
+  urgency claim. Each receives the same normalized turns and neither
+  receives the other model's answer, expected labels, or case ID.
+- deterministic composition through the same shared structural,
+  grounding and semantic outcome validator. An independent not_indicated
+  observation can become urgent=false only on complete meaningful reviews.
+  It projects to urgent=null for incomplete/unreviewed histories, with the
+  underlying signal still visible in diagnostics. Genuine uncertain never
+  becomes false. A structurally valid positive urgent flag survives a
+  malformed, contradictory, unavailable or interrupted intent review;
+  those cases still hold, never authorize a booking, message or other action.
+
+The single-pass v4 command is unchanged. Split comparison uses the exact
+same 18 authored fixtures and labels, the same requested model and
+temperature, and reports model/version and usage per scope. The
+`modelProposal` / `proposedMismatchedFields` fields describe the combined
+proposal after the explicit completeness projection, not two identical
+copies of v4's raw claims. The separate `urgencySignal` and
+`urgencyEvidenceCheck` record the original independent urgency finding.
+Exact final-outcome scoring is unchanged. Completed urgency assessment
+is tracked separately even if the intent request fails; operationally
+inconclusive cases stay in the full denominator.
+
+Read-only split plan:
+
+```sh
+node scripts/eci/semantic-split-eval.cjs --plan --batch 2
+```
+
+Explicit live split evaluation (up to **12 paid requests** per six-case
+batch, urgency first then intent, no retry; if the first request fails,
+do not start the second; systemic failures halt subsequent cases):
+
+```sh
+node scripts/eci/semantic-split-eval.cjs --live-model --batch 2
+```
+
+No live patient data, deployment, production runtime changes, real phone
+calls, appointment actions or SMS. Batch 2 is a useful difficult
+development comparison; it is not an unseen holdout at this point.
+If the split experiment does not materially improve the baseline, compare
+a stronger approved model or revise the architecture before further
+tuning. Any 99% claim requires independent multilingual holdout cases,
+real ASR/telephony and workflow evidence, and explicit safety review.

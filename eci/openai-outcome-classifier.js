@@ -47,10 +47,10 @@ function safeConversation(c) {
 // Explicit opt-in, one request per classification, no automatic retry.
 // The only live caller in this milestone is the fixed synthetic evaluation
 // runner. Do not connect this to real patient transcripts in this phase.
-function createOpenAIOutcomeClassifier({apiKey, enabled=false, maxRequests=6, fetchImpl=globalThis.fetch, observe=()=>{}}={}) {
+function createOpenAIOutcomeClassifier({apiKey, enabled=false, maxRequests=6, scope="combined", fetchImpl=globalThis.fetch, observe=()=>{}}={}) {
   if (enabled !== true || typeof apiKey !== "string" || !/^sk-[^\s]+$/.test(apiKey) ||
       !Number.isInteger(maxRequests) || maxRequests<1 || maxRequests>6 ||
-      typeof fetchImpl!=="function" || typeof observe!=="function") throw Error("Explicit synthetic model access required");
+      !["combined","intent","urgency"].includes(scope) || typeof fetchImpl!=="function" || typeof observe!=="function") throw Error("Explicit synthetic model access required");
   let sent=0;
   async function classify({system,schema,conversation,signal}={}) {
     let meta={status:"not_sent",httpStatus:null,model:null,usage:null};
@@ -58,12 +58,12 @@ function createOpenAIOutcomeClassifier({apiKey, enabled=false, maxRequests=6, fe
     try {
       if (sent>=maxRequests) return fail("budget_exhausted");
       if (typeof system!=="string" || !system.trim() || Buffer.byteLength(system,"utf8")>12000 ||
-          !isDeepStrictEqual(schema,outcomeSchema()) || !(signal instanceof AbortSignal) || signal.aborted)
+          !isDeepStrictEqual(schema,outcomeSchema(scope)) || !(signal instanceof AbortSignal) || signal.aborted)
         return fail("invalid_input");
       let safe;
       try {safe=safeConversation(conversation);} catch {return fail("invalid_input");}
       const body=JSON.stringify({model:MODEL,store:false,temperature:0,max_completion_tokens:MAX_COMPLETION_TOKENS,
-        n:1,stream:false,response_format:{type:"json_schema",json_schema:{name:"eden_semantic_outcome",strict:true,schema:outcomeSchema()}},
+        n:1,stream:false,response_format:{type:"json_schema",json_schema:{name:scope==="combined"?"eden_semantic_outcome":"eden_semantic_"+scope,strict:true,schema:outcomeSchema(scope)}},
         messages:[{role:"system",content:system},{role:"user",content:JSON.stringify(safe)}]});
       sent++;
       let response;
