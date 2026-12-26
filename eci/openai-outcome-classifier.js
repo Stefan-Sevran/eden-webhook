@@ -50,7 +50,7 @@ function safeConversation(c) {
 function createOpenAIOutcomeClassifier({apiKey, enabled=false, maxRequests=6, scope="combined", fetchImpl=globalThis.fetch, observe=()=>{}}={}) {
   if (enabled !== true || typeof apiKey !== "string" || !/^sk-[^\s]+$/.test(apiKey) ||
       !Number.isInteger(maxRequests) || maxRequests<1 || maxRequests>6 ||
-      !["combined","intent","urgency"].includes(scope) || typeof fetchImpl!=="function" || typeof observe!=="function") throw Error("Explicit synthetic model access required");
+      !["combined","intent","urgency","grounded_intent"].includes(scope) || typeof fetchImpl!=="function" || typeof observe!=="function") throw Error("Explicit synthetic model access required");
   let sent=0;
   async function classify({system,schema,conversation,signal}={}) {
     let meta={status:"not_sent",httpStatus:null,model:null,usage:null};

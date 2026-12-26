@@ -189,3 +189,61 @@ If the split experiment does not materially improve the baseline, compare
 a stronger approved model or revise the architecture before further
 tuning. Any 99% claim requires independent multilingual holdout cases,
 real ASR/telephony and workflow evidence, and explicit safety review.
+
+## SMS5F.5 — grounded intent contract (V6, opt-in)
+
+V5 split baseline: batch 1 4/6, batch 2 3/6, batch 3 3/6, overall
+10/18 exact (55.56%) instead of V4's 7/18. All 36 scope requests
+completed. Reported independent urgency signals matched all 18
+development cases (three present and fifteen not_indicated), including
+the incomplete urgent case. This is a limited synthetic result, not
+clinical validation. V5 reported 27,460 total tokens versus V4's
+27,405 (but twice as many requests and potentially different latency).
+Five failing cases had missing patient anchors (one also mistook
+declined callback for declining the actual request). Three had invalid
+partial/unreviewed intent proposals. For those partial cases, the final
+safety hold was correct but the proposed intent contract was not.
+
+V6 keeps the exact same independent urgency schema, instructions and
+model. The new grounded_intent schema is a root object containing
+disjoint nested review variants: insufficient has only its state;
+meaningful has a patient anchor and four intent claims. Each supported
+claim requires a nonempty patientEvidence list and an assistant
+contextEvidence list (which may be empty). Negative/uncertain claims
+contain only their state. Runtime validation still confirms exact
+original substrings, correct speaker roles, reference limits, and
+consistent outcomes; the provider schema is not relied on alone.
+No assistant-only evidence can authorize a positive assertion. No
+genuine uncertainty becomes absence. Nested anyOf and required object
+properties follow the official Structured Outputs guide:
+https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=chat
+
+Trusted incomplete histories no longer call the intent classifier in V6.
+Instead, deterministically produce reviewed=false and null for the four
+other intent claims. The independent urgency request still runs and
+must produce valid evidence; provider or grounding failure remains an
+inconclusive or failed case. The report explicitly identifies
+intentSkippedTrustedIncomplete and the not_required_trusted_incomplete
+provider status. A skip is not evidence of improved model inference.
+For a complete history, the model must choose meaningful or insufficient;
+any invalid/malformed branch holds, and an insufficient decision on a
+meaningful fixture fails the expected outcome check. No expected labels
+are rewritten. No production use is enabled.
+
+The V4 and V5 modes remain available unchanged. Explicit V6 plan:
+
+```sh
+node scripts/eci/semantic-split-eval.cjs --plan-grounded --batch 2
+```
+
+Live comparison (six fixed synthetic cases, at most 12 requests for
+batch 2; batches 1 and 3 each at most 11 because one is known incomplete):
+
+```sh
+node scripts/eci/semantic-split-eval.cjs --live-grounded --batch 2
+```
+
+Same model, existing shared validator, no automatic retries, no live
+patient data. The V6 schema and semantic performance still require a
+genuine provider run; mocked tests neither establish API acceptance
+nor measure model reliability.
