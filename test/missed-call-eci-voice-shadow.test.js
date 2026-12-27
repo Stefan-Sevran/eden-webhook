@@ -1,11 +1,12 @@
 "use strict";
 const test=require("node:test"),assert=require("node:assert/strict");
 const fs=require("node:fs"),os=require("node:os"),path=require("node:path");
-const {execute,transcriptInput,readBinding,unused,claim}=require("../scripts/elevenlabs/direct-eci-shadow.cjs");
+const {execute,executeInterruption,transcriptInput,readBinding,unused,claim}=require("../scripts/elevenlabs/direct-eci-shadow.cjs");
 const {createVoiceShadowCandidateClassifier}=require("../scripts/eci/voice-shadow-provider.cjs");
 const {buildSpanCatalog,spanSchema}=require("../eci/evidence-span-review");
 const {normalizeConversation}=require("../eci/conversation-outcome-interpreter");
 const {BENCHMARK_MODEL}=require("../eci/openai-outcome-classifier");
+const {projectInterruptions,WITHHELD}=require("../scripts/eci/voice-interruption-projection.cjs");
 const sid=(p,n)=>p+n.toString(16).padStart(32,"0"),uuid=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
 const config={accountSid:sid("AC",1),numberSid:sid("PN",2),ingressNumber:"+12025550101",callerNumber:"+12025550102",
  agentId:"agent_test123456",publicUrl:"https://voice-lab.clinicnet.live",apiKey:"eleven-fixture-secret",authToken:"twilio-fixture-secret"};
@@ -30,7 +31,7 @@ function fixture(t){
  const root=path.join(home,".eden-voice-lab"),dir=path.join(root,name);
  fs.mkdirSync(root,{mode:0o700});fs.mkdirSync(dir,{mode:0o700});fs.writeFileSync(path.join(dir,"active.lock"),"",{mode:0o600});
  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
- const state={routes:0,gets:0,posts:0,queries:0,verified:true,routesValid:true,transcript:structuredClone(data),failModel:null,urgent:false};
+ const state={routes:0,gets:0,posts:0,queries:0,verified:true,routesValid:true,transcript:structuredClone(data),failModel:null,urgent:false,interruptionAware:false,completeConfirmed:true,withheldReference:null,bodies:[]};
  const db={query:async(sql,params)=>{
   assert.match(sql,/^select /);assert.ok(sql.includes("clinic_missed_call_verified_direct_bindings"));state.queries++;
   if(!state.verified)return {rows:[]};
@@ -53,11 +54,15 @@ function fixture(t){
   }
   assert.equal(url,"https://api.openai.com/v1/chat/completions");assert.equal(opts.method,"POST");state.posts++;
   assert.equal(unused(name,home),false,"claim before any paid call");
-  const b=JSON.parse(opts.body),n=b.response_format.json_schema.name;
+  const b=JSON.parse(opts.body),n=b.response_format.json_schema.name;state.bodies.push(b);
   assert.equal(b.store,false);assert.equal(b.stream,false);assert.equal(b.n,1);
   assert.ok(!opts.body.includes(config.callerNumber)&&!opts.body.includes(binding.conversation_id)&&!opts.body.includes("private summary")&&
    !opts.body.includes("bookingMode")&&!opts.body.includes("system__caller_id")&&!opts.body.includes(config.apiKey));
-  const c=normalizeConversation(transcriptInput(state.transcript,identity,{completeConfirmed:true}));
+  const a={completeConfirmed:state.completeConfirmed};
+  const original=transcriptInput(state.transcript,identity,a);
+  const projection=state.interruptionAware?projectInterruptions(original,state.transcript,a):null;
+  const c=normalizeConversation(projection?.input??original);
+  if(projection?.withheld.length)assert.match(b.messages[0].content,/TRUSTED SHADOW PROJECTION/);
   const cat=c.complete?buildSpanCatalog(c):null;
   assert.deepEqual(JSON.parse(b.messages[1].content),n.startsWith("eden_evidence_span_")?cat.input:c);
   if(state.failModel===n)return new Response(null,{status:401});
@@ -74,9 +79,17 @@ function fixture(t){
    result={review:{state:"meaningful",patientEvidence:[ref],events:[n.endsWith("lifecycle")?
     {requestId:1,kind:"follow_up",action:"open",atTurn:2,evidence:[ref]}:{preferenceId:1,mode:"telephone_callback",action:"request",atTurn:2,evidence:[ref]}]}};
   }
+  if(state.withheldReference===n){
+   if(n==="eden_semantic_urgency")result={urgencySignal:{value:"present",evidence:[{turn:1,quote:WITHHELD}]}};
+   else if(n==="eden_semantic_grounded_intent")result.review.claims.resolved={state:"supported",patientEvidence:[anchor],contextEvidence:[{turn:1,quote:WITHHELD}]};
+   else{
+    const masked=[...cat.byId.entries()].filter(([,v])=>v.turn===1);
+    result.review.events[0].evidence.push({startId:masked[0][0],endId:masked.at(-1)[0]});
+   }
+  }
   return Response.json({model:b.model,choices:[{index:0,finish_reason:"stop",message:{role:"assistant",content:JSON.stringify(result)}}],usage:{prompt_tokens:100,completion_tokens:20,total_tokens:120}});
  };
- const options={config,backup,lab:{db,scope},name,home,apiKey,enabled:true,confirm:async()=>"REVIEW COMPLETE SYNTHETIC",fetchImpl};
+ const options={config,backup,lab:{db,scope},name,home,apiKey,enabled:true,confirm:async()=>state.completeConfirmed?"REVIEW COMPLETE SYNTHETIC":"REVIEW PARTIAL SYNTHETIC",fetchImpl};
  return {state,options,dir};
 }
 test("offline plan verifies stored identity, with no provider or paid calls and no budget consumed",async t=>{
@@ -171,4 +184,77 @@ test("candidate transport accepts only the frozen normalized call and valid sche
  const args={system:"bounded test",schema:spanSchema("contact"),conversation:c,referenceInput:cat.input,signal:new AbortController().signal};
  await assert.rejects(adapter.classify({...args,referenceInput:{complete:true,turns:[]}}),/invalid_input/);assert.equal(calls,0);
  await adapter.classify(args);await assert.rejects(adapter.classify(args),/budget_exhausted/);assert.equal(calls,1);
+});
+
+test("interruption projection retains literal patient turns, order and safe unmasked assistant turns",()=>{
+ const d=structuredClone(data);d.transcript[0].interrupted=true;
+ const validated=transcriptInput(d,identity,{completeConfirmed:true});
+ const p=projectInterruptions(validated,d,{completeConfirmed:true});
+ assert.equal(validated.complete,false);assert.equal(p.completeHistory,false);assert.equal(p.patientHistoryComplete,true);
+ assert.deepEqual(p.withheld,[1]);assert.equal(p.input.complete,true);
+ assert.deepEqual(p.input.turns,[{role:"agent",message:WITHHELD},validated.turns[1],validated.turns[2]]);
+ assert.equal(d.transcript[0].message,"How can I help?");assert.ok(Object.isFrozen(p.input.turns));
+});
+test("interrupted assistant preserves explicit request observations, not operational decisions; v1 budget shared",async t=>{
+ const {state,options}=fixture(t);state.interruptionAware=true;
+ state.transcript.transcript[0].interrupted=true;state.transcript.transcript[0].message="Unheard confidential fixture phrase";
+ const plan=await executeInterruption("plan",options);
+ assert.equal(plan.version,"eci-direct-voice-interruption-shadow-v1");assert.equal(state.posts+state.gets+state.routes,0);
+ const r=await executeInterruption("review",options);
+ assert.equal(r.completeHistory,false);assert.equal(r.patientHistoryComplete,true);assert.equal(r.reviewInputComplete,true);
+ assert.equal(r.withheldAssistantTurns,1);assert.equal(r.provisionalObservations,true);
+ assert.equal(r.semantic.status,"hold");assert.equal(r.semantic.observationStatus,"candidate_only");assert.equal(r.semantic.telephoneCallback,"requested");
+ assert.equal(r.semantic.requests[0].kind,"follow_up");assert.equal(r.semantic.safety.coverage,"partial_history");
+ assert.equal(state.posts,4);assert.equal(r.maximumRequests,4);assert.equal(r.accuracyMeasured,false);
+ for(const p of r.previews){assert.equal(p.decision.next,"clarify_incomplete_conversation");assert.deepEqual(p.decision.requests,[]);assert.equal(p.decision.executionAuthorized,false);}
+ for(const b of state.bodies){assert.ok(!JSON.stringify(b).includes("Unheard confidential fixture phrase"));assert.ok(b.messages[1].content.includes(secretText)||b.messages[1].content.includes("fictional"));}
+ assert.ok(!JSON.stringify(r).includes(secretText));
+ await assert.rejects(execute("review",options),/shadow_budget/);
+});
+test("already consumed v1 lab cannot be used by interruption variant",async t=>{
+ const {state,options}=fixture(t);claim(options.name,options.home);
+ await assert.rejects(executeInterruption("plan",options),/shadow_budget/);
+ await assert.rejects(executeInterruption("review",options),/shadow_budget/);
+ assert.equal(state.posts+state.gets+state.routes,0);
+});
+test("user interruption or explicit partial review keeps one-request limit and still masks assistant text",async t=>{
+ for(const userInterrupted of [true,false]){
+  const {state,options}=fixture(t);state.interruptionAware=true;state.completeConfirmed=userInterrupted;
+  state.transcript.transcript[0].interrupted=true;
+  if(userInterrupted)state.transcript.transcript[1].interrupted=true;
+  const r=await executeInterruption("review",options);
+  assert.equal(r.patientHistoryComplete,false);assert.equal(r.completeHistory,false);assert.equal(r.reviewInputComplete,false);
+  assert.equal(r.provisionalObservations,false);assert.equal(state.posts,1);assert.equal(r.maximumRequests,1);
+  assert.equal(r.semantic.requests,null);assert.equal(r.previews[0].decision.next,"clarify_incomplete_conversation");
+ }
+});
+test("withheld-turn evidence rejected in baseline and both span scopes, without creating candidates",async t=>{
+ for(const scope of ["eden_semantic_grounded_intent","eden_evidence_span_lifecycle","eden_evidence_span_contact"]){
+  const {state,options}=fixture(t);state.interruptionAware=true;
+  state.transcript.transcript[0].interrupted=true;state.withheldReference=scope;
+  const r=await executeInterruption("review",options);
+  const name=scope.endsWith("intent")?"baselineIntent":scope.endsWith("lifecycle")?"lifecycle":"contact";
+  assert.deepEqual(r.withheldEvidenceRejectedScopes,[name]);
+  assert.equal(r.semantic.status,"hold");assert.equal(r.previews[0].decision.next,"clarify_incomplete_conversation");
+  if(name==="lifecycle"||name==="contact")assert.equal(r.semantic[name+"Status"],"hold");
+  if(name==="baselineIntent")assert.equal(r.semantic.baselineStatus,"hold");
+  assert.equal(state.posts,4);
+ }
+});
+test("withheld urgency citation is not proof of nonurgency; genuine patient urgency retains priority",async t=>{
+ for(const counterfeit of [true,false]){
+  const {state,options}=fixture(t);state.interruptionAware=true;state.transcript.transcript[0].interrupted=true;state.urgent=!counterfeit;
+  if(counterfeit)state.withheldReference="eden_semantic_urgency";
+  else{state.transcript.transcript.splice(2,0,{role:"user",message:"This is an emergency; I cannot breathe.",time_in_call_secs:4});state.transcript.user_message_count=2;}
+  const r=await executeInterruption("review",options);
+  assert.equal(r.semantic.safety.signal,counterfeit?"unassessed":"present");
+  assert.equal(r.semantic.safety.reviewRequired,true);
+  for(const p of r.previews){assert.equal(p.decision.next,"human_safety_review");assert.equal(p.decision.executionAuthorized,false);}
+ }
+});
+test("new entrypoint without reported interruptions preserves ordinary complete-review behavior",async t=>{
+ const {state,options}=fixture(t);state.interruptionAware=true;
+ const r=await executeInterruption("review",options);
+ assert.equal(r.completeHistory,true);assert.equal(r.provisionalObservations,false);assert.equal(r.semantic.status,"candidate_only");
+ assert.equal(r.previews[0].decision.requests[0].next,"prepare_callback_candidate");assert.equal(state.posts,4);
 });

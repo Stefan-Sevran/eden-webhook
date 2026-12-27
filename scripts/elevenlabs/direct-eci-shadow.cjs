@@ -14,12 +14,13 @@ const {createEvidenceSpanReview,buildSpanCatalog,EVIDENCE_SPAN_VERSION}=require(
 const {planConversationalDecision}=require("../../eci/conversational-decision");
 const {MODEL,BENCHMARK_MODEL,createOpenAIOutcomeClassifier}=require("../../eci/openai-outcome-classifier");
 const {createVoiceShadowCandidateClassifier}=require("../eci/voice-shadow-provider.cjs");
+const {VERSION:INTERRUPTION_VERSION,projectInterruptions,interruptionInstruction,citesWithheld}=require("../eci/voice-interruption-projection.cjs");
 const VERSION="eci-direct-voice-shadow-v1",SCOPES=["urgency","baselineIntent","lifecycle","contact"];
 const LAB=/^lab-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const valid=(v,re)=>typeof v==="string"&&re.test(v);
 const hold=reason=>{throw Error(reason);};
-const base=()=>({mode:"post-call-shadow",version:VERSION,localLabOnly:true,syntheticOnly:true,
+const base=(interruptionAware=false)=>({mode:"post-call-shadow",version:interruptionAware?INTERRUPTION_VERSION:VERSION,localLabOnly:true,syntheticOnly:true,
  executionAuthorized:false,executionPerformed:false,transcriptPersistedByRunner:false,transcriptLogged:false});
 function scopedBackup(config,backup){
  if(!backup?.routing||backup.accountSid!==config.accountSid||backup.ingressNumber!==config.ingressNumber||
@@ -79,7 +80,8 @@ function transcriptInput(data,i,{completeConfirmed=false}={}){
  return input;
 }
 const blank=status=>({status,httpStatus:null,model:null,usage:null});
-async function reviewSnapshot(input,{apiKey,syntheticConfirmed=false,fetchImpl=globalThis.fetch}={}){
+async function reviewSnapshot(input,options={}){return reviewProjectedSnapshot(input,options);}
+async function reviewProjectedSnapshot(input,{apiKey,syntheticConfirmed=false,fetchImpl=globalThis.fetch}={},projection=null){
  const normalized=normalizeConversation(input);
  if(syntheticConfirmed!==true||!normalized||input.channel!=="voice"||typeof apiKey!=="string"||!/^sk-[^\s]+$/.test(apiKey))hold("review_credentials_or_input");
  const maximumRequests=input.complete?4:1,provider=Object.fromEntries(SCOPES.map(s=>[s,blank(!input.complete&&s!=="urgency"?"not_required_trusted_incomplete":"not_attempted")]));
@@ -94,22 +96,39 @@ async function reviewSnapshot(input,{apiKey,syntheticConfirmed=false,fetchImpl=g
  const urgency=createOpenAIOutcomeClassifier({...options,scope:"urgency",maxRequests:1,observe:observe("urgency")});
  const baseline=createOpenAIOutcomeClassifier({...options,scope:"grounded_intent",model:BENCHMARK_MODEL,maxRequests:1,observe:observe("baselineIntent")});
  const candidate=scope=>input.complete?createVoiceShadowCandidateClassifier({...options,syntheticConfirmed:true,input,scope,observe:observe(scope)}):null;
- const guard=adapter=>async args=>{
+ const masked=projection?.withheld.length>0;
+ const rejectedScopes=[];
+ const catalog=masked&&input.complete?buildSpanCatalog(normalized):null;
+ const guard=(scope,adapter)=>async args=>{
   if(halted||!adapter||!same(args.conversation,normalized))hold("snapshot_or_halt");
-  return adapter.classify(args);
+  const raw=await adapter.classify(masked?{...args,system:args.system+interruptionInstruction(projection)}:args);
+  if(masked&&citesWithheld(raw,projection,catalog)){
+   rejectedScopes.push(scope);
+   hold("withheld_speech_not_evidence");
+  }
+  return raw;
  };
- const review=await createEvidenceSpanReview({classifyUrgency:guard(urgency),classifyBaselineIntent:guard(baseline),
-  classifyLifecycle:guard(candidate("lifecycle")),classifyContact:guard(candidate("contact")),timeoutMs:15000})(input);
+ const review=await createEvidenceSpanReview({classifyUrgency:guard("urgency",urgency),classifyBaselineIntent:guard("baselineIntent",baseline),
+  classifyLifecycle:guard("lifecycle",candidate("lifecycle")),classifyContact:guard("contact",candidate("contact")),timeoutMs:15000})(input);
  const {integrated:i}=review;
+ // Never turn a projected patient history into a complete delivery history
+ // for the decision planner. Safety keeps priority, even on partial history.
+ const safe=masked?{...i.safetyReview,coverage:"partial_history"}:i.safetyReview;
+ const decisionInput=masked?{...review,integrated:{...i,safetyReview:safe}}:review;
  // Only synthetic policy comparisons. No invented ready booking context,
  // clinic configuration or permissions; no transcript/evidence quotes.
  const previews=["answer_only","staff_confirmed","auto_booking"].map(bookingMode=>({
   syntheticPolicy:{bookingMode,selfRescheduling:false},
-  decision:planConversationalDecision(review,{bookingMode,selfRescheduling:false},[])
+  decision:planConversationalDecision(decisionInput,{bookingMode,selfRescheduling:false},[])
  }));
- return {...base(),evidenceSpanVersion:EVIDENCE_SPAN_VERSION,completeHistory:input.complete,turnCount:input.turns.length,
+ return {...base(!!projection),evidenceSpanVersion:EVIDENCE_SPAN_VERSION,completeHistory:projection?projection.completeHistory:input.complete,turnCount:input.turns.length,
+  ...(projection?{patientHistoryComplete:projection.patientHistoryComplete,reviewInputComplete:input.complete,
+   assistantDelivery:masked?"unverified_interrupted":"no_reported_assistant_interruption",
+   withheldAssistantTurns:projection.withheld.length,interruptedPatientTurns:projection.patientInterruptions.length,
+   provisionalObservations:masked&&input.complete,withheldEvidenceRejectedScopes:[...rejectedScopes].sort()}:{}),
   maximumRequests,actualRequests,halted,provider,
-  semantic:{status:review.status,issues:review.issues,safety:i.safetyReview,
+  semantic:{status:masked?"hold":review.status,issues:masked?[...review.issues,"assistant_delivery_unverified"]:review.issues,safety:safe,
+   ...(masked?{observationStatus:review.status}:{}),
    baselineStatus:i.baseline.status,baselineDisagreements:i.baselineDisagreements,
    lifecycleStatus:i.lifecycle.status,contactStatus:i.contact.status,
    requests:review.requests,links:review.links,telephoneCallback:i.contact.summary?.telephoneCallback??null,
@@ -142,47 +161,54 @@ function claim(name,home){
  // File contents and directory entry must be durable before provider POST.
  const dd=fs.openSync(privateDir(name,home),"r");try{fs.fsyncSync(dd);}finally{fs.closeSync(dd);}
 }
-async function execute(mode,{config,backup,lab,name,home,apiKey,enabled=false,confirm=async()=>null,fetchImpl=globalThis.fetch}={}){
+async function execute(mode,options){return executeVariant(mode,options,false);}
+async function executeInterruption(mode,options){return executeVariant(mode,options,true);}
+async function executeVariant(mode,{config,backup,lab,name,home,apiKey,enabled=false,confirm=async()=>null,fetchImpl=globalThis.fetch}={},interruptionAware){
  if(!["plan","review"].includes(mode)||!lab?.db||!lab.scope||!valid(name,LAB))hold("invalid_shadow_command");
  scopedBackup(config,backup);
  const binding=await readBinding(lab.db,lab.scope,config);
  if(!unused(name,home))hold("shadow_budget_already_claimed");
- if(mode==="plan")return {...base(),mode:"offline-plan",correlationVerified:true,backupScopeVerified:true,routingRestoredVerified:false,
+ if(mode==="plan")return {...base(interruptionAware),mode:"offline-plan",correlationVerified:true,backupScopeVerified:true,routingRestoredVerified:false,
   maximumRequests:4,actualRequests:0,providerReads:0,liveReviewAuthorized:false};
  if(enabled!==true||typeof apiKey!=="string"||!/^sk-[^\s]+$/.test(apiKey))hold("explicit_shadow_enable_required");
  await routingRestored(config,backup,fetchImpl);
  // Consent is required before even retrieving the transcript. Operator must
  // have checked it in ElevenLabs; only fictional dialogue and no personal data.
  const choice=await confirm();
- if(!["REVIEW COMPLETE SYNTHETIC","REVIEW PARTIAL SYNTHETIC"].includes(choice))return {...base(),cancelled:true,actualRequests:0};
+ if(!["REVIEW COMPLETE SYNTHETIC","REVIEW PARTIAL SYNTHETIC"].includes(choice))return {...base(interruptionAware),cancelled:true,actualRequests:0};
  const data=await getResource("conversations",binding.conversationId,{key:config.apiKey,fetchImpl});
- const input=transcriptInput(data,binding,{completeConfirmed:choice==="REVIEW COMPLETE SYNTHETIC"});
+ const attestation={completeConfirmed:choice==="REVIEW COMPLETE SYNTHETIC"};
+ const input=transcriptInput(data,binding,attestation);
+ const projection=interruptionAware?projectInterruptions(input,data,attestation):null;
  if(!await directBindingCurrent(lab.db,binding))hold("binding_changed");
  await routingRestored(config,backup,fetchImpl);
  if(!await directBindingCurrent(lab.db,binding))hold("binding_changed");
  claim(name,home);
- const result=await reviewSnapshot(input,{apiKey,syntheticConfirmed:true,fetchImpl});
+ const result=await reviewProjectedSnapshot(projection?.input??input,{apiKey,syntheticConfirmed:true,fetchImpl},projection);
  // Discard the model report if a later check cannot confirm the same binding.
  if(!await directBindingCurrent(lab.db,binding))hold("binding_changed_after_review");
  return {...result,correlationVerified:true,routingRestoredVerified:true,providerReads:{twilio:2,elevenlabs:1}};
 }
-async function main(args=process.argv.slice(2)){
+async function main(args=process.argv.slice(2),interruptionAware=false){
+ const enableKey=interruptionAware?"EDEN_DIRECT_ECI_INTERRUPTION_SHADOW_ENABLED":"EDEN_DIRECT_ECI_SHADOW_ENABLED";
  const [flag,name,backupName]=args;
  if(args.length!==3||!["--plan","--live-synthetic"].includes(flag)||!valid(name,LAB)||!backupName)hold("expected_lab_and_backup");
  const mode=flag==="--plan"?"plan":"review";
- if(mode==="review"&&(!process.stdin.isTTY||process.env.EDEN_DIRECT_ECI_SHADOW_ENABLED!=="true"))hold("interactive_shadow_opt_in_required");
+ if(mode==="review"&&(!process.stdin.isTTY||process.env[enableKey]!=="true"))hold("interactive_shadow_opt_in_required");
  const {configFromEnv}=require("./direct-durable-test-server.cjs");
  const config={...configFromEnv(),numberSid:process.env.TWILIO_TEST_NUMBER_SID||undefined};
  const backup=loadBackup(backupName);
  const {openLab}=require("./direct-durable-lab.cjs");
  const lab=await openLab(name,config);let rl;
  try{
-  const result=await execute(mode,{config,backup,lab,name,apiKey:process.env.OPENAI_API_KEY,
-   enabled:process.env.EDEN_DIRECT_ECI_SHADOW_ENABLED==="true",
+  const result=await executeVariant(mode,{config,backup,lab,name,apiKey:process.env.OPENAI_API_KEY,
+   enabled:process.env[enableKey]==="true",
    confirm:async()=>{
     rl=createInterface({input:process.stdin,output:process.stdout,terminal:true});
-    return rl.question("Confirm the dedicated synthetic call; no personal/real patient data. Review the transcript in ElevenLabs first. Type REVIEW COMPLETE SYNTHETIC or REVIEW PARTIAL SYNTHETIC to authorize up to four OpenAI requests: ");
-   }});
+    return rl.question(interruptionAware?
+     "Review the dedicated fictional call privately in ElevenLabs; no personal/real patient data. Only if all patient speech is represented, type REVIEW COMPLETE SYNTHETIC; otherwise type REVIEW PARTIAL SYNTHETIC. Interrupted assistant speech will be withheld. Authorizes up to four OpenAI requests: ":
+     "Confirm the dedicated synthetic call; no personal/real patient data. Review the transcript in ElevenLabs first. Type REVIEW COMPLETE SYNTHETIC or REVIEW PARTIAL SYNTHETIC to authorize up to four OpenAI requests: ");
+   }},interruptionAware);
   console.log(JSON.stringify(result,null,2));
   if(result.halted||result.cancelled)process.exitCode=1;
  }finally{rl?.close();await lab.close();}
@@ -191,4 +217,4 @@ if(require.main===module){
  process.umask(0o077);
  main().catch(()=>{console.error("Shadow review held. Check private lab, restored routing, synthetic transcript, credentials and one-shot budget. Do not clear the marker or retry an uncertain review.");process.exitCode=1;});
 }
-module.exports={execute,transcriptInput,readBinding,reviewSnapshot,claim,unused};
+module.exports={execute,executeInterruption,main,transcriptInput,readBinding,reviewSnapshot,claim,unused};
