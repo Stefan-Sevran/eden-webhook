@@ -1,0 +1,22 @@
+{
+  "serviceName": "eden-webhook-staging",
+  "supabaseUrl": "https://cjnwvkzqdejozlfswoxp.supabase.co",
+  "accountId": "99d965d6-408c-4137-aa72-d247e5c2e7ff",
+  "locationId": "d998c75f-e947-4692-b519-b8a5592ff664",
+  "accountName": "ECN WS-04D Fictional Clinic",
+  "locationName": "Fictional Manila Test Location",
+  "conversationIds": [
+    "8eb22976-e273-4768-9c7e-4d3d0f7b4502",
+    "db0daa67-4457-44e0-b195-927c7b8631f7",
+    "014fbfb5-b7ea-4f31-9424-df4e5ea02722",
+    "bf16a000-c47d-4757-871d-9016e6b1ce47",
+    "bba2ace5-9be8-4c44-a4fc-8894e7106bd9",
+    "936ac07e-e78c-4894-b902-ee77453d60c1",
+    "027709f7-b4ac-448d-bb68-da0326c89509",
+    "aed99918-9034-4f0c-86ef-44c8c2a666f3",
+    "349690ca-492a-41b9-95da-06c0bd489125",
+    "c5900818-e47f-4113-8e00-b1c7b23ff46f",
+    "275776ca-6098-4dfb-812f-59b1a255501d",
+    "7fc36ccb-9eba-445a-95d3-eb2d90a51a23"
+  ]
+}

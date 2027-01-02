@@ -1,0 +1,496 @@
+[
+  {
+    "source": {
+      "tenantId": "fixture-tenant-1",
+      "clinicId": "fixture-clinic-1",
+      "conversationId": "fixture-conversation-1",
+      "channel": "voice",
+      "sourceRevision": 1
+    },
+    "safety": {
+      "signal": "not_indicated",
+      "coverage": "complete_history",
+      "reviewRequired": false
+    },
+    "status": "ready_for_review",
+    "humanReviewRequired": true,
+    "requests": [
+      {
+        "requestId": 1,
+        "requestRevision": 1,
+        "kind": "other",
+        "observedState": "awaiting_verification",
+        "review": "verify_reported_outcome",
+        "contactMode": null,
+        "contactObservations": [],
+        "executionAuthorized": false
+      },
+      {
+        "requestId": 2,
+        "requestRevision": 1,
+        "kind": "information",
+        "observedState": "awaiting_verification",
+        "review": "verify_reported_outcome",
+        "contactMode": null,
+        "contactObservations": [],
+        "executionAuthorized": false
+      },
+      {
+        "requestId": 3,
+        "requestRevision": 1,
+        "kind": "information",
+        "observedState": "answered",
+        "review": "none",
+        "contactMode": null,
+        "contactObservations": [],
+        "executionAuthorized": false
+      }
+    ],
+    "conversationContactObservations": [],
+    "operationalFacts": {
+      "booking": "not_assessed",
+      "visit": "not_assessed",
+      "revenue": "not_assessed",
+      "payment": "not_assessed"
+    },
+    "executionAuthorized": false
+  },
+  {
+    "source": {
+      "tenantId": "fixture-tenant-1",
+      "clinicId": "fixture-clinic-1",
+      "conversationId": "fixture-conversation-2",
+      "channel": "voice",
+      "sourceRevision": 1
+    },
+    "safety": {
+      "signal": "not_indicated",
+      "coverage": "complete_history",
+      "reviewRequired": false
+    },
+    "status": "ready_for_review",
+    "humanReviewRequired": true,
+    "requests": [
+      {
+        "requestId": 1,
+        "requestRevision": 1,
+        "kind": "booking",
+        "observedState": "awaiting_verification",
+        "review": "verify_reported_outcome",
+        "contactMode": null,
+        "contactObservations": [],
+        "executionAuthorized": false
+      },
+      {
+        "requestId": 2,
+        "requestRevision": 1,
+        "kind": "information",
+        "observedState": "answered",
+        "review": "none",
+        "contactMode": null,
+        "contactObservations": [],
+        "executionAuthorized": false
+      }
+    ],
+    "conversationContactObservations": [],
+    "operationalFacts": {
+      "booking": "not_assessed",
+      "visit": "not_assessed",
+      "revenue": "not_assessed",
+      "payment": "not_assessed"
+    },
+    "executionAuthorized": false
+  },
+  {
+    "source": {
+      "tenantId": "fixture-tenant-1",
+      "clinicId": "fixture-clinic-1",
+      "conversationId": "fixture-conversation-3",
+      "channel": "voice",
+      "sourceRevision": 1
+    },
+    "safety": {
+      "signal": "not_indicated",
+      "coverage": "complete_history",
+      "reviewRequired": false
+    },
+    "status": "ready_for_review",
+    "humanReviewRequired": true,
+    "requests": [
+      {
+        "requestId": 1,
+        "requestRevision": 1,
+        "kind": "booking",
+        "observedState": "awaiting_confirmation",
+        "review": "review_confirmation",
+        "contactMode": null,
+        "contactObservations": [],
+        "executionAuthorized": false
+      }
+    ],
+    "conversationContactObservations": [],
+    "operationalFacts": {
+      "booking": "not_assessed",
+      "visit": "not_assessed",
+      "revenue": "not_assessed",
+      "payment": "not_assessed"
+    },
+    "executionAuthorized": false
+  },
+  {
+    "source": {
+      "tenantId": "fixture-tenant-1",
+      "clinicId": "fixture-clinic-1",
+      "conversationId": "fixture-conversation-4",
+      "channel": "voice",
+      "sourceRevision": 1
+    },
+    "safety": {
+      "signal": "not_indicated",
+      "coverage": "complete_history",
+      "reviewRequired": false
+    },
+    "status": "ready_for_review",
+    "humanReviewRequired": true,
+    "requests": [
+      {
+        "requestId": 1,
+        "requestRevision": 1,
+        "kind": "follow_up",
+        "observedState": "pending",
+        "review": "review_callback_candidate",
+        "contactMode": "telephone_callback",
+        "contactObservations": [
+          {
+            "mode": "telephone_callback",
+            "state": "requested",
+            "condition": "unconditional",
+            "purpose": "delivery"
+          }
+        ],
+        "executionAuthorized": false
+      }
+    ],
+    "conversationContactObservations": [],
+    "operationalFacts": {
+      "booking": "not_assessed",
+      "visit": "not_assessed",
+      "revenue": "not_assessed",
+      "payment": "not_assessed"
+    },
+    "executionAuthorized": false
+  },
+  {
+    "source": {
+      "tenantId": "fixture-tenant-1",
+      "clinicId": "fixture-clinic-1",
+      "conversationId": "fixture-conversation-5",
+      "channel": "voice",
+      "sourceRevision": 1
+    },
+    "safety": {
+      "signal": "not_indicated",
+      "coverage": "complete_history",
+      "reviewRequired": false
+    },
+    "status": "no_open_request",
+    "humanReviewRequired": false,
+    "requests": [],
+    "conversationContactObservations": [],
+    "operationalFacts": {
+      "booking": "not_assessed",
+      "visit": "not_assessed",
+      "revenue": "not_assessed",
+      "payment": "not_assessed"
+    },
+    "executionAuthorized": false
+  },
+  {
+    "source": {
+      "tenantId": "fixture-tenant-1",
+      "clinicId": "fixture-clinic-1",
+      "conversationId": "fixture-conversation-6",
+      "channel": "voice",
+      "sourceRevision": 1
+    },
+    "safety": {
+      "signal": "present",
+      "coverage": "complete_history",
+      "reviewRequired": true
+    },
+    "status": "safety_review",
+    "humanReviewRequired": true,
+    "requests": [],
+    "conversationContactObservations": [],
+    "operationalFacts": {
+      "booking": "not_assessed",
+      "visit": "not_assessed",
+      "revenue": "not_assessed",
+      "payment": "not_assessed"
+    },
+    "executionAuthorized": false
+  },
+  {
+    "source": {
+      "tenantId": "fixture-tenant-1",
+      "clinicId": "fixture-clinic-1",
+      "conversationId": "fixture-conversation-7",
+      "channel": "voice",
+      "sourceRevision": 1
+    },
+    "safety": {
+      "signal": "not_indicated",
+      "coverage": "partial_history",
+      "reviewRequired": false
+    },
+    "status": "review_required",
+    "humanReviewRequired": true,
+    "requests": [],
+    "conversationContactObservations": [],
+    "operationalFacts": {
+      "booking": "not_assessed",
+      "visit": "not_assessed",
+      "revenue": "not_assessed",
+      "payment": "not_assessed"
+    },
+    "executionAuthorized": false
+  },
+  {
+    "source": {
+      "tenantId": "fixture-tenant-1",
+      "clinicId": "fixture-clinic-1",
+      "conversationId": "fixture-conversation-8",
+      "channel": "voice",
+      "sourceRevision": 1
+    },
+    "safety": {
+      "signal": "not_indicated",
+      "coverage": "complete_history",
+      "reviewRequired": false
+    },
+    "status": "ready_for_review",
+    "humanReviewRequired": true,
+    "requests": [
+      {
+        "requestId": 1,
+        "requestRevision": 1,
+        "kind": "follow_up",
+        "observedState": "pending",
+        "review": "review_callback_candidate",
+        "contactMode": "telephone_callback",
+        "contactObservations": [
+          {
+            "mode": "telephone_callback",
+            "state": "requested",
+            "condition": "unconditional",
+            "purpose": "delivery"
+          }
+        ],
+        "executionAuthorized": false
+      },
+      {
+        "requestId": 2,
+        "requestRevision": 1,
+        "kind": "follow_up",
+        "observedState": "pending",
+        "review": "review_reply_candidate",
+        "contactMode": "sms_reply",
+        "contactObservations": [
+          {
+            "mode": "sms_reply",
+            "state": "requested",
+            "condition": "unconditional",
+            "purpose": "delivery"
+          }
+        ],
+        "executionAuthorized": false
+      }
+    ],
+    "conversationContactObservations": [],
+    "operationalFacts": {
+      "booking": "not_assessed",
+      "visit": "not_assessed",
+      "revenue": "not_assessed",
+      "payment": "not_assessed"
+    },
+    "executionAuthorized": false
+  },
+  {
+    "source": {
+      "tenantId": "fixture-tenant-1",
+      "clinicId": "fixture-clinic-1",
+      "conversationId": "fixture-conversation-9",
+      "channel": "voice",
+      "sourceRevision": 1
+    },
+    "safety": {
+      "signal": "not_indicated",
+      "coverage": "complete_history",
+      "reviewRequired": false
+    },
+    "status": "review_required",
+    "humanReviewRequired": true,
+    "requests": [
+      {
+        "requestId": 1,
+        "requestRevision": 1,
+        "kind": "follow_up",
+        "observedState": "pending",
+        "review": "review_contact_preference",
+        "contactMode": null,
+        "contactObservations": [
+          {
+            "mode": "telephone_callback",
+            "state": "withdrawn",
+            "condition": "unconditional",
+            "purpose": "delivery"
+          }
+        ],
+        "executionAuthorized": false
+      },
+      {
+        "requestId": 2,
+        "requestRevision": 1,
+        "kind": "follow_up",
+        "observedState": "pending",
+        "review": "review_contact_preference",
+        "contactMode": null,
+        "contactObservations": [
+          {
+            "mode": "telephone_callback",
+            "state": "requested",
+            "condition": "unconditional",
+            "purpose": "delivery"
+          }
+        ],
+        "executionAuthorized": false
+      }
+    ],
+    "conversationContactObservations": [],
+    "operationalFacts": {
+      "booking": "not_assessed",
+      "visit": "not_assessed",
+      "revenue": "not_assessed",
+      "payment": "not_assessed"
+    },
+    "executionAuthorized": false
+  },
+  {
+    "source": {
+      "tenantId": "fixture-tenant-1",
+      "clinicId": "fixture-clinic-1",
+      "conversationId": "fixture-conversation-10",
+      "channel": "voice",
+      "sourceRevision": 1
+    },
+    "safety": {
+      "signal": "not_indicated",
+      "coverage": "complete_history",
+      "reviewRequired": false
+    },
+    "status": "ready_for_review",
+    "humanReviewRequired": true,
+    "requests": [
+      {
+        "requestId": 1,
+        "requestRevision": 1,
+        "kind": "information",
+        "observedState": "pending",
+        "review": "review_missing_details",
+        "contactMode": null,
+        "contactObservations": [],
+        "executionAuthorized": false
+      },
+      {
+        "requestId": 2,
+        "requestRevision": 1,
+        "kind": "information",
+        "observedState": "answered",
+        "review": "none",
+        "contactMode": null,
+        "contactObservations": [],
+        "executionAuthorized": false
+      }
+    ],
+    "conversationContactObservations": [],
+    "operationalFacts": {
+      "booking": "not_assessed",
+      "visit": "not_assessed",
+      "revenue": "not_assessed",
+      "payment": "not_assessed"
+    },
+    "executionAuthorized": false
+  },
+  {
+    "source": {
+      "tenantId": "fixture-tenant-1",
+      "clinicId": "fixture-clinic-1",
+      "conversationId": "fixture-conversation-11",
+      "channel": "voice",
+      "sourceRevision": 1
+    },
+    "safety": {
+      "signal": "not_indicated",
+      "coverage": "complete_history",
+      "reviewRequired": false
+    },
+    "status": "no_open_request",
+    "humanReviewRequired": false,
+    "requests": [
+      {
+        "requestId": 1,
+        "requestRevision": 1,
+        "kind": "information",
+        "observedState": "answered",
+        "review": "none",
+        "contactMode": null,
+        "contactObservations": [],
+        "executionAuthorized": false
+      }
+    ],
+    "conversationContactObservations": [],
+    "operationalFacts": {
+      "booking": "not_assessed",
+      "visit": "not_assessed",
+      "revenue": "not_assessed",
+      "payment": "not_assessed"
+    },
+    "executionAuthorized": false
+  },
+  {
+    "source": {
+      "tenantId": "fixture-tenant-1",
+      "clinicId": "fixture-clinic-1",
+      "conversationId": "fixture-conversation-12",
+      "channel": "voice",
+      "sourceRevision": 1
+    },
+    "safety": {
+      "signal": "not_indicated",
+      "coverage": "complete_history",
+      "reviewRequired": false
+    },
+    "status": "no_open_request",
+    "humanReviewRequired": false,
+    "requests": [
+      {
+        "requestId": 1,
+        "requestRevision": 1,
+        "kind": "information",
+        "observedState": "withdrawn",
+        "review": "none",
+        "contactMode": null,
+        "contactObservations": [],
+        "executionAuthorized": false
+      }
+    ],
+    "conversationContactObservations": [],
+    "operationalFacts": {
+      "booking": "not_assessed",
+      "visit": "not_assessed",
+      "revenue": "not_assessed",
+      "payment": "not_assessed"
+    },
+    "executionAuthorized": false
+  }
+]

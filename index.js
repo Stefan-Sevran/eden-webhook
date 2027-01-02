@@ -9,6 +9,7 @@ const { hasValidMetaSignature } = require("./meta-signature");
 const { hasValidElevenSignature } = require("./eleven-signature");
 const { E164, AGENT_ID, voiceIdentity } = require("./voice-routing");
 const { createClinicTenantApi, isUuid } = require("./clinic-tenant");
+const { createHostedWorkspaceIntelligenceRead } = require("./workspace-intelligence-staging");
 const { createClinicFactReview } = require("./clinic-fact-review");
 const { createMessengerOnboardingCheck } = require("./messenger-onboarding-check");
 const { sendSupportTestReply } = require("./support-email-test-reply");
@@ -180,6 +181,7 @@ const clinicTenantApi = createClinicTenantApi({
   url: process.env.SUPABASE_URL,
   publishableKey: process.env.SUPABASE_PUBLISHABLE_KEY
 });
+const workspaceIntelligenceRead = createHostedWorkspaceIntelligenceRead({tenant:clinicTenantApi});
 const clinicFactsKey = process.env.CLINIC_FACTS_OPENAI_API_KEY?.trim();
 const clinicFactReview = createClinicFactReview({ openaiKey: clinicFactsKey });
 const clinicFactReviewAvailable = process.env.RENDER_SERVICE_NAME === "eden-webhook-staging" &&
@@ -3539,6 +3541,7 @@ app.get("/clinic/public-config", (_req, res) => {
   res.json({
     supabaseUrl: clinicTenantApi.enabled ? process.env.SUPABASE_URL : null,
     publishableKey: clinicTenantApi.enabled ? process.env.SUPABASE_PUBLISHABLE_KEY : null,
+    workspaceIntelligenceReadAvailable: workspaceIntelligenceRead.enabled,
     messengerSetupAvailable: Boolean(configuredMessengerPilot || (messengerConnect.enabled && (messengerPilots.size > 0 || messengerConnect.selfServiceEnabled))),
     commentPilotPublishAvailable: commentPilotConfig?.publish === true,
     messengerConnect: messengerConnect.enabled && messengerConnectPilot.pageId !== META_PAGE_ID ? {
@@ -3669,6 +3672,7 @@ app.get("/clinic/inbox", requireClinicUser,
   clinicRoute(req => clinicTenantApi.request(req.clinicToken,
     clinicTenantApi.scopedPath("clinic_outcomes", req.query.accountId,
       { locationId: req.query.locationId, limit: req.query.limit }))));
+app.get("/clinic/conversation-intelligence", requireClinicUser, clinicRoute(workspaceIntelligenceRead.read));
 // Fixed internal destination. Membership is checked with the staff token
 // before the service-role ledger can write the pre-defined sample.
 async function requirePearlSmilePilot(req, enabled, target = pearlSmilePilotTarget) {
